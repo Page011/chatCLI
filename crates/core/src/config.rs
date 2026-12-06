@@ -137,6 +137,63 @@ pub fn normalize_relay_url(s: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// One Teams setup value in `config.json`. `chatcli teams setup`, the settings screen and the
+/// window app all check and store these values here, so they accept and refuse the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamsField {
+    ClientId,
+    Tenant,
+    RelayUrl,
+}
+
+impl TeamsField {
+    pub fn get(self, config: &Config) -> Option<&str> {
+        match self {
+            Self::ClientId => config.teams_client_id.as_deref(),
+            Self::Tenant => config.teams_tenant_id.as_deref(),
+            Self::RelayUrl => config.relay_url.as_deref(),
+        }
+    }
+
+    /// The value as it is stored, or the sentence to show. A blank value is refused here:
+    /// clearing a field is `set(config, None)`.
+    pub fn check(self, value: &str) -> Result<String> {
+        let value = value.trim();
+        match self {
+            Self::ClientId if is_guid(value) => Ok(value.to_string()),
+            Self::ClientId => Err(format!(
+                "'{value}' is not an Application (client) ID: expected 8-4-4-4-12 hex digits"
+            )),
+            Self::Tenant if is_tenant(value) => Ok(value.to_string()),
+            Self::Tenant => Err(format!(
+                "'{value}' is not a Directory (tenant) ID or domain"
+            )),
+            Self::RelayUrl => normalize_relay_url(value),
+        }
+    }
+
+    /// Stores a value that passed `check` (or None to clear it). True when it changed.
+    pub fn set(self, config: &mut Config, value: Option<String>) -> bool {
+        let slot = match self {
+            Self::ClientId => &mut config.teams_client_id,
+            Self::Tenant => &mut config.teams_tenant_id,
+            Self::RelayUrl => &mut config.relay_url,
+        };
+        if *slot == value {
+            return false;
+        }
+        *slot = value;
+        true
+    }
+
+    /// A stored sign-in belongs to the app registration and tenant it was made with: once
+    /// either id changes, the next token refresh fails. So replacing an id means signing out
+    /// and in again. Setting an id for the first time, or changing the relay URL, does not.
+    pub fn needs_new_sign_in(self, before: Option<&str>, after: Option<&str>) -> bool {
+        self != Self::RelayUrl && before.is_some() && before != after
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +223,43 @@ mod tests {
         assert!(normalize_relay_url("https://relay.example.dev/path").is_err());
         assert!(normalize_relay_url("https://user:pw@relay.example.dev").is_err());
         assert!(normalize_relay_url("https://").is_err());
+    }
+
+    #[test]
+    fn teams_fields_check_set_and_sign_in_rule() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert_eq!(TeamsField::ClientId.check(&format!(" {id} ")).unwrap(), id);
+        assert!(TeamsField::ClientId
+            .check("not-a-guid")
+            .unwrap_err()
+            .contains("Application (client) ID"));
+        assert!(TeamsField::ClientId.check("").is_err());
+        assert!(TeamsField::Tenant
+            .check("common")
+            .unwrap_err()
+            .contains("tenant"));
+        assert_eq!(
+            TeamsField::RelayUrl
+                .check("https://relay.example.dev/")
+                .unwrap(),
+            "https://relay.example.dev"
+        );
+
+        let mut c = Config::default();
+        assert!(TeamsField::ClientId.set(&mut c, Some(id.into())));
+        assert!(!TeamsField::ClientId.set(&mut c, Some(id.into())));
+        assert_eq!(TeamsField::ClientId.get(&c), Some(id));
+        assert!(TeamsField::ClientId.set(&mut c, None));
+        assert_eq!(c, Config::default());
+
+        let other = "00000000-0000-0000-0000-000000000002";
+        assert!(!TeamsField::ClientId.needs_new_sign_in(None, Some(id)));
+        assert!(!TeamsField::ClientId.needs_new_sign_in(Some(id), Some(id)));
+        assert!(TeamsField::ClientId.needs_new_sign_in(Some(id), Some(other)));
+        assert!(TeamsField::Tenant.needs_new_sign_in(Some("a.example"), None));
+        assert!(
+            !TeamsField::RelayUrl.needs_new_sign_in(Some("https://a.dev"), Some("https://b.dev"))
+        );
     }
 
     #[test]

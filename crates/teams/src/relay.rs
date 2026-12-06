@@ -16,8 +16,9 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use chatcli_core::{chain, config, log, secrets, Result};
 
-pub const TOKEN_NAME: &str = "relay-token";
-pub const CLIENT_STATE_NAME: &str = "relay-client-state";
+pub use chatcli_core::secrets::{
+    RELAY_CLIENT_STATE_NAME as CLIENT_STATE_NAME, RELAY_TOKEN_NAME as TOKEN_NAME,
+};
 
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// No frame at all (pong included) for this long means the socket is half-dead.

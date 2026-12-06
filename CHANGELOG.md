@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An edited WhatsApp message no longer gets an `(edited)` text suffix: the message carries an edited flag. A deleted message has empty text and shows `[message deleted]`.
 - Teams chats you hid in Teams are kept in the list as hidden (`H` shows them) instead of being dropped.
 - `chatcli relay setup` stops with a message when the secrets already exist, instead of replacing them.
+- `chatcli teams setup` with a different client or tenant ID signs you out of Teams when a sign-in is stored, because that sign-in belongs to the old app and would fail at its next refresh. Run `chatcli teams login` after it.
 - Key matching is exact on modifiers (`Shift+Up` no longer acts as `Up`).
 - Emoji, flags and CJK text are measured, cut and wrapped by grapheme cluster, so they are no longer split.
 - `teams ...`, `relay setup`, `relay url` and `media clear` refuse to run while the full client is open, so a logout cannot race a token refresh.
