@@ -901,6 +901,12 @@ fn link_line(prompt: &Prompt, keys: &Keymap, ctx: Context) -> String {
                 .unwrap_or_else(|| "y/n".to_string());
             format!("Reset every key to its default? {yn}")
         }
+        Prompt::TeamsSetup { .. } => {
+            let yn = keys
+                .hint(ctx, &[Action::ConfirmYes, Action::ConfirmNo])
+                .unwrap_or_else(|| "y/n".to_string());
+            format!("Saving signs you out of Teams. Continue? {yn}")
+        }
         Prompt::SendFile {
             name,
             executable,

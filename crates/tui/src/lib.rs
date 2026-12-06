@@ -105,6 +105,21 @@ fn save_pending(app: &mut App, path: &std::path::Path) -> bool {
     true
 }
 
+/// Writes `config.json` when a Teams setup row changed, or says why it was not saved. No path
+/// (the demo) keeps the change for this session only. True when there was anything to save.
+fn save_config(app: &mut App, path: Option<Result<PathBuf>>) -> bool {
+    let Some(config) = app.take_config_save() else {
+        return false;
+    };
+    let Some(path) = path else {
+        return false;
+    };
+    if let Err(e) = path.and_then(|p| chatcli_core::config::save_to(&p, &config)) {
+        app.settings_save_failed(&format!("NOT SAVED - {e}"));
+    }
+    true
+}
+
 /// Decodes every picture the app queued for a thumbnail and hands the results back, as the run
 /// loop does on worker threads. For tests and scripts that drive an `App` without a terminal.
 pub fn decode_now(app: &mut App) {
@@ -706,6 +721,10 @@ pub async fn run(
             Some(path) => dirty |= save_pending(&mut app, path),
             None => drop(app.take_setting_edits()),
         }
+        // Teams setup rows: config.json, never written by the demo or without a settings file.
+        let config_path =
+            (!ctx.demo && ctx.settings_path.is_some()).then(chatcli_core::paths::config_file);
+        dirty |= save_config(&mut app, config_path);
         let trash = app.take_trash();
         if !trash.is_empty() {
             if let Ok(dir) = chatcli_core::media::temp_dir() {
@@ -832,6 +851,57 @@ mod tests {
         assert!(
             !super::save_pending(&mut app, &path),
             "the queue is empty now"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// An app with a Teams client id typed on the Teams settings page, not yet saved.
+    fn app_with_a_teams_id(id: &str) -> crate::App {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        let mut app = crate::App::new(crate::Clock {
+            now_ms: 1_800_000_000_000,
+            tz: chrono::FixedOffset::east_opt(0),
+        });
+        let mut codes = vec![KeyCode::F(2)];
+        codes.extend([KeyCode::Down; 4]); // the Teams section
+        codes.extend([KeyCode::Enter, KeyCode::Enter]); // its first row, then type
+        codes.extend(id.chars().map(KeyCode::Char));
+        codes.push(KeyCode::Enter);
+        for code in codes {
+            app.handle_key(KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn save_config_writes_config_json_and_the_demo_never_does() {
+        let id = "00000000-0000-0000-0000-00000000000a";
+        let path = temp_settings("config", None).with_file_name("config.json");
+        let mut app = app_with_a_teams_id(id);
+        assert!(super::save_config(&mut app, Some(Ok(path.clone()))));
+        let saved = chatcli_core::config::load_from(&path).unwrap();
+        assert_eq!(saved.teams_client_id.as_deref(), Some(id));
+        assert!(!super::save_config(&mut app, Some(Ok(path.clone()))));
+
+        std::fs::remove_file(&path).unwrap();
+        let mut demo = app_with_a_teams_id(id);
+        assert!(!super::save_config(&mut demo, None));
+        assert!(!path.exists(), "the demo writes nothing");
+
+        let mut failed = app_with_a_teams_id(id);
+        assert!(super::save_config(
+            &mut failed,
+            Some(Err("no data folder".into()))
+        ));
+        let notice = failed.current_notice().expect("a notice");
+        assert!(
+            notice.is_error && notice.text.starts_with("NOT SAVED"),
+            "{notice:?}"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

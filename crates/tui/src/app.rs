@@ -13,6 +13,7 @@ pub(crate) mod tour;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use chatcli_core::config::{Config, TeamsField};
 use chatcli_core::model::{
     Capabilities, ChatFlag, ChatKind, ChatMessage, ChatSummary, Command, Event, MessageState,
     Network, PersonRef, Status,
@@ -399,6 +400,12 @@ pub struct App {
     file_problems: Vec<String>,
     /// `settings.toml` edits the run loop has not saved yet.
     setting_edits: Vec<SettingEdit>,
+    /// The Teams ids and relay URL from `config.json`, shown on the Teams settings page. None
+    /// when the file could not be read: the page then refuses to edit them, so a save never
+    /// replaces a file the user has to fix by hand.
+    teams_config: Option<Config>,
+    /// `config.json` as it should be saved, waiting for the run loop.
+    config_save: Option<Config>,
     /// The guided tour, while it plays or shows its last step.
     tour: Option<Tour>,
 }
@@ -418,6 +425,11 @@ pub(crate) enum Prompt {
     SignOut(Network),
     /// `Reset every key to its default? y/n` (the keys page).
     ResetKeys,
+    /// `Saving signs you out of Teams. Continue? y/n`: a Teams id replaced while signed in.
+    TeamsSetup {
+        field: TeamsField,
+        value: Option<String>,
+    },
     /// Before a file goes out: an executable type (any network) and a Teams document (it goes
     /// to the sender's OneDrive and the chat may not have access).
     SendFile {
@@ -596,6 +608,8 @@ impl App {
             ],
             file_problems: Vec::new(),
             setting_edits: Vec::new(),
+            teams_config: Some(Config::default()),
+            config_save: None,
             tour: None,
         }
     }
@@ -648,6 +662,12 @@ impl App {
             app.apply_view(&ctx.settings);
         }
         app.about = about_lines(ctx);
+        // The demo never reads or writes the real config.json.
+        if !ctx.demo {
+            app.teams_config = chatcli_core::config::load()
+                .map_err(|e| log::error("tui", &format!("config.json: {e}")))
+                .ok();
+        }
         app.file_problems = lines.iter().map(|l| l.text.clone()).collect();
         app.recents = ctx
             .store
@@ -1707,6 +1727,12 @@ impl App {
             Action::ConfirmYes if matches!(self.prompt, Some(Prompt::ResetKeys)) => {
                 self.prompt = None;
                 return self.reset_all_keys();
+            }
+            Action::ConfirmYes if matches!(self.prompt, Some(Prompt::TeamsSetup { .. })) => {
+                if let Some(Prompt::TeamsSetup { field, value }) = self.prompt.take() {
+                    self.save_teams_field(field, value);
+                    return vec![(Network::Teams, Command::Logout)];
+                }
             }
             Action::ConfirmNo => self.prompt = None,
             Action::FilterStart if !panel => self.ns_mut(n).focus = Focus::Filter,
