@@ -562,6 +562,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatcli-client"
+version = "0.1.0"
+dependencies = [
+ "chatcli-core",
+ "image",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "chatcli-core"
 version = "0.1.0"
 dependencies = [
@@ -602,6 +613,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "chatcli-client",
  "chatcli-core",
  "chrono",
  "crossterm",

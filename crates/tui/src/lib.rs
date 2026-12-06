@@ -18,10 +18,8 @@
 mod app;
 mod attach;
 mod burst;
-mod chats;
 mod commands;
 mod composer;
-pub mod demo;
 mod emoji;
 mod gfx;
 mod input;
@@ -30,8 +28,6 @@ mod keys_edit;
 mod links;
 mod list;
 mod media_view;
-mod notify;
-mod older;
 mod overlay;
 mod palette;
 mod popup;
@@ -41,7 +37,6 @@ mod settings_view;
 mod text;
 mod theme;
 mod tour;
-mod typing;
 mod ui;
 
 use std::collections::{HashMap, VecDeque};
@@ -69,6 +64,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use tokio::sync::mpsc::unbounded_channel;
+
+pub use chatcli_client::demo;
+use chatcli_client::{chats, notify, older, typing};
 
 pub use app::media::FileJob;
 pub use app::{App, Focus, Notice, Out};

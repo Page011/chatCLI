@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/teams", "crates/whatsapp", "crates/tui", "crates/app"]
+members = ["crates/core", "crates/client", "crates/teams", "crates/whatsapp", "crates/tui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 chatcli-core = { path = "crates/core" }
+chatcli-client = { path = "crates/client" }
 chatcli-teams = { path = "crates/teams" }
 chatcli-whatsapp = { path = "crates/whatsapp" }
 chatcli-tui = { path = "crates/tui" }

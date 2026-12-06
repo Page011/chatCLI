@@ -14,9 +14,10 @@ A terminal chat client for WhatsApp and Microsoft Teams chats, so the heavy desk
 | Crate | Path | Owns | May depend on |
 |---|---|---|---|
 | `chatcli-core` | `crates/core` | `model` (Network, ChatSummary, ChatMessage, Status, Event, Command), `store` (SQLite + search), `settings`, `media`, `limits`, `open`, `runtime`, `doctor`, `config`, `secrets`, `paths`, `log` | nothing internal |
+| `chatcli-client` | `crates/client` | Chat state every front end shares: `chats` (order, flags, unread rules), `older` (history pages), `notify` (which messages notify, folded per chat), `typing`, `text` (grapheme width, cleaning network text), `demo` backend | core only, never a network crate or a UI library |
 | `chatcli-teams` | `crates/teams` | Entra sign-in, Graph calls, HTML to text, `backend` task, `relay` client, subscription upkeep | core |
 | `chatcli-whatsapp` | `crates/whatsapp` | `backend` task on whatsapp-rust | core |
-| `chatcli-tui` | `crates/tui` | ratatui screen, input, demo backend | core only, never a network crate |
+| `chatcli-tui` | `crates/tui` | ratatui screen, input | core, client; never a network crate |
 | `chatcli` (bin) | `crates/app` | `main.rs` wiring (settings, stores, media cache, contexts), `cli.rs` subcommands, `doctor.rs`, `toast.rs` (the one Windows toast implementation) | all |
 | relay Worker | `relay/` | Cloudflare Worker + Durable Object (TypeScript, Bun) | nothing |
 
