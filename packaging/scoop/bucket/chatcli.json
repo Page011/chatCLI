@@ -7,7 +7,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/Page011/chatCLI/releases/download/v0.2.0/chatcli-v0.2.0-x86_64-pc-windows-msvc.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "b2ef647c57e88bbb7e1171e06ad04515d2f260398c956d0b7ad2a30a983e2963"
         }
     },
     "extract_dir": "chatcli-v0.2.0-x86_64-pc-windows-msvc",
