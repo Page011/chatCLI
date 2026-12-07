@@ -18,6 +18,11 @@ use std::time::Duration;
 use crate::{lock as file_lock, paths, Result};
 
 pub const SERVICE: &str = "chatcli";
+
+/// The relay's two secrets (`chatcli relay setup`). Named here, not in the Teams crate, so the
+/// settings screens can tell whether they exist without depending on it.
+pub const RELAY_TOKEN_NAME: &str = "relay-token";
+pub const RELAY_CLIENT_STATE_NAME: &str = "relay-client-state";
 /// Tokens are ASCII, so 1000 chars is 2000 bytes of UTF-16, under the 2560 cap.
 const CHUNK_CHARS: usize = 1000;
 /// Room for a 16000-character secret, and a bound on every loop over the store.

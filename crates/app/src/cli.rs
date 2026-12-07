@@ -4,11 +4,12 @@
 use std::io::Write;
 use std::path::Path;
 
+use chatcli_core::config::{self, TeamsField};
 use chatcli_core::media::MediaCache;
 use chatcli_core::model::Network;
 use chatcli_core::settings::{self, LoadReport, SettingsProblem, Severity};
 use chatcli_core::store::{SearchHit, SearchScope, Store};
-use chatcli_core::{config, paths, Result};
+use chatcli_core::{paths, Result};
 use chatcli_teams::{auth, graph::Graph, graph::MAX_PAGE};
 
 /// Most hits `chatcli search` prints.
@@ -156,22 +157,25 @@ fn problem_lines(path: &Path, problems: &[SettingsProblem]) -> (Vec<String>, usi
 }
 
 fn teams_setup(client_id: &str, tenant: &str) -> Result<()> {
-    let (client_id, tenant) = (client_id.trim(), tenant.trim());
-    if !config::is_guid(client_id) {
-        return Err(format!(
-            "'{client_id}' is not an Application (client) ID: expected 8-4-4-4-12 hex digits"
-        ));
-    }
-    if !config::is_tenant(tenant) {
-        return Err(format!(
-            "'{tenant}' is not a Directory (tenant) ID or domain"
-        ));
-    }
+    let ids = [
+        (TeamsField::ClientId, TeamsField::ClientId.check(client_id)?),
+        (TeamsField::Tenant, TeamsField::Tenant.check(tenant)?),
+    ];
     let mut cfg = config::load()?;
-    cfg.teams_client_id = Some(client_id.to_string());
-    cfg.teams_tenant_id = Some(tenant.to_string());
+    let mut new_sign_in = false;
+    for (field, value) in ids {
+        new_sign_in |= field.needs_new_sign_in(field.get(&cfg), Some(&value));
+        field.set(&mut cfg, Some(value));
+    }
     config::save(&cfg)?;
-    println!("Saved. Next: chatcli teams login");
+    // The stored sign-in was made with the old ids, so its next refresh would fail.
+    if new_sign_in && auth::has_stored_sign_in()? {
+        auth::sign_out()?;
+        println!("Saved, and signed out of Teams: the old sign-in belongs to the previous app.");
+    } else {
+        println!("Saved.");
+    }
+    println!("Next: chatcli teams login");
     Ok(())
 }
 

@@ -168,6 +168,20 @@ The release zip holds only `chatcli.exe`. The `relay` folder is in the source: r
 
 You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up), [Bun](https://bun.sh), [Node.js](https://nodejs.org) 22.12 or newer (wrangler needs it), and the `relay` folder from the source.
 
+### From the window app
+
+`chatcli-gui` walks through the same steps in **Settings > Teams > Live updates**. A status line at the top reads NOT SET UP, URL SAVED - secrets missing, READY - restart to go live, LIVE, or NOT LIVE with the reason. Under it:
+
+1. Steps with the exact commands and a **Copy** button on each: get the `relay` folder (a button opens the GitHub page, after the usual question that names the site), install Bun and Node.js, then `cd relay`, `bun install`, `bunx wrangler login` and `bunx wrangler deploy`. wrangler prints your Worker URL.
+2. Paste the URL into the **Relay URL** box above and press **Save**.
+3. **Make secrets** does what `chatcli relay setup <url>` does (steps 3 and 4 below). It shows the two values once, each with a Copy button, next to the `bunx wrangler secret put RELAY_TOKEN` and `bunx wrangler secret put CLIENT_STATE` commands. Run both in the `relay` folder and paste each value when wrangler asks. Your clipboard history keeps what you copied: clear it afterwards. **Done** removes the values from the window. With working secrets stored it refuses, with the same sentence as the terminal. **Make new secrets** replaces them after a question: live Teams stops until both new values are in the Worker.
+4. **Check** runs the relay checks of `chatcli doctor` (the secrets are stored, `/health` answers, the Worker accepts the token) and shows one line each, with what to do for a failure.
+5. **Restart now** (there once the secrets exist and the values are closed) stops chatcli cleanly and starts the window again, which waits a few seconds for the old one to let go of `chatcli.lock`. Only do it after both `wrangler secret put` commands have run.
+
+Without a relay Teams still works: press Refresh to see new messages. The terminal commands below do the same work and stay.
+
+### From the terminal
+
 1. Install the Worker's dependencies and sign in to Cloudflare. A browser window opens for the login.
 
    ```

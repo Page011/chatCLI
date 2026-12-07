@@ -28,11 +28,11 @@ impl App {
     /// Why a command cannot run right now, as the notice text. `None` = it can.
     pub(crate) fn cmd_unavailable(&self, id: CmdId) -> Option<String> {
         let ns = self.active();
-        let label = ns.network.label();
+        let label = ns.data.network.label();
         match id {
-            CmdId::Refresh if ns.panel() => Some("REFRESH - sign in first".to_string()),
-            CmdId::ReadAll if ns.panel() => Some("READALL - sign in first".to_string()),
-            CmdId::SignIn => match ns.status {
+            CmdId::Refresh if ns.data.panel() => Some("REFRESH - sign in first".to_string()),
+            CmdId::ReadAll if ns.data.panel() => Some("READALL - sign in first".to_string()),
+            CmdId::SignIn => match ns.data.status {
                 Status::NeedsLogin { .. } => None,
                 Status::LoggingIn | Status::Qr { .. } => {
                     Some(format!("Sign-in to {label} is already running"))
@@ -40,7 +40,7 @@ impl App {
                 Status::Online { .. } => Some(format!("Already signed in to {label}")),
                 _ => Some(format!("{label} is not ready to sign in")),
             },
-            CmdId::SignOut if matches!(ns.status, Status::NeedsLogin { .. }) => {
+            CmdId::SignOut if matches!(ns.data.status, Status::NeedsLogin { .. }) => {
                 Some(format!("Not signed in to {label}"))
             }
             CmdId::SearchChat if self.active().open.is_none() => {
@@ -114,9 +114,10 @@ impl App {
             .map(|c| PalItem::Cmd(c.id))
             .collect();
         let ns = self.active();
-        if !query.is_empty() && !ns.panel() {
+        if !query.is_empty() && !ns.data.panel() {
             items.extend(
-                ns.chats
+                ns.data
+                    .chats
                     .iter()
                     .filter(|c| ns.show_hidden || !c.flags.hidden)
                     .filter(|c| crate::list::matches(&c.title, query))

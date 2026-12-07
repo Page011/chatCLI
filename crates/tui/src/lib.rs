@@ -18,10 +18,8 @@
 mod app;
 mod attach;
 mod burst;
-mod chats;
 mod commands;
 mod composer;
-pub mod demo;
 mod emoji;
 mod gfx;
 mod input;
@@ -30,8 +28,6 @@ mod keys_edit;
 mod links;
 mod list;
 mod media_view;
-mod notify;
-mod older;
 mod overlay;
 mod palette;
 mod popup;
@@ -41,7 +37,6 @@ mod settings_view;
 mod text;
 mod theme;
 mod tour;
-mod typing;
 mod ui;
 
 use std::collections::{HashMap, VecDeque};
@@ -69,6 +64,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use tokio::sync::mpsc::unbounded_channel;
+
+pub use chatcli_client::demo;
+use chatcli_client::{chats, notify, older, typing};
 
 pub use app::media::FileJob;
 pub use app::{App, Focus, Notice, Out};
@@ -101,6 +99,24 @@ fn save_pending(app: &mut App, path: &std::path::Path) -> bool {
             app.settings_saved(problems);
         }
         Err(e) => app.settings_save_failed(&e),
+    }
+    true
+}
+
+/// Writes `config.json` when a Teams setup row changed, or says why it was not saved. No path
+/// (the demo) keeps the change for this session only. True when there was anything to save.
+/// The file is read again and only the changed values written, so a setup run since start-up
+/// is not undone.
+fn save_config(app: &mut App, path: Option<Result<PathBuf>>) -> bool {
+    let changes = app.take_config_save();
+    if changes.is_empty() {
+        return false;
+    }
+    let Some(path) = path else {
+        return false;
+    };
+    if let Err(e) = path.and_then(|p| chatcli_core::config::save_changes(&p, &changes)) {
+        app.settings_save_failed(&format!("NOT SAVED - {e}"));
     }
     true
 }
@@ -706,6 +722,10 @@ pub async fn run(
             Some(path) => dirty |= save_pending(&mut app, path),
             None => drop(app.take_setting_edits()),
         }
+        // Teams setup rows: config.json, never written by the demo or without a settings file.
+        let config_path =
+            (!ctx.demo && ctx.settings_path.is_some()).then(chatcli_core::paths::config_file);
+        dirty |= save_config(&mut app, config_path);
         let trash = app.take_trash();
         if !trash.is_empty() {
             if let Ok(dir) = chatcli_core::media::temp_dir() {
@@ -832,6 +852,75 @@ mod tests {
         assert!(
             !super::save_pending(&mut app, &path),
             "the queue is empty now"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// An app with a Teams client id typed on the Teams settings page, not yet saved.
+    fn app_with_a_teams_id(id: &str) -> crate::App {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        let mut app = crate::App::new(crate::Clock {
+            now_ms: 1_800_000_000_000,
+            tz: chrono::FixedOffset::east_opt(0),
+        });
+        let mut codes = vec![KeyCode::F(2)];
+        codes.extend([KeyCode::Down; 4]); // the Teams section
+        codes.extend([KeyCode::Enter, KeyCode::Enter]); // its first row, then type
+        codes.extend(id.chars().map(KeyCode::Char));
+        codes.push(KeyCode::Enter);
+        for code in codes {
+            app.handle_key(KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn save_config_writes_config_json_and_the_demo_never_does() {
+        let id = "00000000-0000-0000-0000-00000000000a";
+        let path = temp_settings("config", None).with_file_name("config.json");
+        let mut app = app_with_a_teams_id(id);
+        assert!(super::save_config(&mut app, Some(Ok(path.clone()))));
+        let saved = chatcli_core::config::load_from(&path).unwrap();
+        assert_eq!(saved.teams_client_id.as_deref(), Some(id));
+        assert!(!super::save_config(&mut app, Some(Ok(path.clone()))));
+
+        // A setup run elsewhere wrote a tenant after this screen started: saving the ID keeps it.
+        chatcli_core::config::save_to(
+            &path,
+            &chatcli_core::config::Config {
+                teams_tenant_id: Some("contoso.onmicrosoft.com".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut second = app_with_a_teams_id(id);
+        assert!(super::save_config(&mut second, Some(Ok(path.clone()))));
+        let merged = chatcli_core::config::load_from(&path).unwrap();
+        assert_eq!(merged.teams_client_id.as_deref(), Some(id));
+        assert_eq!(
+            merged.teams_tenant_id.as_deref(),
+            Some("contoso.onmicrosoft.com")
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        let mut demo = app_with_a_teams_id(id);
+        assert!(!super::save_config(&mut demo, None));
+        assert!(!path.exists(), "the demo writes nothing");
+
+        let mut failed = app_with_a_teams_id(id);
+        assert!(super::save_config(
+            &mut failed,
+            Some(Err("no data folder".into()))
+        ));
+        let notice = failed.current_notice().expect("a notice");
+        assert!(
+            notice.is_error && notice.text.starts_with("NOT SAVED"),
+            "{notice:?}"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::msg::Target;
-use crate::app::{App, Focus, NetState, Prompt, Receipts, NARROW};
+use crate::app::{App, Focus, NetState, Prompt, NARROW};
 use crate::chats;
 use crate::composer::{self, Composer};
 use crate::emoji::{Picker, PickerFor, CATEGORIES};
@@ -26,6 +26,7 @@ use crate::overlay;
 use crate::settings_view::RowId;
 use crate::text::{clean_line, fit, sw, truncate, wrap, wrap_pieces, Clock, Fmt, Piece};
 use crate::theme::{Outline, Panel, Theme};
+use chatcli_client::state::Receipts;
 use std::path::PathBuf;
 
 const MIN_W: u16 = 30;
@@ -239,14 +240,14 @@ pub(crate) fn tabs(app: &App, width: u16) -> Vec<Tab> {
     let mut out = Vec::new();
     for net in app.tab_order() {
         let ns = app.ns(net);
-        let active = net == app.active().network;
-        let unread = ns.unread();
+        let active = net == app.active().data.network;
+        let unread = ns.data.unread();
         let label = if unread > 0 {
             format!("{} {}", net.label(), unread)
         } else {
             net.label().to_string()
         };
-        let (text, chip_style) = chip(&ns.status, short, t);
+        let (text, chip_style) = chip(&ns.data.status, short, t);
         let base = if active { t.selected } else { Style::new() };
         // The network's own colour, except on the reversed active tab, where it would tint the
         // block instead of the name.
@@ -316,7 +317,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 /// Why the active network is not healthy: the ERROR message, or why it is NOT LIVE.
 fn status_part(app: &App) -> Option<Span<'static>> {
     let t = app.theme();
-    match &app.active().status {
+    match &app.active().data.status {
         Status::Error { message } => Some(Span::styled(
             format!("ERROR: {message}"),
             t.error.patch(bold()),
@@ -333,7 +334,7 @@ fn status_part(app: &App) -> Option<Span<'static>> {
 fn progress_part(app: &App) -> Option<Span<'static>> {
     let ns = app.active();
     // Several at once are rare; the oldest client id is a stable pick.
-    let (_, &(done, total)) = ns.progress.iter().min_by_key(|(id, _)| id.as_str())?;
+    let (_, &(done, total)) = ns.data.progress.iter().min_by_key(|(id, _)| id.as_str())?;
     let text = match percent(done, total) {
         Some(p) => format!(
             "SENDING {p}% ({} of {})",
@@ -351,7 +352,7 @@ fn notice_part(app: &App) -> Option<Span<'static>> {
     let t = app.theme();
     app.current_notice().map(|n| {
         let style = if n.is_error { t.error } else { t.text };
-        let text = if n.global || n.network == app.active().network {
+        let text = if n.global || n.network == app.active().data.network {
             n.text.clone()
         } else {
             tag_network(&n.text, n.network.label())
@@ -546,7 +547,7 @@ fn hints(app: &App) -> Vec<HintItem> {
     // its message box. "type", not "reply": reply is the quote-reply key in selection.
     let verb = "open";
     let chat: &[Action] = &[Up, Down];
-    if !ns.panel() && ns.focus == Focus::List && !ns.filter.is_empty() {
+    if !ns.data.panel() && ns.focus == Focus::List && !ns.filter.is_empty() {
         return join_hints(
             keys,
             ctx,
@@ -561,8 +562,8 @@ fn hints(app: &App) -> Vec<HintItem> {
             ],
         );
     }
-    if ns.panel() {
-        return if matches!(ns.status, Status::NeedsLogin { .. }) {
+    if ns.data.panel() {
+        return if matches!(ns.data.status, Status::NeedsLogin { .. }) {
             join_hints(
                 keys,
                 ctx,
@@ -658,23 +659,24 @@ fn select_items(app: &App) -> Vec<HintItem> {
     use Action::*;
     let ns = app.active();
     let keys = app.keys();
-    let m = app.selected_message(ns.network);
+    let m = app.selected_message(ns.data.network);
     let own = m.is_some_and(|m| m.from_me);
     let has_link = m.is_some_and(|m| !crate::links::urls(&m.text).is_empty());
     // Open and view only exist for a message that carries a file; they are dimmed when the
     // backend cannot fetch it (a Teams file with only a browser address can still be opened).
     let atts = m.map_or(&[][..], |m| m.attachments.as_slice());
-    let can_open =
-        ns.caps.fetch_media || ns.caps.fetch_files || atts.iter().any(|a| a.open_url.is_some());
-    let can_view = ns.caps.fetch_media
+    let can_open = ns.data.caps.fetch_media
+        || ns.data.caps.fetch_files
+        || atts.iter().any(|a| a.open_url.is_some());
+    let can_view = ns.data.caps.fetch_media
         && app.inline_images()
         && atts
             .iter()
             .any(|a| a.kind == chatcli_core::model::MediaKind::Image);
     let head: [(&[Action], &str, bool); 4] = [
         (&[Up, Down], "move", true),
-        (&[Reply], "reply", ns.caps.reply),
-        (&[React], "react", ns.caps.react),
+        (&[Reply], "reply", ns.data.caps.reply),
+        (&[React], "react", ns.data.caps.react),
         (&[OpenLink], "link", has_link),
     ];
     let mut items = head.to_vec();
@@ -686,8 +688,8 @@ fn select_items(app: &App) -> Vec<HintItem> {
         items.push((&[ViewImage], "view", can_view));
     }
     items.extend([
-        (&[Edit][..], "edit", ns.caps.edit && own),
-        (&[Delete][..], "delete", ns.caps.delete && own),
+        (&[Edit][..], "edit", ns.data.caps.edit && own),
+        (&[Delete][..], "delete", ns.data.caps.delete && own),
         (&[Back][..], "back", true),
         (&[CommandBar][..], "commands", true),
         (&[SearchChat][..], "search", true),
@@ -730,7 +732,7 @@ fn hint_spans_of(app: &App, room: usize) -> Vec<Span<'static>> {
 fn hint_cells(app: &App, room: usize) -> Vec<(Span<'static>, Option<Action>)> {
     let t = app.theme();
     let selecting = app.active().focus == Focus::Select
-        && !app.active().panel()
+        && !app.active().data.panel()
         && !app.overlay_open()
         && app.popup().is_none();
     let strong = t.text.patch(bold());
@@ -903,6 +905,12 @@ fn link_line(prompt: &Prompt, keys: &Keymap, ctx: Context) -> String {
                 .hint(ctx, &[Action::ConfirmYes, Action::ConfirmNo])
                 .unwrap_or_else(|| "y/n".to_string());
             format!("Reset every key to its default? {yn}")
+        }
+        Prompt::TeamsSetup { .. } => {
+            let yn = keys
+                .hint(ctx, &[Action::ConfirmYes, Action::ConfirmNo])
+                .unwrap_or_else(|| "y/n".to_string());
+            format!("Saving signs you out of Teams. Continue? {yn}")
         }
         Prompt::SendFile {
             name,
@@ -1286,7 +1294,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, lay: &Layout) {
     let list = lay.list;
     let vis = ns.visible();
     if vis.is_empty() {
-        let note = if !ns.chats.is_empty() {
+        let note = if !ns.data.chats.is_empty() {
             if ns.filter.is_empty() {
                 let key = app
                     .keys()
@@ -1297,7 +1305,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, lay: &Layout) {
                 format!("No chats match \"{}\"", ns.filter)
             }
         } else {
-            match ns.status {
+            match ns.data.status {
                 Status::Starting | Status::Connecting => "Loading chats...".to_string(),
                 Status::Error { .. } => "No chats loaded. See the line below.".to_string(),
                 _ => "No chats yet".to_string(),
@@ -1315,7 +1323,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, lay: &Layout) {
         .take(list.height as usize / row_h)
         .enumerate()
     {
-        let c = &ns.chats[ci];
+        let c = &ns.data.chats[ci];
         let selected = ns.selected.as_ref() == Some(&c.id);
         let muted = chats::is_muted(c, now);
         let (num_style, title_style, sub_style) = if selected {
@@ -1341,7 +1349,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, lay: &Layout) {
             .unwrap_or_default();
         let time_w = if time.is_empty() { 0 } else { sw(&time) + 1 };
         // Someone typing here: the preview line says so; a one-row chat gets the word instead.
-        let typing = ns.typing.get(&c.id).and_then(|ty| ty.text());
+        let typing = ns.data.typing.get(&c.id).and_then(|ty| ty.text());
         let mut marks = chats::marks(c, now);
         if typing.is_some() && row_h == 1 {
             marks = format!("typing {marks}").trim().to_string();
@@ -1424,7 +1432,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, lay: &Layout) {
     }
 }
 
-/// The line under the last message of a window a jump far back loaded (`NetState::gaps`).
+/// The line under the last message of a window a jump far back loaded (`NetData::gaps`).
 pub(crate) const GAP_NOTE: &str = "newer messages load as you go down";
 
 /// Where one message sits in the wrapped conversation: lines `start..end` (its quote, body, tags
@@ -1588,7 +1596,7 @@ pub(crate) fn message_layout(
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<MsgSpan>) {
     let (t, clock, fmt) = (look.theme, look.clock, look.fmt);
-    let Some(msgs) = ns.open.as_ref().and_then(|id| ns.messages.get(id)) else {
+    let Some(msgs) = ns.open.as_ref().and_then(|id| ns.data.messages.get(id)) else {
         return (Vec::new(), Vec::new());
     };
     let label = |m: &ChatMessage| {
@@ -1632,7 +1640,7 @@ pub(crate) fn message_layout(
     let mut lines: Vec<Line<'static>> = Vec::new();
     // At the very top: the history is being loaded, or there is no more of it.
     let top_note = match chat_id
-        .and_then(|c| ns.older.get(c))
+        .and_then(|c| ns.data.older.get(c))
         .copied()
         .unwrap_or_default()
     {
@@ -1646,7 +1654,7 @@ pub(crate) fn message_layout(
     // WhatsApp receipts, drawn in the status column (`status_mark`). Pending, failed and deleted
     // messages carry none: they have their own tags.
     let receipts = chat_id
-        .and_then(|c| ns.receipts.get(c))
+        .and_then(|c| ns.data.receipts.get(c))
         .copied()
         .unwrap_or_default();
     let read_mark = receipts
@@ -1654,7 +1662,7 @@ pub(crate) fn message_layout(
         .and_then(|up_to| msgs.iter().rev().find(|m| sent_by_me(m) && m.ts <= up_to))
         .map(|m| m.id.as_str());
     let gap = chat_id
-        .and_then(|c| ns.gaps.get(c))
+        .and_then(|c| ns.data.gaps.get(c))
         .map(|(_, id)| id.as_str());
     let mut spans: Vec<MsgSpan> = Vec::new();
     let mut last_day = None;
@@ -1875,7 +1883,12 @@ pub(crate) fn message_layout(
             MessageState::Pending => {
                 // The status column's sending mark says it is on its way; a file in flight also
                 // says how far, when the backend reported any.
-                if let Some(p) = ns.progress.get(&m.id).and_then(|&(d, t)| percent(d, t)) {
+                if let Some(p) = ns
+                    .data
+                    .progress
+                    .get(&m.id)
+                    .and_then(|&(d, t)| percent(d, t))
+                {
                     push_tag(&mut rows, &format!(" [sending {p}%]"), width, indent_w, t);
                 }
             }
@@ -2074,6 +2087,7 @@ fn draw_convo(f: &mut Frame, app: &App, lay: &Layout) {
         return;
     };
     let name = ns
+        .data
         .chats
         .iter()
         .find(|c| &c.id == open)
@@ -2094,7 +2108,7 @@ fn draw_convo(f: &mut Frame, app: &App, lay: &Layout) {
         ),
         lay.convo,
     );
-    if !ns.messages.contains_key(open) {
+    if !ns.data.messages.contains_key(open) {
         centered_note(f, lay.messages, "Loading messages...", t);
         return;
     }
@@ -2129,7 +2143,7 @@ pub(crate) fn convo_hit(
     pos: Position,
 ) -> Option<(String, Option<HitKind>)> {
     let ns = app.active();
-    if ns.panel() || ns.open.is_none() || lay.messages.width == 0 {
+    if ns.data.panel() || ns.open.is_none() || lay.messages.width == 0 {
         return None;
     }
     let (lines, spans) = message_layout(ns, &app.look(), lay.messages.width as usize);
@@ -2181,7 +2195,7 @@ pub(crate) struct Visible {
 pub(crate) fn visible_images(app: &App, lay: &Layout) -> Visible {
     let ns = app.active();
     // Something drawn over the conversation (help, a list, a question) must stay on top.
-    if ns.panel() || ns.open.is_none() || app.overlay_open() || app.popup().is_some() {
+    if ns.data.panel() || ns.open.is_none() || app.overlay_open() || app.popup().is_some() {
         return Visible::default();
     }
     // A terminal too small to draw the conversation, or one that hides it (narrow list).
@@ -2201,7 +2215,7 @@ pub(crate) fn visible_images(app: &App, lay: &Layout) -> Visible {
             if !out.people.contains(&slot.person) {
                 out.people.push(slot.person.clone());
             }
-            if let Some(Some(path)) = ns.avatars.get(&slot.person) {
+            if let Some(Some(path)) = ns.data.avatars.get(&slot.person) {
                 out.images.push(VisibleImage {
                     path: path.clone(),
                     rect: Rect::new(
@@ -2396,7 +2410,7 @@ fn draw_composer(f: &mut Frame, app: &App, lay: &Layout) {
     if let Some(text) = ns
         .open
         .as_ref()
-        .and_then(|id| ns.typing.get(id))
+        .and_then(|id| ns.data.typing.get(id))
         .and_then(|ty| ty.text())
     {
         let room = (lay.composer.width as usize).saturating_sub(14);
@@ -2922,12 +2936,12 @@ fn draw_qr(f: &mut Frame, net: Network, code: &str, area: Rect) {
 
 fn draw_panel(f: &mut Frame, app: &App, area: Rect) {
     let (ns, t) = (app.active(), app.theme());
-    let net = ns.network;
+    let net = ns.data.network;
     let name = net.label();
-    if let Status::Qr { code } = &ns.status {
+    if let Status::Qr { code } = &ns.data.status {
         return draw_qr(f, net, code, area);
     }
-    let (heading, action) = match (&ns.status, net) {
+    let (heading, action) = match (&ns.data.status, net) {
         (Status::LoggingIn, Network::Teams) => (
             "SIGNING IN".to_string(),
             if app.demo() {
@@ -2956,7 +2970,7 @@ fn draw_panel(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.min(64);
     let inner_w = (w as usize).saturating_sub(4).max(1);
     let mut lines = vec![Line::from(Span::styled(heading, bold()))];
-    if let Status::NeedsLogin { reason: Some(r) } = &ns.status {
+    if let Status::NeedsLogin { reason: Some(r) } = &ns.data.status {
         lines.extend(
             wrap(r, inner_w)
                 .into_iter()
@@ -3006,7 +3020,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_header(f, app, lay.header);
     if app.settings_page().is_some() {
         crate::settings_ui::draw(f, app, lay.body);
-    } else if app.active().panel() {
+    } else if app.active().data.panel() {
         draw_panel(f, app, lay.body);
     } else {
         draw_sidebar(f, app, &lay);
@@ -3135,6 +3149,7 @@ fn draw_palette(f: &mut Frame, app: &App, body: Rect) {
             }
             crate::palette::PalItem::Chat(id) => {
                 let title = ns
+                    .data
                     .chats
                     .iter()
                     .find(|c| &c.id == id)

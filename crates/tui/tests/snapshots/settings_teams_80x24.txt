@@ -1,11 +1,11 @@
  chatcli  Teams 103 LIVE   WhatsApp CONNECTING                       Ctrl+C quit
 ┌ Settings ──────┐╔ Teams ═════════════════════════════════════════════════════╗
-│Appearance      │║File downloads      off                                     ║
-│Layout          │║Sending files       off                                     ║
-│Notifications   │║Profile photos      off                                     ║
-│Media           │║                                                            ║
-│Teams           │║                                                            ║
-│WhatsApp        │║                                                            ║
+│Appearance      │║App (client) ID     not set                                 ║
+│Layout          │║Tenant              not set                                 ║
+│Notifications   │║Relay URL           off                                     ║
+│Media           │║File downloads      off                                     ║
+│Teams           │║Sending files       off                                     ║
+│WhatsApp        │║Profile photos      off                                     ║
 │Keys            │║                                                            ║
 │About           │║                                                            ║
 │                │║                                                            ║
@@ -19,7 +19,7 @@
 │                │║                                                            ║
 │                │║                                                            ║
 │                │║                                                            ║
-│                │║needs a new sign-in: /signout then /signin                  ║
+│                │║your Entra app: replacing it signs you out                  ║
 └────────────────┘╚════════════════════════════════════════════════════════════╝
 Up/Down move  Esc close  Left/Right change  Enter edit  r reset  Tab sections
 --- styled runs (everything else is default style) ---
