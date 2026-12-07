@@ -1,6 +1,10 @@
 // The message pane alone in a window, with what the tests need to read from it.
 import { Conversation } from "../ui/conversation.slint";
 import { MsgRow, Attachment } from "../ui/data.slint";
+import { Theme } from "../ui/theme.slint";
+
+// The tests set the motion switch and read the durations.
+export { Theme }
 
 export component Harness inherits Window {
     width: 600px;

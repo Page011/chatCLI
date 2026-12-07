@@ -38,6 +38,14 @@ fn settle(h: &Harness) {
     }
 }
 
+/// Lets what fades or grows in finish: the mock clock moves past every animation, then a frame.
+fn motion(h: &Harness) {
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+        settle(h);
+    }
+}
+
 fn start(messages: Rc<VecModel<MsgRow>>) -> Harness {
     let backend = i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions {
@@ -95,6 +103,96 @@ fn y_of(h: &Harness, name: &str) -> Option<f32> {
                 .is_some_and(|l| l == label || l.starts_with(&format!("{label},")))
         })
         .map(|e| e.absolute_position().y)
+}
+
+/// Scrolls up from the bottom by `steps` wheel turns, then presses Jump to present. Returns
+/// whether the view is at the bottom right after the press, and again once the clock has run on.
+fn jump_to_present(steps: usize, motion_on: bool) -> (bool, bool) {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let model = Rc::new(VecModel::from(rows(0..60)));
+    let h = start(model);
+    h.global::<Theme>().set_motion_on(motion_on);
+    h.set_pin_token(1);
+    settle(&h);
+    assert!(h.get_at_bottom());
+    for _ in 0..steps {
+        scroll(&h, 200.0);
+    }
+    assert!(!h.get_at_bottom(), "scrolled away from the newest message");
+    let button = find(&h, Button, "Jump to present");
+    // The button fades in, so it is there once the clock has run a little.
+    let button = button.or_else(|| {
+        motion(&h);
+        find(&h, Button, "Jump to present")
+    });
+    click(&h, &button.expect("a Jump to present button"));
+    let at_once = h.get_at_bottom();
+    motion(&h);
+    (at_once, h.get_at_bottom())
+}
+
+#[test]
+fn jump_to_present_scrolls_when_the_newest_message_is_near() {
+    let (at_once, later) = jump_to_present(1, true);
+    assert!(!at_once, "a short jump takes a moment");
+    assert!(later, "and gets there");
+}
+
+#[test]
+fn jump_to_present_cuts_when_the_newest_message_is_far() {
+    let (at_once, later) = jump_to_present(40, true);
+    assert!(at_once, "a jump of many screens is instant");
+    assert!(later);
+}
+
+#[test]
+fn jump_to_present_is_instant_when_motion_is_off() {
+    let (at_once, later) = jump_to_present(1, false);
+    assert!(at_once, "motion off: no scrolling to watch");
+    assert!(later);
+}
+
+#[test]
+fn the_durations_are_the_one_set_of_tokens_and_all_zero_when_motion_is_off() {
+    let h = start(Rc::new(VecModel::default()));
+    let t = h.global::<Theme>();
+    assert_eq!(
+        (t.get_fast(), t.get_normal()),
+        (100, 150),
+        "quick, not slow"
+    );
+    t.set_motion_on(false);
+    assert_eq!((t.get_fast(), t.get_normal()), (0, 0));
+    t.set_motion_on(true);
+    assert_eq!((t.get_fast(), t.get_normal()), (100, 150));
+}
+
+/// No `animate` in the app names its own number: every one reads the theme's tokens, so the
+/// switch can end them all, and none runs long.
+#[test]
+fn every_animation_in_the_app_reads_the_theme_tokens() {
+    for (name, text) in [
+        ("app", include_str!("../ui/app.slint")),
+        ("conversation", include_str!("../ui/conversation.slint")),
+        ("panels", include_str!("../ui/panels.slint")),
+        ("parts", include_str!("../ui/parts.slint")),
+        ("relay", include_str!("../ui/relay.slint")),
+        ("sidebar", include_str!("../ui/sidebar.slint")),
+    ] {
+        let mut seen = 0;
+        for line in text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("animate "))
+        {
+            seen += 1;
+            assert!(
+                line.contains("duration: Theme.fast") || line.contains("duration: Theme.normal"),
+                "{name}: {line}"
+            );
+            assert!(line.contains("easing: ease-out"), "{name}: {line}");
+        }
+        assert!(seen > 0 || name == "app", "{name} has no motion at all");
+    }
 }
 
 #[test]
@@ -382,7 +480,7 @@ fn a_card_that_cannot_go_says_why_and_its_x_removes_it() {
         card("a.pdf", "10 KB", ""),
         card("folder", "", "NOT A FILE - folders cannot be sent"),
     ])));
-    settle(&h);
+    motion(&h);
     assert!(find(&h, ListItem, "a.pdf, 10 KB").is_some());
     assert!(
         find(&h, ListItem, "folder, NOT A FILE - folders cannot be sent").is_some(),
@@ -421,7 +519,7 @@ fn the_path_box_takes_a_path_on_enter_and_closes_on_esc() {
     h.on_attach_path(move |t| p.borrow_mut().push(t.to_string()));
 
     h.set_path_open(true);
-    settle(&h);
+    motion(&h);
     assert!(find(&h, Groupbox, "Path to file").is_some());
     type_text(&h, "/home/me/a.pdf");
     press(&h, Key::Return);
@@ -431,7 +529,7 @@ fn the_path_box_takes_a_path_on_enter_and_closes_on_esc() {
     assert!(find(&h, Groupbox, "Path to file").is_none());
 
     h.set_path_open(true);
-    settle(&h);
+    motion(&h);
     type_text(&h, "/nope");
     press(&h, Key::Escape);
     assert!(!h.get_path_open(), "Esc closes it");
@@ -483,22 +581,22 @@ fn shift_insert_asks_for_a_clipboard_picture_like_ctrl_v() {
 
 #[test]
 fn the_drop_overlay_says_where_the_file_goes_or_why_it_cannot() {
-    use i_slint_backend_testing::AccessibleRole::Text;
+    use i_slint_backend_testing::AccessibleRole::Groupbox;
     let h = start(Rc::new(VecModel::default()));
     assert!(
-        find(&h, Text, "Drop to attach to Chat").is_none(),
+        find(&h, Groupbox, "Drop to attach to Chat").is_none(),
         "hidden until a drag"
     );
     h.set_dropping(true);
     settle(&h);
-    assert!(find(&h, Text, "Drop to attach to Chat").is_some());
+    assert!(find(&h, Groupbox, "Drop to attach to Chat").is_some());
     h.set_drop_block("NO CHAT OPEN - open a chat first".into());
     settle(&h);
-    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_some());
-    assert!(find(&h, Text, "Drop to attach to Chat").is_none());
+    assert!(find(&h, Groupbox, "NO CHAT OPEN - open a chat first").is_some());
+    assert!(find(&h, Groupbox, "Drop to attach to Chat").is_none());
     h.set_dropping(false);
     settle(&h);
-    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_none());
+    assert!(find(&h, Groupbox, "NO CHAT OPEN - open a chat first").is_none());
 }
 
 fn file_row(state: &str, note: &str, browser: bool) -> MsgRow {
@@ -579,7 +677,7 @@ fn the_more_button_reports_which_message_it_opens_a_menu_for() {
     r.selected = true;
     model.set_row_data(1, r);
     h.set_selected("m001".into());
-    settle(&h);
+    motion(&h);
     let seen: Rc<RefCell<Vec<String>>> = Rc::default();
     let s = seen.clone();
     h.on_more(move |id, _, _| s.borrow_mut().push(id.to_string()));

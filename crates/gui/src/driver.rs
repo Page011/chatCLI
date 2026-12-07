@@ -25,12 +25,14 @@ use crate::clip::{self, Clipboard};
 use crate::clock::Fmt;
 use crate::dialog;
 use crate::find;
+use crate::motion;
 use crate::pics::{self, Picture};
 use crate::prefs::Page;
 use crate::qr;
+use crate::relay::{self, Line};
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FindRow, MainWindow, MemberRow, MenuRow, MsgRow,
-    NetTab, PopupRow, PrefRow, SwitchRow, Theme,
+    NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
 };
 use crate::view::{
     self, BodyCache, ChatItem, EmojiItem, FindItem, Kind, Look, MemberItem, MsgItem, PopupLine,
@@ -113,14 +115,15 @@ struct Shown {
     members: Vec<MemberItem>,
     find: Vec<FindItem>,
     prefs: Vec<PrefItem>,
+    relay_lines: Vec<Line>,
     about: Vec<(&'static str, String)>,
     draft_epoch: u64,
     cursor_epoch: u64,
     pin_epoch: u64,
     focus_epoch: u64,
-    /// The theme and radius last given to the window, so the window's own copy (a screenshot's)
-    /// is not overwritten on every refresh.
-    look: Option<(GuiTheme, u8)>,
+    /// The theme, radius and motion last given to the window, so the window's own copy (a
+    /// screenshot's) is not overwritten on every refresh.
+    look: Option<(GuiTheme, u8, bool)>,
     qr_code: String,
     qr: Image,
     cards: Vec<CardItem>,
@@ -142,6 +145,7 @@ pub struct Shell {
     members: Rc<VecModel<MemberRow>>,
     find: Rc<VecModel<FindRow>>,
     prefs: Rc<VecModel<PrefRow>>,
+    relay_lines: Rc<VecModel<RelayLine>>,
     about: Rc<VecModel<AboutLine>>,
     attachments: Rc<VecModel<Attachment>>,
     shown: RefCell<Shown>,
@@ -159,7 +163,12 @@ pub struct Shell {
     inspector: RefCell<Option<mpsc::Sender<InspectJob>>>,
     /// The file dialog is open: another + or Ctrl+O waits for it.
     picking: Cell<bool>,
+    /// "Restart now" was pressed: the window closes and `run` says so.
+    restart: Cell<bool>,
     away_seen: Cell<bool>,
+    /// The system's animation switch as last read: at start and whenever the window gains focus
+    /// (nothing tells a window when it changes).
+    system_motion: Cell<Option<bool>>,
     deadline: Timer,
     tick: Timer,
     away_timer: Timer,
@@ -189,6 +198,7 @@ impl Shell {
             members: Rc::new(VecModel::default()),
             find: Rc::new(VecModel::default()),
             prefs: Rc::new(VecModel::default()),
+            relay_lines: Rc::new(VecModel::default()),
             about: Rc::new(VecModel::default()),
             attachments: Rc::new(VecModel::default()),
             shown: RefCell::new(Shown::default()),
@@ -199,7 +209,9 @@ impl Shell {
             decoder: RefCell::new(None),
             inspector: RefCell::new(None),
             picking: Cell::new(false),
+            restart: Cell::new(false),
             away_seen: Cell::new(false),
+            system_motion: Cell::new(motion::system_animations()),
             deadline: Timer::default(),
             tick: Timer::default(),
             away_timer: Timer::default(),
@@ -215,6 +227,7 @@ impl Shell {
         window.set_members(ModelRc::from(shell.members.clone()));
         window.set_find_rows(ModelRc::from(shell.find.clone()));
         window.set_pref_rows(ModelRc::from(shell.prefs.clone()));
+        window.set_relay_lines(ModelRc::from(shell.relay_lines.clone()));
         window.set_about(ModelRc::from(shell.about.clone()));
         window.set_attachments(ModelRc::from(shell.attachments.clone()));
         shell
@@ -275,6 +288,14 @@ impl Shell {
         if let Some(job) = job {
             spawn_find(job);
         }
+        let restart = self
+            .app
+            .try_borrow_mut()
+            .is_ok_and(|mut app| app.take_restart());
+        if restart {
+            self.restart.set(true);
+            let _ = slint::quit_event_loop();
+        }
         self.send(out);
         self.drain_queues();
         self.refresh();
@@ -299,6 +320,33 @@ impl Shell {
                 app.paste_root(),
             )
         };
+        let (relay_copy, relay_check) = match self.app.try_borrow_mut() {
+            Ok(mut app) => (app.take_relay_copy(), app.take_relay_check()),
+            Err(_) => (None, None),
+        };
+        if let Some(ops) = relay_check {
+            // The checks ask the network: not on this thread.
+            relay::run_check(ops, |checks| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    SHELL.with(|s| {
+                        if let Some(shell) = s.borrow().clone() {
+                            shell.run(|app| {
+                                app.relay_checked(checks);
+                                Vec::new()
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        // The text of a setup step or a secret goes to the clipboard here and is dropped at the
+        // end of this block: the app keeps it no longer than it takes to get here.
+        if let Some((key, text)) = relay_copy {
+            let result = self.clipboard.borrow_mut().set_text(&text);
+            if let Ok(mut app) = self.app.try_borrow_mut() {
+                app.relay_copy_done(key, result);
+            }
+        }
         if decodes.is_empty()
             && inspects.is_empty()
             && opens.is_empty()
@@ -568,6 +616,7 @@ impl Shell {
             });
             if change == Change::Focus(true) {
                 shell.poll_away();
+                shell.system_motion.set(motion::system_animations());
             }
         });
     }
@@ -755,6 +804,30 @@ impl Shell {
             Vec::new()
         }));
         on!(on_teams_save, |s| s.run(|app| app.teams_save()));
+        on!(on_relay_copy, |s, key| s.run(|app| {
+            app.relay_copy(&key);
+            Vec::new()
+        }));
+        on!(on_relay_make, |s| s.run(|app| {
+            app.relay_make();
+            Vec::new()
+        }));
+        on!(on_relay_rotate, |s| s.run(|app| {
+            app.relay_rotate_ask();
+            Vec::new()
+        }));
+        on!(on_relay_check, |s| s.run(|app| {
+            app.relay_check();
+            Vec::new()
+        }));
+        on!(on_relay_restart, |s| s.run(|app| {
+            app.relay_restart();
+            Vec::new()
+        }));
+        on!(on_relay_done, |s| s.run(|app| {
+            app.relay_done();
+            Vec::new()
+        }));
 
         on!(on_switcher_toggle, |s| s.run(|app| {
             if app.switcher_open() {
@@ -832,10 +905,14 @@ impl Shell {
     /// Sets the one timer to the earliest of the app's deadlines (or stops it).
     fn arm(&self) {
         let app = self.app.borrow();
-        let next = [app.next_deadline(), app.notice_deadline()]
-            .into_iter()
-            .flatten()
-            .min();
+        let next = [
+            app.next_deadline(),
+            app.notice_deadline(),
+            app.relay_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         match next {
             Some(at) => {
                 let wait = u64::try_from((at - now_ms()).max(1)).unwrap_or(1);
@@ -860,7 +937,8 @@ impl Shell {
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };
-        let look = (app.gui_theme(), app.settings().gui.radius);
+        let motion = motion::enabled(app.settings().gui.motion, self.system_motion.get());
+        let look = (app.gui_theme(), app.settings().gui.radius, motion);
         let mut shown = self.shown.borrow_mut();
         if shown.look != Some(look) {
             shown.look = Some(look);
@@ -874,6 +952,7 @@ impl Shell {
                 .into(),
             );
             theme.set_radius(f32::from(look.1));
+            theme.set_motion_on(look.2);
         }
         app.set_dark(win.global::<Theme>().get_dark());
     }
@@ -959,7 +1038,7 @@ impl Shell {
                 inline: app.settings().media.inline_images,
                 max_bytes: app.settings().media.max_file_mb.saturating_mul(1024 * 1024),
             };
-            let items = ns
+            let mut items = ns
                 .open
                 .as_deref()
                 .map(|id| {
@@ -973,6 +1052,20 @@ impl Shell {
                     )
                 })
                 .unwrap_or_default();
+            if !items.is_empty() {
+                items.push(MsgItem {
+                    kind: Kind::Pad,
+                    ..MsgItem::default()
+                });
+            }
+            if let Some(id) = ns.fresh.as_deref() {
+                for m in items
+                    .iter_mut()
+                    .filter(|m| m.kind == Kind::Msg && m.id == id)
+                {
+                    m.fresh = true;
+                }
+            }
             bind::sync(&self.messages, &mut shown.messages, items, |m| {
                 bind::msg_row(m, media)
             });
@@ -1063,6 +1156,14 @@ impl Shell {
                 .collect();
             bind::sync(&self.prefs, &mut shown.prefs, rows, bind::pref_row);
             win.set_teams(bind::teams_form(&app.teams_view()));
+            let relay = app.relay_view();
+            win.set_relay(bind::relay_info(&relay));
+            bind::sync(
+                &self.relay_lines,
+                &mut shown.relay_lines,
+                relay.lines,
+                bind::relay_line,
+            );
             if let Some(t) = &teams_tab {
                 win.set_teams_status(view::account_word(t.status).into());
                 win.set_teams_tone(t.tone.word().into());
@@ -1297,12 +1398,21 @@ fn apply_change(app: &mut GuiApp, change: Change) {
     }
 }
 
+/// How the window ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The window was closed.
+    Closed,
+    /// "Restart now": stop everything and start the window again.
+    Restart,
+}
+
 /// Builds the window on a session's parts and runs it until it closes.
 pub fn run(
     ctx: UiCtx,
     events: EventRx,
     commands: HashMap<Network, CommandTx>,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     let window = MainWindow::new().map_err(|e| format!("cannot open the window: {e}"))?;
     let app = GuiApp::from_ctx(&ctx, now_ms());
     let shell = Shell::new(&window, app, commands);
@@ -1317,5 +1427,10 @@ pub fn run(
         let text = format!("the window stopped: {e}");
         log::error("gui", &text);
         text
+    })?;
+    Ok(if shell.restart.get() {
+        Exit::Restart
+    } else {
+        Exit::Closed
     })
 }

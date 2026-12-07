@@ -27,8 +27,9 @@ export component Rail inherits Rectangle {
                 property <bool> on: n.key == root.active && !root.settings-open;
                 border-radius: Theme.radius;
                 background: on ? Theme.selected : t.has-hover ? Theme.hover : transparent;
-                border-width: on ? 1px : 0px;
-                border-color: Theme.border-strong;
+                border-width: 1px;
+                border-color: on ? Theme.border-strong : transparent;
+                animate background, border-color { duration: Theme.fast; easing: ease-out; }
                 Avatar {
                     initials: n.initials;
                     tint: n.tint;
@@ -107,8 +108,9 @@ component ChatItem inherits Rectangle {
         width: parent.width - 2 * Theme.s2;
         border-radius: Theme.radius;
         background: root.current ? Theme.selected : t.has-hover ? Theme.hover : transparent;
-        border-width: root.current ? 1px : 0px;
-        border-color: Theme.border-strong;
+        border-width: 1px;
+        border-color: root.current ? Theme.border-strong : transparent;
+        animate background, border-color { duration: Theme.fast; easing: ease-out; }
         accessible-role: list-item;
         accessible-label: chat.title + (chat.unread > 0 ? ", " + chat.unread + " unread" : "") + ", " + chat.preview;
         opacity: chat.muted || chat.hidden ? 0.6 : 1;

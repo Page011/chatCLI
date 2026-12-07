@@ -3,6 +3,7 @@
 //! notifications, and stopping it all cleanly. The terminal app and the window app both start a
 //! [`Session`], hand its parts to their UI, then run its [`Stop`].
 
+pub mod relay;
 pub mod toast;
 
 use std::collections::HashMap;
@@ -26,6 +27,14 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 /// What a second chatcli (terminal or window) says while another one runs.
 pub const ALREADY_RUNNING: &str = "chatcli is already running";
 
+/// How long a chatcli the window app started itself waits for its parent to let go of the
+/// instance lock: the parent stops its backends first (up to `SHUTDOWN_WAIT`), so the hand-over
+/// must outlast that, but never hang for ever.
+pub const HAND_OVER_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a waiting start looks at the lock again.
+const LOCK_RETRY: Duration = Duration::from_millis(100);
+
 /// What a command that changes sign-in state says when the full client holds the lock.
 pub const COMMAND_BLOCKED: &str =
     "chatcli is running: quit it (Ctrl+C or :quit), then run this command again.";
@@ -36,6 +45,25 @@ pub const COMMAND_BLOCKED: &str =
 /// lock.
 pub fn single_instance() -> Result<File> {
     instance_lock(&paths::data_dir()?.join("chatcli.lock"))
+}
+
+/// [`single_instance`] for a chatcli that the window app's "Restart now" started: the old process
+/// is still stopping, so a held lock is looked at again for up to `wait` before it counts as
+/// "already running". A lock held by someone else for longer still gives that answer.
+pub fn single_instance_waiting(wait: Duration) -> Result<File> {
+    instance_lock_waiting(&paths::data_dir()?.join("chatcli.lock"), wait)
+}
+
+fn instance_lock_waiting(path: &Path, wait: Duration) -> Result<File> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match instance_lock(path) {
+            Err(e) if e == ALREADY_RUNNING && std::time::Instant::now() < until => {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            other => return other,
+        }
+    }
 }
 
 fn instance_lock(path: &Path) -> Result<File> {
@@ -280,6 +308,42 @@ mod tests {
             instance_lock(&path).is_ok(),
             "the lock is free once the first one ends"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restarted_start_waits_for_the_lock_and_still_refuses_a_real_second_instance() {
+        let dir = std::env::temp_dir().join(format!("chatcli-launch-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chatcli.lock");
+        let first = instance_lock(&path).expect("the parent holds the lock");
+        // The parent lets go a moment later: the start that waits gets it, with no complaint.
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(first);
+        });
+        let began = std::time::Instant::now();
+        let got = instance_lock_waiting(&path, HAND_OVER_WAIT);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(
+            began.elapsed() >= Duration::from_millis(300) && began.elapsed() < HAND_OVER_WAIT,
+            "it waited for the hand-over, not the whole allowance: {:?}",
+            began.elapsed()
+        );
+        letting_go.join().unwrap();
+        // Held by someone who never lets go: the wait ends with the usual answer.
+        let began = std::time::Instant::now();
+        assert_eq!(
+            instance_lock_waiting(&path, Duration::from_millis(300)).unwrap_err(),
+            ALREADY_RUNNING
+        );
+        assert!(began.elapsed() >= Duration::from_millis(300));
+        // No wait at all is the plain check.
+        assert_eq!(
+            instance_lock_waiting(&path, Duration::ZERO).unwrap_err(),
+            ALREADY_RUNNING
+        );
+        drop(got);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

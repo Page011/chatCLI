@@ -2,13 +2,16 @@
 //! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
 //! for each scene (the chat, its pictures and files, files waiting in the message box, a file
 //! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher, the
-//! members panel of a group, the `@` and `:` lists, the Ctrl+F search), then quits. For looking at the window without a screen grab.
+//! members panel of a group, the `@` and `:` lists, the Ctrl+F search, the Teams page's Live
+//! updates in each state with the secrets panel showing fake values), then quits. For looking at
+//! the window without a screen grab.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use chatcli_core::doctor::{Check, Level};
 use chatcli_core::model::{MessageState, Network};
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -26,15 +29,16 @@ const GROUP: &str = "demo-teams-1";
 const SETTLE: Duration = Duration::from_millis(1_200);
 /// Time for a scene to draw, and for the colours to change.
 const DRAW: Duration = Duration::from_millis(700);
-const GIVE_UP: Duration = Duration::from_secs(60);
+const GIVE_UP: Duration = Duration::from_secs(120);
 /// The search scene types this into the open box, once the panel is up.
 const FIND_QUERY: &str = "page two";
 /// The path scene types this into the open path box.
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 13] = [
+const SCENES: [&str; 21] = [
     "chat",
+    "reply",
     "files",
     "cards",
     "drop",
@@ -47,7 +51,21 @@ const SCENES: [&str; 13] = [
     "emoji",
     "find",
     "path",
+    "relay-none",
+    "relay-saved",
+    "relay-secrets",
+    "relay-ready",
+    "relay-refused",
+    "relay-live",
+    "relay-failed",
 ];
+
+/// The relay scenes show a page much taller than the window: they are drawn in a tall window.
+const TALL: (f32, f32) = (1280.0, 1980.0);
+const NORMAL: (f32, f32) = (1280.0, 800.0);
+
+/// The relay URL the scenes save (nothing is made there).
+const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
 const SLOW: [&str; 1] = ["files"];
@@ -78,6 +96,15 @@ fn save(window: &MainWindow, path: PathBuf) {
     match saved {
         Ok(()) => eprintln!("saved {}", path.display()),
         Err(e) => eprintln!("could not save {}: {e}", path.display()),
+    }
+}
+
+fn check(level: Level, name: &str, detail: &str) -> Check {
+    Check {
+        name: name.to_string(),
+        level,
+        detail: detail.to_string(),
+        fix: None,
     }
 }
 
@@ -139,6 +166,19 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
                 }
             }
         }
+        // A reply waiting in the box: the newest message stays wholly above it.
+        "reply" => {
+            let newest = app
+                .ns(Network::Teams)
+                .data
+                .messages
+                .get(CHAT)
+                .and_then(|l| l.last())
+                .map(|m| m.id.clone());
+            if let Some(id) = newest {
+                app.message_action(Network::Teams, &id, MsgAction::Reply);
+            }
+        }
         "cards" => {
             // The files are tiny and local: looked at here instead of on the worker, so the
             // scene is whole when it is shot.
@@ -161,6 +201,69 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
         "appearance" => {
             app.set_page(Page::Appearance);
             app.set_settings_open(true);
+        }
+        // The Live updates steps, in the order a person meets them. Each scene carries on from
+        // the one before.
+        "relay-none" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+        }
+        "relay-saved" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.teams_edited(2, RELAY_URL);
+            out.extend(app.teams_save());
+        }
+        "relay-secrets" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_make();
+            app.relay_copy("token");
+            if let Some((key, _)) = app.take_relay_copy() {
+                app.relay_copy_done(key, Ok(()));
+            }
+        }
+        "relay-ready" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_done();
+        }
+        // Make secrets again over working ones: refused with the CLI's sentence.
+        "relay-refused" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_make();
+        }
+        "relay-live" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_restart();
+            app.relay_checked(vec![
+                check(
+                    Level::Ok,
+                    "Relay: secrets",
+                    "RELAY_TOKEN and CLIENT_STATE are stored",
+                ),
+                check(Level::Ok, "Relay: /health", "the relay answers HTTP 200"),
+                check(
+                    Level::Ok,
+                    "Relay: token",
+                    "the Worker accepts the stored token",
+                ),
+            ]);
+        }
+        "relay-failed" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_checked(vec![
+                check(Level::Ok, "Relay: /health", "the relay answers HTTP 200"),
+                Check {
+                    name: "Relay: token".to_string(),
+                    level: Level::Fail,
+                    detail: "the Worker rejects the stored token (HTTP 401)".to_string(),
+                    fix: Some("chatcli relay setup <url> --rotate, then redo both wrangler secret put steps.".to_string()),
+                },
+            ]);
         }
         "picker" => {
             let id = app
@@ -252,6 +355,12 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
             }
             Step::Setup => {
                 let which = SCENES[scene.get()];
+                let (w, h) = if which.starts_with("relay") {
+                    TALL
+                } else {
+                    NORMAL
+                };
+                win.window().set_size(slint::LogicalSize::new(w, h));
                 theme.set_mode("dark".into());
                 shell.act(|app| setup(app, which, &files));
                 // The one-line path box is the window's own state, not the app's.
