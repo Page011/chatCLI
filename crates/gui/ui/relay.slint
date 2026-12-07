@@ -1,0 +1,288 @@
+import { Theme } from "theme.slint";
+import { Icon, PrimaryButton, SecondaryButton } from "parts.slint";
+import { RelayInfo, RelayLine } from "data.slint";
+
+// A small button that copies what is beside it and then reads "Copied" for a moment.
+component CopyButton inherits Rectangle {
+    in property <string> what;
+    in property <bool> done;
+    callback clicked();
+    width: 64px;
+    height: 24px;
+    border-radius: Theme.radius;
+    background: ta.has-hover ? Theme.selected : Theme.hover;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    animate background { duration: Theme.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.done ? "Copied " + root.what : "Copy " + root.what;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        if root.done: Icon { kind: "check"; width: 12px; height: 12px; y: 6px; tint: Theme.ok; }
+        Text {
+            text: root.done ? "Copied" : "Copy";
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A command to run, on one line, with its Copy button.
+component CommandRow inherits Rectangle {
+    in property <string> key;
+    in property <string> text;
+    in property <string> copied;
+    callback copy(string);
+    height: 32px;
+    border-radius: Theme.radius;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: Theme.s2;
+        Text {
+            text: root.text;
+            font-size: Theme.fs-md;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout { alignment: center; CopyButton { what: root.text; done: root.copied == root.key; clicked => { root.copy(root.key); } } }
+    }
+}
+
+// One numbered step: the number in a tile, a title, then whatever the step holds.
+component Step inherits VerticalLayout {
+    in property <string> n;
+    in property <string> title;
+    spacing: Theme.s2;
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: Theme.radius;
+            background: Theme.hover;
+            border-width: 1px;
+            border-color: Theme.border;
+            accessible-role: none;
+            Text { text: root.n; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text {
+            text: root.title;
+            font-size: Theme.fs-md;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    @children
+}
+
+// Live Teams updates, set up from the window: what the state is, the steps with the exact
+// commands to copy, the secrets (shown once) and the check. The same work as the terminal's
+// `chatcli relay setup` and `chatcli doctor`.
+export component RelaySetup inherits VerticalLayout {
+    in property <RelayInfo> info;
+    in property <[RelayLine]> lines;
+    callback copy(string);
+    callback link(string);
+    callback make();
+    callback rotate();
+    callback check();
+    callback restart();
+    callback done();
+    spacing: Theme.s4;
+    Text { text: "Live updates"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; }
+    // The state, in words first: the colour and the icon only repeat them.
+    HorizontalLayout {
+        spacing: Theme.s2;
+        accessible-role: text;
+        accessible-label: "Live updates: " + root.info.status;
+        Icon {
+            kind: root.info.tone == "ok" ? "check" : root.info.tone == "neutral" ? "clock" : "alert";
+            y: 2px;
+            tint: root.info.tone == "ok" ? Theme.ok : root.info.tone == "warn" ? Theme.warn : root.info.tone == "danger" ? Theme.danger-text : Theme.text-dim;
+        }
+        Text {
+            text: root.info.status;
+            font-size: Theme.fs-md;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            color: root.info.tone == "ok" ? Theme.ok : root.info.tone == "warn" ? Theme.warn : root.info.tone == "danger" ? Theme.danger-text : Theme.text-dim;
+        }
+    }
+    Text {
+        text: "Live updates need a small free Cloudflare Worker. Without it Teams still works: press Refresh to see new messages.";
+        font-size: Theme.fs-md;
+        color: Theme.text-dim;
+        wrap: word-wrap;
+    }
+
+    Step {
+        n: "1";
+        title: "Get the relay folder";
+        Text { text: "Use Code, then Download ZIP, and unzip it. Or clone it:"; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+        CommandRow { key: "clone"; text: "git clone https://github.com/Page011/chatCLI.git"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+        HorizontalLayout { alignment: start; SecondaryButton { label: "Open the GitHub page"; clicked => { root.link("https://github.com/Page011/chatCLI"); } } }
+    }
+    Step {
+        n: "2";
+        title: "Install Bun and Node.js 22.12 or newer";
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s2;
+            SecondaryButton { label: "Get Bun"; clicked => { root.link("https://bun.sh"); } }
+            SecondaryButton { label: "Get Node.js"; clicked => { root.link("https://nodejs.org"); } }
+        }
+    }
+    Step {
+        n: "3";
+        title: "In a terminal, sign in to Cloudflare and deploy";
+        Text { text: "A browser window opens for the login. wrangler then prints your Worker URL."; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+        CommandRow { key: "cd"; text: "cd relay"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+        CommandRow { key: "install"; text: "bun install"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+        CommandRow { key: "login"; text: "bunx wrangler login"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+        CommandRow { key: "deploy"; text: "bunx wrangler deploy"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+    }
+    Step {
+        n: "4";
+        title: "Paste the Worker URL into the Relay URL box above, then Save";
+    }
+    Step {
+        n: "5";
+        title: "Make the secrets";
+        Text { text: "Two random secrets, kept in the credential store. A second press refuses to replace working ones."; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s2;
+            PrimaryButton { label: "Make secrets"; enabled: root.info.can-make; clicked => { root.make(); } }
+            if root.info.has-secrets: SecondaryButton { label: "Make new secrets"; enabled: root.info.can-make; clicked => { root.rotate(); } }
+        }
+        if !root.info.can-make && !root.info.secrets-shown: Text {
+            text: "Save a valid Relay URL first.";
+            font-size: Theme.fs-sm;
+            color: Theme.text-faint;
+        }
+        if root.info.note != "": HorizontalLayout {
+            spacing: 6px;
+            accessible-role: text;
+            accessible-label: root.info.note;
+            if root.info.note-error: Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
+            Text {
+                text: root.info.note;
+                font-size: Theme.fs-sm;
+                font-weight: root.info.note-error ? 500 : 400;
+                color: root.info.note-error ? Theme.danger-text : Theme.text-dim;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.info.secrets-shown: Rectangle {
+            border-radius: Theme.radius;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            accessible-role: groupbox;
+            accessible-label: "The two secrets, shown once";
+            VerticalLayout {
+                padding: Theme.s3;
+                spacing: Theme.s2;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.warn; }
+                    Text {
+                        text: "SHOWN ONCE. Paste only into wrangler. Clipboard history keeps copies: clear it after.";
+                        font-size: Theme.fs-sm;
+                        font-weight: 600;
+                        color: Theme.warn;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Text { text: "RELAY_TOKEN"; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; }
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 4px;
+                        spacing: Theme.s2;
+                        Text { text: root.info.token; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-label: "RELAY_TOKEN value"; }
+                        VerticalLayout { alignment: center; CopyButton { what: "RELAY_TOKEN value"; done: root.info.copied == "token"; clicked => { root.copy("token"); } } }
+                    }
+                }
+                CommandRow { key: "put-token"; text: "bunx wrangler secret put RELAY_TOKEN"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+                Text { text: "CLIENT_STATE"; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; }
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 4px;
+                        spacing: Theme.s2;
+                        Text { text: root.info.client-state; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-label: "CLIENT_STATE value"; }
+                        VerticalLayout { alignment: center; CopyButton { what: "CLIENT_STATE value"; done: root.info.copied == "state"; clicked => { root.copy("state"); } } }
+                    }
+                }
+                CommandRow { key: "put-state"; text: "bunx wrangler secret put CLIENT_STATE"; copied: root.info.copied; copy(k) => { root.copy(k); } }
+                Text { text: "Run both commands in the relay folder. Paste each value when wrangler asks."; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; PrimaryButton { label: "Done"; clicked => { root.done(); } } }
+            }
+        }
+    }
+    Step {
+        n: "6";
+        title: "Check the relay";
+        HorizontalLayout {
+            alignment: start;
+            SecondaryButton { label: root.info.checking ? "Checking..." : "Check"; enabled: !root.info.checking; clicked => { root.check(); } }
+        }
+        for l in root.lines: HorizontalLayout {
+            spacing: 6px;
+            accessible-role: text;
+            accessible-label: l.text;
+            Icon {
+                kind: l.tone == "ok" ? "check" : "alert";
+                width: 13px;
+                height: 13px;
+                y: 1px;
+                tint: l.tone == "ok" ? Theme.ok : l.tone == "warn" ? Theme.warn : Theme.danger-text;
+            }
+            Text {
+                text: l.text;
+                font-size: Theme.fs-sm;
+                font-weight: l.tone == "ok" ? 400 : 500;
+                color: l.tone == "danger" ? Theme.danger-text : l.tone == "warn" ? Theme.warn : Theme.text-dim;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+    Step {
+        n: "7";
+        title: "Restart to go live";
+        Text { text: "Do this after both wrangler commands have run."; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton { label: "Restart now"; enabled: root.info.can-restart; clicked => { root.restart(); } }
+        }
+    }
+}

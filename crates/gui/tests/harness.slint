@@ -1,0 +1,101 @@
+// The message pane alone in a window, with what the tests need to read from it.
+import { Conversation } from "../ui/conversation.slint";
+import { MsgRow, Attachment } from "../ui/data.slint";
+import { Theme } from "../ui/theme.slint";
+
+// The tests set the motion switch and read the durations.
+export { Theme }
+
+export component Harness inherits Window {
+    width: 600px;
+    height: 500px;
+    in property <[MsgRow]> messages;
+    in-out property <string> draft;
+    in property <int> pin-token;
+    in property <string> target;
+    in property <string> selected;
+    in property <int> select-dir;
+    in property <int> focus-token;
+    in property <[Attachment]> attachments;
+    in property <bool> dropping;
+    in property <string> drop-block;
+    in-out property <bool> path-open;
+    in property <bool> group;
+    in property <int> select-row: -1;
+    in property <int> select-rows;
+    in property <bool> popup-open;
+    in property <int> draft-cursor;
+    in property <int> cursor-token;
+    out property <bool> at-bottom: conv.at-bottom;
+    out property <string> hovered-id: conv.hovered-id;
+    callback send(string);
+    callback older();
+    callback draft-edited(string);
+    callback action(string, string);
+    callback react(string, string);
+    callback select-up();
+    callback select-move(int);
+    callback select-exit();
+    callback cancel-target();
+    callback file-clicked(string, int);
+    callback file-browser(string, int);
+    callback more(string, length, length);
+    callback attach-pick();
+    callback attach-path(string);
+    callback attach-remove(int);
+    callback paste();
+    callback mention-backspace() -> bool;
+    callback find();
+    callback members();
+    callback emoji();
+    callback popup-move(int);
+    callback popup-accept();
+    callback popup-close();
+    callback cursor(int);
+    in-out property <bool> anchoring <=> conv.anchoring;
+    conv := Conversation {
+        title: "Chat";
+        messages: root.messages;
+        draft <=> root.draft;
+        pin-token: root.pin-token;
+        target: root.target;
+        target-name: "Alex";
+        selected: root.selected;
+        select-dir: root.select-dir;
+        focus-token: root.focus-token;
+        attachments: root.attachments;
+        dropping: root.dropping;
+        drop-block: root.drop-block;
+        path-open <=> root.path-open;
+        group: root.group;
+        select-row: root.select-row;
+        select-rows: root.select-rows;
+        popup-open: root.popup-open;
+        draft-cursor: root.draft-cursor;
+        cursor-token: root.cursor-token;
+        find => { root.find(); }
+        members => { root.members(); }
+        emoji => { root.emoji(); }
+        popup-move(d) => { root.popup-move(d); }
+        popup-accept => { root.popup-accept(); }
+        popup-close => { root.popup-close(); }
+        cursor(at) => { root.cursor(at); }
+        file-clicked(id, i) => { root.file-clicked(id, i); }
+        file-browser(id, i) => { root.file-browser(id, i); }
+        more(id, x, y) => { root.more(id, x, y); }
+        attach-pick => { root.attach-pick(); }
+        attach-path(p) => { root.attach-path(p); }
+        attach-remove(i) => { root.attach-remove(i); }
+        paste => { root.paste(); }
+        mention-backspace => { return root.mention-backspace(); }
+        send(t) => { root.send(t); }
+        older => { root.older(); }
+        draft-edited(t) => { root.draft-edited(t); }
+        action(id, w) => { root.action(id, w); }
+        react(id, e) => { root.react(id, e); }
+        select-up => { root.select-up(); }
+        select-move(d) => { root.select-move(d); }
+        select-exit => { root.select-exit(); }
+        cancel-target => { root.cancel-target(); }
+    }
+}

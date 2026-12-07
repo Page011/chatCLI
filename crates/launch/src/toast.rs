@@ -1,5 +1,5 @@
-//! Desktop toast notifications (issue #24). The TUI decides whether and what to show; this is
-//! the one place that talks to the operating system. Windows uses a WinRT toast; Linux sends a
+//! Desktop toast notifications (issue #24). The front end decides whether and what to show;
+//! this is the one place that talks to the operating system. Windows uses a WinRT toast; Linux sends a
 //! freedesktop notification over the session D-Bus (`org.freedesktop.Notifications`), which any
 //! notification daemon answers (dunst, mako, GNOME Shell, KDE Plasma). Elsewhere `notify` says it
 //! is not built and the TUI logs that once.
