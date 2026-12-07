@@ -9,22 +9,27 @@ mod away;
 mod bind;
 mod clip;
 mod clock;
+mod compose;
 mod dialog;
 mod driver;
 #[cfg(test)]
 mod e2e;
 mod emoji;
+mod find;
 mod markup;
+mod motion;
 mod pics;
 mod prefs;
 mod qr;
+mod relay;
 mod shot;
 mod switcher;
 mod view;
 mod winstate;
 
 use chatcli_core::log;
-use chatcli_launch::{single_instance, Session};
+use chatcli_launch::{single_instance, single_instance_waiting, Session, HAND_OVER_WAIT};
+use driver::Exit;
 use slint::ComponentHandle;
 
 mod ui {
@@ -36,6 +41,10 @@ enum Mode {
     Live,
     Demo,
 }
+
+/// Set on the window that "Restart now" starts, so it waits for the one that is stopping to let
+/// go of the instance lock instead of saying chatcli is already running.
+const RESTARTED: &str = "CHATCLI_GUI_RESTARTED";
 
 /// No arguments is the real client, `--demo` the one on fake backends. Anything else is an
 /// error with the text to show.
@@ -71,8 +80,17 @@ fn main() {
     log_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = parse_args(&args).unwrap_or_else(|e| problem(&e, 2));
-    // The demo needs no lock: it never touches the real store or the network.
-    let _lock = (mode == Mode::Live).then(|| single_instance().unwrap_or_else(|e| problem(&e, 1)));
+    // The demo needs no lock: it never touches the real store or the network. A window that a
+    // restart started waits a few seconds for its parent's lock; any other second one does not.
+    let handed_over = std::env::var_os(RESTARTED).is_some();
+    let lock = (mode == Mode::Live).then(|| {
+        if handed_over {
+            single_instance_waiting(HAND_OVER_WAIT)
+        } else {
+            single_instance()
+        }
+        .unwrap_or_else(|e| problem(&e, 1))
+    });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -92,9 +110,28 @@ fn main() {
     // A panic in a window callback must not skip `stop`: Teams would keep its Graph subscription.
     let result = guarded(|| driver::run(ctx, events, commands)).and_then(|r| r);
     rt.block_on(stop.run());
-    if let Err(e) = result {
-        problem(&e, 1);
+    match result {
+        Err(e) => problem(&e, 1),
+        Ok(Exit::Restart) => {
+            // The backends have stopped; the lock goes before the new window asks for it.
+            drop(lock);
+            if let Err(e) = relaunch(&args) {
+                problem(&e, 1);
+            }
+        }
+        Ok(Exit::Closed) => {}
     }
+}
+
+/// Starts this program again with the same arguments, marked as a hand-over.
+fn relaunch(args: &[String]) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| format!("cannot restart: {e}"))?;
+    std::process::Command::new(me)
+        .args(args)
+        .env(RESTARTED, "1")
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("cannot restart: {e}. Start chatcli-gui again by hand."))
 }
 
 /// Runs `f`; a panic comes back as the error text instead of unwinding out of `main`, so the

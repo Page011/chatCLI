@@ -1,5 +1,22 @@
 import { Theme } from "theme.slint";
 
+// Says when a thing has been on screen for a moment, so what holds it can fade or grow in: it
+// starts at its first value for the first frame, then moves to its last, and the property's
+// `animate` does the rest. The timer stops after one tick: nothing runs while the screen rests.
+// Without a frame at the first value there would be nothing to animate from.
+export component Entrance inherits Rectangle {
+    // False keeps it at the first value and the timer off (a row that is not new).
+    in property <bool> active: true;
+    out property <bool> shown: false;
+    width: 0px;
+    height: 0px;
+    Timer {
+        interval: 20ms;
+        running: root.active && !root.shown;
+        triggered => { root.shown = true; }
+    }
+}
+
 // Monochrome line icons on a 24-unit grid, drawn as paths so no image files or SVG support
 // are needed. Stroke follows the text colour it sits in.
 export component Icon inherits Path {
@@ -13,6 +30,7 @@ export component Icon inherits Path {
     stroke-width: 1.5px;
     // The dots of "more" are filled; every other icon is a line drawing.
     fill: kind == "more" ? tint : transparent;
+    animate stroke, fill { duration: Theme.fast; easing: ease-out; }
     commands: kind == "search" ? "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20.5 20.5 L 16 16"
         : kind == "reply" ? "M 9 16 L 4 11 L 9 6 M 4 11 L 15 11 A 5 5 0 0 1 20 16 L 20 19"
         : kind == "smile" ? "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 8.5 14.5 C 9.5 16 10.6 16.6 12 16.6 C 13.4 16.6 14.5 16 15.5 14.5 M 9 8.75 L 9 10.5 M 15 8.75 L 15 10.5"
@@ -32,6 +50,8 @@ export component Icon inherits Path {
         : kind == "close" ? "M 6 6 L 18 18 M 18 6 L 6 18"
         : kind == "retry" ? "M 20 12 A 8 8 0 1 1 17.7 6.3 M 20 4 L 20 8.5 L 15.5 8.5"
         : kind == "file" ? "M 14 3 L 6 3 L 6 21 L 18 21 L 18 7 Z M 14 3 L 14 7 L 18 7"
+        : kind == "image" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 4 16 L 9 11 L 14 16 L 17 13 L 20 16 M 15.5 9.5 A 1 1 0 1 1 13.5 9.5 A 1 1 0 1 1 15.5 9.5"
+        : kind == "lock" ? "M 6 11 L 18 11 L 18 21 L 6 21 Z M 8.5 11 L 8.5 7.5 A 3.5 3.5 0 0 1 15.5 7.5 L 15.5 11"
         : "";
 }
 
@@ -155,6 +175,7 @@ export component IconButton inherits Rectangle {
     height: size;
     border-radius: Theme.radius;
     background: ta.has-hover || forced-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: label;
     Icon {
@@ -209,6 +230,7 @@ export component PrimaryButton inherits Rectangle {
         : Theme.accent-solid;
     border-width: enabled ? 0px : 1px;
     border-color: Theme.border;
+    animate background { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -216,7 +238,7 @@ export component PrimaryButton inherits Rectangle {
         alignment: center;
         spacing: 8px;
         Text { text: root.label; color: root.enabled ? Theme.on-accent : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; vertical-alignment: center; }
-        if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.65); font-size: Theme.fs-sm; vertical-alignment: center; }
+        if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.95); font-size: Theme.fs-sm; vertical-alignment: center; }
     }
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     if focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
@@ -224,17 +246,20 @@ export component PrimaryButton inherits Rectangle {
 
 export component SecondaryButton inherits Rectangle {
     in property <string> label;
+    in property <bool> enabled: true;
     callback clicked();
     height: 32px;
     width: t.preferred-width + 24px;
     border-radius: Theme.radius;
-    background: ta.has-hover ? Theme.hover : Theme.raised;
+    background: root.enabled && ta.has-hover ? Theme.hover : Theme.raised;
     border-width: 1px;
-    border-color: Theme.border-strong;
+    border-color: root.enabled ? Theme.border-strong : Theme.border;
+    animate background, border-color { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: label;
-    t := Text { text: root.label; color: Theme.text; font-size: Theme.fs-md; font-weight: 500; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    accessible-enabled: enabled;
+    t := Text { text: root.label; color: root.enabled ? Theme.text : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
 // One-line text box. An error turns the edge red and shows the reason under it.
@@ -255,6 +280,7 @@ export component TextField inherits VerticalLayout {
         background: Theme.field;
         border-width: 1px;
         border-color: root.error != "" ? Theme.danger : root.focused ? Theme.focus : Theme.border-strong;
+        animate border-color { duration: Theme.fast; easing: ease-out; }
         HorizontalLayout {
             padding-left: 10px;
             padding-right: 10px;
@@ -263,16 +289,20 @@ export component TextField inherits VerticalLayout {
                 font-size: Theme.fs-md;
                 color: Theme.text;
                 vertical-alignment: center;
+                min-width: 0px;
                 accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(); }
             }
         }
         if root.value == "": Text {
             x: 10px;
+            width: parent.width - 20px;
             text: root.placeholder;
             font-size: Theme.fs-md;
             color: Theme.text-faint;
+            overflow: elide;
         }
         if root.focused && root.error == "": FocusRing { width: parent.width + 6px; height: parent.height + 6px; border-color: Theme.focus.with-alpha(0.45); }
     }
@@ -305,6 +335,7 @@ export component Toggle inherits HorizontalLayout {
         background: root.on ? Theme.accent-solid : Theme.field;
         border-width: root.on ? 0px : 1px;
         border-color: Theme.border-strong;
+        animate background { duration: Theme.fast; easing: ease-out; }
         accessible-role: switch;
         accessible-label: root.label;
         accessible-checked: root.on;
@@ -315,7 +346,7 @@ export component Toggle inherits HorizontalLayout {
             height: 14px;
             border-radius: min(max(Theme.radius - 1px, 0px), 7px);
             background: root.on ? Theme.on-accent : Theme.text-dim;
-            animate x { duration: 120ms; easing: ease-out; }
+            animate x, background { duration: Theme.fast; easing: ease-out; }
         }
         TouchArea { clicked => { root.on = !root.on; root.toggled(root.on); } }
     }
@@ -384,35 +415,57 @@ export component Slider inherits HorizontalLayout {
     }
 }
 
-// Pick one of a few: equal boxes side by side, the chosen one tinted with a full border.
+// Pick one of a few: boxes side by side as wide as their words, the chosen one tinted with a full
+// border. The chosen box is one rectangle that slides to the option picked.
 export component Segmented inherits Rectangle {
     in property <[string]> options;
     in-out property <string> current;
     in property <string> label;
     callback picked(string);
+    // Where the chosen option is, in the row of options.
+    property <length> mark-x: 2px;
+    property <length> mark-w: 0px;
     height: 30px;
-    width: options.length * 84px;
+    width: max(row.preferred-width, options.length * 60px);
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border-strong;
     background: Theme.field;
     accessible-role: tab-list;
     accessible-label: label;
-    HorizontalLayout {
+    if root.mark-w > 0px: Rectangle {
+        // A border is drawn inside the box, it moves nothing.
+        x: root.mark-x;
+        y: 2px;
+        width: root.mark-w;
+        height: root.height - 4px;
+        border-radius: max(Theme.radius - 1px, 0px);
+        background: Theme.selected;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        animate x, width { duration: Theme.normal; easing: ease-out; }
+    }
+    row := HorizontalLayout {
         padding: 2px;
         spacing: 2px;
         for o in root.options: Rectangle {
+            min-width: label-text.preferred-width + 24px;
+            preferred-width: label-text.preferred-width + 24px;
             border-radius: max(Theme.radius - 1px, 0px);
-            background: o == root.current ? Theme.selected : transparent;
-            border-width: o == root.current ? 1px : 0px;
-            border-color: Theme.border-strong;
             accessible-role: tab;
             accessible-label: o;
-            Text {
+            property <bool> chosen: o == root.current;
+            function mark() { if (self.chosen) { root.mark-x = self.x; root.mark-w = self.width; } }
+            init => { self.mark(); }
+            changed chosen => { self.mark(); }
+            changed x => { self.mark(); }
+            changed width => { self.mark(); }
+            label-text := Text {
                 text: o;
                 font-size: Theme.fs-md;
                 font-weight: 500;
                 color: o == root.current ? Theme.text : Theme.text-dim;
+                animate color { duration: Theme.fast; easing: ease-out; }
             }
             TouchArea { clicked => { root.current = o; root.picked(o); } }
         }
@@ -431,6 +484,7 @@ export component NumberField inherits Rectangle {
     background: Theme.field;
     border-width: 1px;
     border-color: root.invalid ? Theme.danger : input.has-focus ? Theme.focus : Theme.border-strong;
+    animate border-color { duration: Theme.fast; easing: ease-out; }
     function commit() { root.committed(input.text); }
     HorizontalLayout {
         padding-left: 10px;

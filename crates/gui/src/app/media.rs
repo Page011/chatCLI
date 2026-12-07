@@ -57,6 +57,14 @@ pub struct DecodeJob {
     pub max_bytes: u64,
 }
 
+/// Chosen files to look at off the window thread, and the chat they are for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectJob {
+    pub network: Network,
+    pub chat_id: String,
+    pub paths: Vec<PathBuf>,
+}
+
 /// A file card as the message box shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardItem {
@@ -121,6 +129,11 @@ impl GuiApp {
     /// Pictures to read and scale on the worker thread.
     pub fn take_decodes(&mut self) -> Vec<DecodeJob> {
         std::mem::take(&mut self.decodes)
+    }
+
+    /// Chosen files to look at on a worker, which answers with `cards_ready`.
+    pub fn take_inspects(&mut self) -> Vec<InspectJob> {
+        std::mem::take(&mut self.inspects)
     }
 
     /// Files to hand to the system's app.
@@ -491,21 +504,25 @@ impl GuiApp {
             .get(&chat)
             .into_iter()
             .flat_map(|ms| ms.iter().rev().take(AUTO_IMAGE_MSGS))
-            .filter(|m| !m.from_me)
             .flat_map(|m| {
                 m.attachments
                     .iter()
                     .enumerate()
-                    .filter(|(_, a)| a.kind == MediaKind::Image && !a.fetch_ref.is_empty())
+                    .filter(|(_, a)| a.kind == MediaKind::Image)
                     .map(|(i, a)| {
                         let key = MediaKey {
                             chat: chat.clone(),
                             msg: m.id.clone(),
                             idx: i as u32,
                         };
-                        (key, a.clone())
+                        (key, a, m.from_me)
                     })
             })
+            // Never more pictures than the thumbnail cache holds: a picture pushed out for room
+            // would come back as a wanted one and push another out, for as long as the chat is open.
+            .take(pics::THUMBS_KEPT)
+            .filter(|(_, a, from_me)| !from_me && !a.fetch_ref.is_empty())
+            .map(|(key, a, _)| (key, a.clone()))
             .collect();
         let media = &ns.media;
         let mut running = media
@@ -563,6 +580,8 @@ impl GuiApp {
                         idx: i as u32,
                     })
             })
+            // Same bound as `auto_images`: more than the cache holds would be decoded in a loop.
+            .take(pics::THUMBS_KEPT)
             .filter_map(|k| match ns.media.get(&k) {
                 Some(i) if i.view == View::Hidden => match &i.fetch {
                     Fetch::Ready(p) if p.is_file() => Some((k, p.clone())),
@@ -612,7 +631,15 @@ impl GuiApp {
             })
             .into_iter()
             .flatten();
-        for p in senders.chain(rows) {
+        // The people of the open group while its panel is on screen.
+        let panel = (self.members_open && ns.open_is_group())
+            .then(|| ns.open.as_ref().and_then(|c| ns.data.members.get(c)))
+            .flatten()
+            .into_iter()
+            .flatten()
+            .take(super::popups::PHOTO_MEMBERS)
+            .map(|m| m.id.clone());
+        for p in senders.chain(rows).chain(panel) {
             if !p.is_empty() && !people.contains(&p) {
                 people.push(p);
             }
@@ -661,15 +688,37 @@ impl GuiApp {
         }
     }
 
+    /// Where pasted pictures go instead of the data folder's `tmp`: the demo's own temp folder
+    /// (the one its `settings.toml` copy is in, deleted when the demo ends), so a demo never
+    /// writes into the real data folder. None for a live run.
+    pub fn paste_root(&self) -> Option<PathBuf> {
+        if !self.demo {
+            return None;
+        }
+        // No folder for the copy (a test) leaves the demo a folder of its own under the OS's temp.
+        let base = self
+            .files
+            .settings
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| std::env::temp_dir().join("chatcli-demo-paste"));
+        Some(base.join("tmp"))
+    }
+
+    /// A message of `chat_id` is being edited: its box cannot take a file.
+    fn editing(&self, n: Network, chat_id: &str) -> bool {
+        matches!(
+            self.ns(n).targets.get(chat_id),
+            Some(super::message::Target::Edit { .. })
+        )
+    }
+
     /// The conversation can take a file now: a chat is on screen and no message is being edited.
     fn drop_ctx(&self) -> DropCtx {
         let n = self.active;
-        let ns = self.ns(n);
         DropCtx {
             chat_open: self.screen() == "chat" && !self.settings_open,
-            editing: ns.open.as_ref().is_some_and(|c| {
-                matches!(ns.targets.get(c), Some(super::message::Target::Edit { .. }))
-            }),
+            editing: self.ns(n).open.as_ref().is_some_and(|c| self.editing(n, c)),
             sending: self.sending(n),
         }
     }
@@ -699,42 +748,59 @@ impl GuiApp {
     /// chat's message box, or a notice says why not.
     pub fn drop_file(&mut self, path: PathBuf) {
         self.hovered.clear();
+        self.attach_paths(vec![path]);
+    }
+
+    /// Files chosen for the open chat's next message (the + button, Ctrl+O, a drop). What the
+    /// overlay refuses as a whole (no chat, an edit, a network that sends nothing) stays refused
+    /// here too. A file the network would take only as a picture still lands as a card that says
+    /// so, so one drop of several files never loses the good ones. The files are looked at on a
+    /// worker and become cards in `cards_ready`.
+    pub fn attach_paths(&mut self, mut paths: Vec<PathBuf>) {
         let n = self.active;
-        // What the overlay refused as a whole (no chat, an edit, a network that sends nothing)
-        // stays refused. A file the network would take only as a picture lands as a card that
-        // says so, so one drop of several files never loses the good ones.
         if let Some(why) = attach::drop_block(&self.drop_ctx(), &[]) {
             self.push_notice(n, &why, true);
             return;
         }
-        self.attach_paths(vec![path]);
-    }
-
-    /// Files chosen for the open chat's next message (the + button, a drop). Each becomes a
-    /// card; one that cannot go says why on its card.
-    pub fn attach_paths(&mut self, paths: Vec<PathBuf>) {
-        let n = self.active;
-        let Some(chat) = self
-            .ns(n)
-            .open
-            .clone()
-            .filter(|_| self.drop_ctx().chat_open)
-        else {
+        let Some(chat_id) = self.ns(n).open.clone() else {
             self.push_notice(n, "NO CHAT OPEN - open a chat first", true);
             return;
         };
-        let sending = self.sending(n);
-        for path in paths {
-            let have = self.ns(n).cards.get(&chat).map_or(0, Vec::len);
-            if self
-                .ns(n)
-                .cards
-                .get(&chat)
-                .is_some_and(|c| c.iter().any(|x| x.path == path))
-            {
+        // One more than fits, so `cards_ready` still says the box is full.
+        paths.truncate(CARDS_MAX + 1);
+        self.inspects.push(InspectJob {
+            network: n,
+            chat_id,
+            paths,
+        });
+        self.focus_epoch += 1;
+    }
+
+    /// A path typed or pasted into the "Path to file" box (where there is no file dialog). A
+    /// path copied from a file manager often carries quotes; blank text adds nothing.
+    pub fn attach_typed_path(&mut self, text: &str) {
+        let text = text.trim();
+        let text = text
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
+            .unwrap_or(text)
+            .trim();
+        if !text.is_empty() {
+            self.attach_paths(vec![PathBuf::from(text)]);
+        }
+    }
+
+    /// The worker looked at the chosen files. Each becomes a card, unless it is there already or
+    /// the message box is full; one that cannot go says why on its card.
+    pub fn cards_ready(&mut self, job: InspectJob, cards: Vec<Card>) {
+        let n = job.network;
+        for card in cards {
+            let list = self.ns(n).cards.get(&job.chat_id);
+            if list.is_some_and(|c| c.iter().any(|x| x.path == card.path)) {
                 continue;
             }
-            if have >= CARDS_MAX {
+            if list.map_or(0, Vec::len) >= CARDS_MAX {
                 self.push_notice(
                     n,
                     &format!("TOO MANY FILES - at most {CARDS_MAX} in one message"),
@@ -742,10 +808,9 @@ impl GuiApp {
                 );
                 break;
             }
-            let card = attach::card(path, false, &sending);
             self.ns_mut(n)
                 .cards
-                .entry(chat.clone())
+                .entry(job.chat_id.clone())
                 .or_default()
                 .push(card);
         }
@@ -770,13 +835,21 @@ impl GuiApp {
             }
         };
         let sending = self.sending(n);
-        let card = attach::card(path.clone(), true, &sending);
+        // The picture was saved by the worker in the data folder, so looking at it here is a
+        // local read. Like a drop, it cannot land while a message is being edited.
+        let card = attach::card(path.clone(), true);
         let is_open = self.ns(n).open.as_deref() == Some(chat_id);
-        if card.error.is_some()
+        let editing = DropCtx {
+            chat_open: true,
+            editing: self.editing(n, chat_id),
+            sending,
+        };
+        let error = attach::drop_block(&editing, &[]).or_else(|| card.error(&sending));
+        if error.is_some()
             || !is_open
             || self.ns(n).cards.get(chat_id).map_or(0, Vec::len) >= CARDS_MAX
         {
-            if let Some(e) = &card.error {
+            if let Some(e) = &error {
                 self.push_notice(n, e, true);
             }
             self.trash.push(path);
@@ -814,19 +887,23 @@ impl GuiApp {
     /// The cards of the open chat, as the message box shows them.
     pub fn cards_view(&self) -> Vec<CardItem> {
         let ns = self.ns(self.active);
+        let sending = self.sending(self.active);
         ns.open
             .as_ref()
             .and_then(|c| ns.cards.get(c))
             .into_iter()
             .flatten()
-            .map(|c| CardItem {
-                name: c.name.clone(),
-                size: if c.error.is_some() {
-                    String::new()
-                } else {
-                    markup::human_size(c.size)
-                },
-                error: c.error.clone().unwrap_or_default(),
+            .map(|c| {
+                let error = c.error(&sending);
+                CardItem {
+                    name: c.name.clone(),
+                    size: if error.is_some() {
+                        String::new()
+                    } else {
+                        markup::human_size(c.size)
+                    },
+                    error: error.unwrap_or_default(),
+                }
             })
             .collect()
     }
@@ -841,20 +918,14 @@ impl GuiApp {
             return Vec::new();
         }
         let cards = self.ns(n).cards.get(&chat_id).cloned().unwrap_or_default();
-        if cards.iter().any(|c| c.error.is_some()) {
+        // Judged by the settings of this moment, not those of the day the file was chosen.
+        let sending = self.sending(n);
+        if cards.iter().any(|c| c.error(&sending).is_some()) {
             self.push_notice(n, "CANNOT SEND - remove the file marked in red first", true);
             return Vec::new();
         }
-        // A file may have gone since it was chosen.
-        let gone: Vec<&Card> = cards.iter().filter(|c| !c.path.is_file()).collect();
-        if !gone.is_empty() {
-            let paths: Vec<PathBuf> = gone.iter().map(|c| c.path.clone()).collect();
-            if let Some(list) = self.ns_mut(n).cards.get_mut(&chat_id) {
-                list.retain(|c| !paths.contains(&c.path));
-            }
-            self.push_notice(n, "FILE NOT FOUND - it was removed from the message", true);
-            return Vec::new();
-        }
+        // A file that has gone since it was chosen is not looked for here, on the window's
+        // thread: the backend finds out and the message says NOT SENT - FILE NOT FOUND.
         let names: Vec<String> = cards
             .iter()
             .filter(|c| is_blocked(Some(&c.name), None))
@@ -897,10 +968,6 @@ impl GuiApp {
         );
         let mut out: Out = Vec::new();
         for (i, card) in cards.into_iter().enumerate() {
-            if !card.path.is_file() {
-                self.push_notice(n, "FILE NOT FOUND", true);
-                continue;
-            }
             self.next_client += 1;
             let client_id = format!("local-{}-{}", self.now_ms, self.next_client);
             let caption = if i == 0 { caption } else { "" };
@@ -1090,6 +1157,24 @@ mod tests {
         }
     }
 
+    /// Runs the worker's part in line: the chosen files are looked at and the cards handed back.
+    fn settle(a: &mut GuiApp) {
+        for job in a.take_inspects() {
+            let cards = attach::cards_for(&job.paths);
+            a.cards_ready(job, cards);
+        }
+    }
+
+    fn attach(a: &mut GuiApp, paths: Vec<PathBuf>) {
+        a.attach_paths(paths);
+        settle(a);
+    }
+
+    fn dropped(a: &mut GuiApp, path: PathBuf) {
+        a.drop_file(path);
+        settle(a);
+    }
+
     fn fetches(out: &Out) -> Vec<String> {
         out.iter()
             .filter_map(|(_, c)| match c {
@@ -1264,6 +1349,64 @@ mod tests {
             }],
         });
         assert!(fetches(&a.media_followups()).is_empty());
+    }
+
+    #[test]
+    fn more_pictures_than_the_cache_holds_settle_instead_of_decoding_for_ever() {
+        let dir = std::env::temp_dir().join(format!("chatcli-gui-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.png");
+        std::fs::write(&file, b"x").unwrap();
+        let mut a = app();
+        // 20 messages with 3 pictures each: 60, over the 48 the cache keeps.
+        let msgs: Vec<ChatMessage> = (0..20)
+            .map(|i| {
+                msg(
+                    &format!("m{i:02}"),
+                    false,
+                    vec![att(MediaKind::Image, "x.png", 10, "r"); 3],
+                )
+            })
+            .collect();
+        hold(&mut a, msgs);
+        for i in 0..20 {
+            for idx in 0..3 {
+                let k = MediaKey {
+                    chat: "a".into(),
+                    msg: format!("m{i:02}"),
+                    idx,
+                };
+                let item = a.ns_mut(WA).media.entry(k.clone());
+                item.fetch = Fetch::Ready(file.clone());
+                a.ns_mut(WA).media.auto_tried.insert(k);
+            }
+        }
+        let mut decoded = 0;
+        let mut quiet_at = None;
+        for round in 0..8 {
+            a.media_followups();
+            let jobs = a.take_decodes();
+            if jobs.is_empty() {
+                quiet_at = Some(round);
+                break;
+            }
+            decoded += jobs.len();
+            for j in jobs {
+                if let Decode::Thumb(k) = j.what {
+                    a.thumb_ready(WA, k, Ok(pic()));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            quiet_at.is_some(),
+            "still decoding after 8 rounds ({decoded} jobs)"
+        );
+        assert_eq!(
+            decoded,
+            pics::THUMBS_KEPT,
+            "each newest picture once, no more"
+        );
     }
 
     // ---- clicks ----
@@ -1699,7 +1842,7 @@ mod tests {
         for p in &paths {
             a.hover_file(p.clone());
             assert!(a.dropping());
-            a.drop_file(p.clone());
+            dropped(&mut a, p.clone());
         }
         assert!(!a.dropping());
         let cards = a.cards_view();
@@ -1745,7 +1888,7 @@ mod tests {
             .save_with_format(&p, image::ImageFormat::Png)
             .unwrap();
         let mut a = app();
-        a.attach_paths(vec![p]);
+        attach(&mut a, vec![p]);
         let out = a.send(WA, "look");
         let sent = sends(&out);
         assert_eq!((sent.len(), sent[0].2), (1, MediaKind::Image));
@@ -1759,7 +1902,7 @@ mod tests {
         let sub = dir.join("folder");
         std::fs::create_dir_all(&sub).unwrap();
         let mut a = app();
-        a.attach_paths(vec![paths[0].clone(), sub.clone()]);
+        attach(&mut a, vec![paths[0].clone(), sub.clone()]);
         let cards = a.cards_view();
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].error, "");
@@ -1787,7 +1930,7 @@ mod tests {
         let f = std::fs::File::create(&p).unwrap();
         f.set_len(100 * MIB + 1).unwrap();
         let mut a = app();
-        a.attach_paths(vec![p]);
+        attach(&mut a, vec![p]);
         assert_eq!(a.cards_view()[0].error, "TOO BIG - max 100 MB");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1800,7 +1943,7 @@ mod tests {
         a.set_active(Network::Teams);
         a.hover_file(paths[0].clone());
         assert_eq!(a.drop_text(), "NO CHAT OPEN - open a chat first");
-        a.drop_file(paths[0].clone());
+        dropped(&mut a, paths[0].clone());
         assert!(a.cards_view().is_empty());
         assert!(a
             .notice()
@@ -1817,7 +1960,7 @@ mod tests {
         });
         a.hover_file(paths[0].clone());
         assert_eq!(a.drop_text(), "CANNOT SEND FILES on WhatsApp");
-        a.drop_file(paths[0].clone());
+        dropped(&mut a, paths[0].clone());
         assert!(a.cards_view().is_empty());
         // Hovering a file shows the overlay, and the drag leaving hides it.
         let mut a = app();
@@ -1867,12 +2010,12 @@ mod tests {
         a.hover_end();
         a.hover_file(pic.clone());
         assert_eq!(a.drop_text(), "");
-        a.drop_file(pic);
+        dropped(&mut a, pic);
         assert_eq!(a.cards_view().len(), 1);
         assert_eq!(a.cards_view()[0].error, "");
         // A mixed drop lands: the file card carries the reason.
         a.hover_file(paths[0].clone());
-        a.drop_file(paths[0].clone());
+        dropped(&mut a, paths[0].clone());
         assert_eq!(
             a.cards_view()[1].error,
             "SENDING FILES OFF - turn on in Settings > Teams"
@@ -1884,7 +2027,7 @@ mod tests {
     fn teams_asks_before_uploading_to_onedrive_and_an_executable_asks_on_any_network() {
         let (dir, paths) = temp_files("ask", &[("a.pdf", 10), ("setup.exe", 10)]);
         let mut a = app();
-        a.attach_paths(vec![paths[1].clone()]);
+        attach(&mut a, vec![paths[1].clone()]);
         assert!(a.send(WA, "").is_empty());
         let q = a.prompt_view().expect("a question");
         assert_eq!(q.title, "Send EXECUTABLE setup.exe?");
@@ -1913,7 +2056,7 @@ mod tests {
         m.state = MessageState::Sent;
         hold(&mut a, vec![m]);
         a.message_action(WA, "m1", super::super::MsgAction::Reply);
-        a.attach_paths(vec![paths[0].clone()]);
+        attach(&mut a, vec![paths[0].clone()]);
         let out = a.send(WA, "");
         assert_eq!(sends(&out).len(), 1);
         assert_eq!(
@@ -1928,7 +2071,7 @@ mod tests {
     fn a_caption_over_the_limit_is_refused_with_the_cards_kept() {
         let (dir, paths) = temp_files("long", &[("a.pdf", 10)]);
         let mut a = app();
-        a.attach_paths(vec![paths[0].clone()]);
+        attach(&mut a, vec![paths[0].clone()]);
         let long = "x".repeat(limits::WHATSAPP_TEXT_MAX_CHARS + 1);
         assert!(a.send(WA, &long).is_empty());
         assert!(a
@@ -1939,30 +2082,142 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_went_away_is_dropped_from_the_message_with_a_notice() {
-        let (dir, paths) = temp_files("gone", &[("a.pdf", 10), ("b.pdf", 10)]);
+    fn chosen_files_are_looked_at_on_the_worker_and_not_again_when_sent() {
+        let (dir, paths) = temp_files("worker", &[("a.pdf", 10), ("b.pdf", 10)]);
         let mut a = app();
         a.attach_paths(paths.clone());
+        // Nothing was read here: the job waits for the worker, and no card exists yet.
+        assert!(a.cards_view().is_empty());
+        let jobs = a.take_inspects();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].paths, paths);
+        let cards = attach::cards_for(&jobs[0].paths);
+        a.cards_ready(jobs[0].clone(), cards);
+        assert_eq!(a.cards_view().len(), 2);
+        // A file that went away since is not looked for on the window thread when Enter is
+        // pressed: both go to the backend, which says NOT SENT for the missing one.
         std::fs::remove_file(&paths[0]).unwrap();
-        assert!(a.send(WA, "").is_empty());
+        assert_eq!(sends(&a.send(WA, "")).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_card_that_waited_on_a_setting_is_good_once_the_setting_is_on() {
+        let (dir, paths) = temp_files("setting", &[("a.pdf", 10)]);
+        let mut a = app();
+        a.handle_event(Event::Status(
+            Network::Teams,
+            Status::Online {
+                live: true,
+                detail: None,
+            },
+        ));
+        a.handle_event(Event::Capabilities {
+            network: Network::Teams,
+            caps: Capabilities {
+                send_file: false,
+                ..Capabilities::all()
+            },
+        });
+        a.handle_event(Event::Chats(
+            Network::Teams,
+            vec![ChatSummary {
+                id: "t".into(),
+                ..ChatSummary::blank(Network::Teams)
+            }],
+        ));
+        a.set_active(Network::Teams);
+        a.open_chat(Network::Teams, "t");
+        attach(&mut a, vec![paths[0].clone()]);
+        assert!(a.cards_view()[0].error.starts_with("SENDING FILES"));
+        assert!(
+            a.send(Network::Teams, "").is_empty(),
+            "a red card blocks Enter"
+        );
+        // The setting is turned on: the backend now reports it can send files.
+        a.handle_event(Event::Capabilities {
+            network: Network::Teams,
+            caps: Capabilities::all(),
+        });
+        assert_eq!(
+            a.cards_view()[0].error,
+            "",
+            "the card is judged by today's rules"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plus_button_and_a_paste_are_refused_while_a_message_is_edited_like_a_drop() {
+        let (dir, paths) = temp_files("editing", &[("a.pdf", 10), ("paste-3.png", 10)]);
+        let mut a = app();
+        a.ns_mut(WA).targets.insert(
+            "a".into(),
+            super::super::message::Target::Edit {
+                message_id: "m".into(),
+                original: "old".into(),
+                saved: String::new(),
+            },
+        );
+        a.attach_paths(vec![paths[0].clone()]);
+        assert!(a.take_inspects().is_empty(), "no job while editing");
         assert!(a
             .notice()
-            .is_some_and(|n| n.is_error && n.text.starts_with("FILE NOT FOUND")));
-        assert_eq!(a.cards_view().len(), 1);
+            .is_some_and(|n| n.is_error && n.text.starts_with("EDITING")));
+        a.clipboard_done(WA, "a", Ok(Some(paths[1].clone())));
+        assert!(a.cards_view().is_empty());
+        assert_eq!(
+            a.take_trash(),
+            vec![paths[1].clone()],
+            "the pasted file is freed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typed_path_loses_its_quotes_and_blank_text_adds_nothing() {
+        let mut a = app();
+        a.attach_typed_path("   ");
+        a.attach_typed_path("\"\"");
+        assert!(a.take_inspects().is_empty());
+        a.attach_typed_path(" \"/home/me/a b.pdf\" ");
+        a.attach_typed_path("'/home/me/c.pdf'");
+        a.attach_typed_path("/home/me/d.pdf");
+        let jobs = a.take_inspects();
+        let paths: Vec<PathBuf> = jobs.into_iter().flat_map(|j| j.paths).collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/home/me/a b.pdf"),
+                PathBuf::from("/home/me/c.pdf"),
+                PathBuf::from("/home/me/d.pdf")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_demo_pastes_into_its_own_folder_and_a_live_run_into_the_data_folder() {
+        let mut a = app();
+        assert_eq!(a.paste_root(), None);
+        a.demo = true;
+        a.files.settings = Some(PathBuf::from("T:/chatcli-demo-9/settings.toml"));
+        assert_eq!(
+            a.paste_root(),
+            Some(PathBuf::from("T:/chatcli-demo-9").join("tmp"))
+        );
     }
 
     #[test]
     fn the_same_file_twice_is_one_card_and_at_most_ten_go_in_one_message() {
         let (dir, paths) = temp_files("many", &[("a.pdf", 10)]);
         let mut a = app();
-        a.attach_paths(vec![paths[0].clone(), paths[0].clone()]);
+        attach(&mut a, vec![paths[0].clone(), paths[0].clone()]);
         assert_eq!(a.cards_view().len(), 1);
         let many: Vec<PathBuf> = (0..12).map(|i| dir.join(format!("f{i}.txt"))).collect();
         for p in &many {
             std::fs::write(p, b"x").unwrap();
         }
-        a.attach_paths(many);
+        attach(&mut a, many);
         assert_eq!(a.cards_view().len(), 10);
         assert!(a
             .notice()
@@ -2031,7 +2286,7 @@ mod tests {
     fn upload_progress_shows_on_the_pending_message() {
         let (dir, paths) = temp_files("progress", &[("a.pdf", 10)]);
         let mut a = app();
-        a.attach_paths(vec![paths[0].clone()]);
+        attach(&mut a, vec![paths[0].clone()]);
         let out = a.send(WA, "");
         let Some((_, Command::SendMedia { client_id, .. })) = out.first().cloned() else {
             panic!("a send");

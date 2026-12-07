@@ -18,7 +18,7 @@ pub const AVATAR_PX: u32 = chatcli_core::media::AVATAR_PX;
 
 /// Pictures kept per network. At the largest size a thumbnail is about 400 KB, so this holds
 /// the memory near 20 MB however long the window runs.
-const THUMBS_KEPT: usize = 48;
+pub const THUMBS_KEPT: usize = 48;
 /// Profile photos kept per network (about 37 KB each).
 const AVATARS_KEPT: usize = 256;
 

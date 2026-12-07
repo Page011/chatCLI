@@ -57,7 +57,7 @@ export struct Reaction {
 }
 
 export struct MsgRow {
-    kind: string,       // "msg", "day", "new", "older", "loading", "start"
+    kind: string,       // "msg", "day", "new", "older", "loading", "start", "gap"
     id: string,         // the network's message id ("" on the other kinds)
     selected: bool,     // the keyboard is on this message
     can-reply: bool,    // each button and key exists only where the network and you may
@@ -71,6 +71,7 @@ export struct MsgRow {
     tint: color,
     time: string,
     has-text: bool,     // false for a message that is only files
+    fresh: bool,        // arrived a moment ago (live or sent by you): fades in
     body: styled-text,
     mine: bool,
     reply-sender: string,
@@ -95,6 +96,9 @@ export struct SwitchRow {
     time: string,
     initials: string,
     tint: color,
+    keys: string,       // the key of a command ("F2"), empty when it has none
+    photo: image,       // the person's profile photo, when it is loaded
+    has-photo: bool,
     selected: bool,
 }
 
@@ -135,7 +139,59 @@ export struct TeamsForm {
     unreadable: bool,   // config.json could not be read: nothing can be saved
 }
 
+// The Live updates part of the Teams page.
+export struct RelayInfo {
+    status: string,         // "NOT SET UP", "LIVE", "NOT LIVE - <why>", ...
+    tone: string,           // neutral, ok, warn, danger
+    can-make: bool,         // the URL is saved and valid
+    has-secrets: bool,      // both secrets are stored
+    can-restart: bool,
+    checking: bool,
+    note: string,           // what the last press did, or why it did not
+    note-error: bool,
+    secrets-shown: bool,    // the panel with the two values, shown once
+    token: string,
+    client-state: string,
+    copied: string,         // the key of the Copy button that reads "Copied"
+}
+
+// One result of the Check button.
+export struct RelayLine {
+    text: string,
+    tone: string,           // ok, warn, danger
+}
+
 export struct AboutLine {
     label: string,
     value: string,
+}
+
+// One line of the @name or :shortcode list above the message box.
+export struct PopupRow {
+    label: string,      // the member's name, or the emoji
+    detail: string,     // the emoji's shortcode
+    index: int,         // the line a click picks
+    selected: bool,
+}
+
+// One person of the members panel.
+export struct MemberRow {
+    name: string,
+    initials: string,
+    tint: color,
+    photo: image,       // their profile photo, when it is loaded
+    has-photo: bool,
+    you: bool,
+}
+
+// One hit of the Ctrl+F panel.
+export struct FindRow {
+    index: int,         // the hit a click picks
+    chat: string,
+    network: string,    // "Teams", "WhatsApp"
+    sender: string,
+    time: string,
+    rich: styled-text,  // the snippet with the matched words in bold
+    plain: string,      // the snippet as plain text, for a screen reader
+    selected: bool,
 }

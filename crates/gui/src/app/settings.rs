@@ -92,7 +92,8 @@ impl GuiApp {
         self.teams_form = form;
     }
 
-    /// `config.json` for a live run: the file in the data folder, read once. A broken file is
+    /// `config.json` for a live run: the file in the data folder, read at start (a save reads it
+    /// again, so a setup run since is kept). A broken file is
     /// logged and left alone. The demo never reads or writes it.
     pub fn load_config(demo: bool) -> (Option<PathBuf>, Option<Config>) {
         if demo {
@@ -271,27 +272,36 @@ impl GuiApp {
         Vec::new()
     }
 
-    /// Stores the Teams values and writes `config.json` (never for the demo: it has no path).
-    pub(super) fn save_teams(&mut self, changes: &[(TeamsField, Option<String>)]) {
-        let Some(config) = self.config.as_mut() else {
-            return;
+    /// Writes the Teams values to `config.json` (never for the demo: it has no path) and adopts
+    /// the file as it now stands. The file is read again first, so a `chatcli teams setup` run
+    /// since this window started is kept. A failed write changes nothing here: the boxes keep
+    /// what was typed, and the caller must not sign out. True when saved.
+    pub(super) fn save_teams(&mut self, changes: &[(TeamsField, Option<String>)]) -> bool {
+        let Some(current) = self.config.as_ref() else {
+            return false;
         };
-        let mut changed = false;
-        for (f, v) in changes {
-            changed |= f.set(config, v.clone());
-        }
-        let saved = config.clone();
-        if changed {
-            if let Some(path) = self.files.config.clone() {
-                if let Err(e) = config::save_to(&path, &saved) {
+        let next = match self.files.config.clone() {
+            Some(path) => match config::save_changes(&path, changes) {
+                Ok(c) => c,
+                Err(e) => {
                     let text = format!("NOT SAVED - {e}");
                     log::error("gui", &text);
                     let n = self.active;
                     self.push_notice(n, &text, true);
+                    return false;
                 }
+            },
+            None => {
+                let mut c = current.clone();
+                for (f, v) in changes {
+                    f.set(&mut c, v.clone());
+                }
+                c
             }
-        }
+        };
+        self.config = Some(next);
         self.reset_teams_form();
+        true
     }
 
     // ---- the About page ----
@@ -373,6 +383,13 @@ impl GuiApp {
                 yes: "Save",
                 danger: false,
             },
+            Prompt::RelayRotate => PromptView {
+                title: "Live Teams stops until both new secrets are put in the Worker. Continue?"
+                    .to_string(),
+                body: String::new(),
+                yes: "Make new secrets",
+                danger: false,
+            },
         })
     }
 
@@ -402,9 +419,18 @@ impl GuiApp {
                 ..
             } => self.deliver_cards(network, &chat_id, &caption),
             Prompt::SignOut(n) => vec![(n, Command::Logout)],
+            Prompt::RelayRotate => {
+                self.relay_rotate_yes();
+                Vec::new()
+            }
             Prompt::TeamsSetup { changes } => {
-                self.save_teams(&changes);
-                vec![(Network::Teams, Command::Logout)]
+                // Signed out only when the new IDs are really saved: otherwise the old sign-in
+                // still matches the file.
+                if self.save_teams(&changes) {
+                    vec![(Network::Teams, Command::Logout)]
+                } else {
+                    Vec::new()
+                }
             }
         }
     }
@@ -656,19 +682,18 @@ mod tests {
             teams_tenant_id: Some("contoso.onmicrosoft.com".into()),
             relay_url: None,
         };
+        config::save_to(&dir.join("config.json"), &start).unwrap();
         let mut a = app_in(&dir, Some(start.clone()));
         sign_in_teams(&mut a);
         a.teams_edited(0, ID_B);
         assert!(a.teams_save().is_empty());
         let v = a.prompt_view().expect("the question");
         assert_eq!(v.title, "Saving signs you out of Teams. Continue?");
-        assert!(
-            !dir.join("config.json").exists(),
-            "nothing is written before yes"
-        );
+        let on_disk = || config::load_from(&dir.join("config.json")).unwrap();
+        assert_eq!(on_disk(), start, "nothing is written before yes");
         // Esc: nothing happens, the box keeps what was typed.
         assert!(a.prompt_no().is_empty());
-        assert!(!dir.join("config.json").exists());
+        assert_eq!(on_disk(), start);
         assert_eq!(a.teams_view().draft[0], ID_B);
         // Enter: saved, and Teams is signed out.
         a.teams_save();
@@ -676,6 +701,58 @@ mod tests {
         let saved = config::load_from(&dir.join("config.json")).unwrap();
         assert_eq!(saved.teams_client_id.as_deref(), Some(ID_B));
         assert_eq!(saved.teams_tenant_id, start.teams_tenant_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_old_ids_the_typed_boxes_and_the_sign_in() {
+        let dir = temp("teams-fail");
+        let start = Config {
+            teams_client_id: Some(ID_A.into()),
+            ..Config::default()
+        };
+        let mut a = app_in(&dir, Some(start.clone()));
+        // The data folder is gone, so the write fails.
+        a.files.config = Some(dir.join("missing").join("config.json"));
+        sign_in_teams(&mut a);
+        a.teams_edited(0, ID_B);
+        a.teams_save();
+        assert!(a.prompt_view().is_some());
+        assert!(a.prompt_yes().is_empty(), "no sign-out after a failed save");
+        let n = a.notice().expect("a notice");
+        assert!(n.is_error && n.text.starts_with("NOT SAVED"), "{}", n.text);
+        assert_eq!(a.config, Some(start), "the held config is unchanged");
+        assert_eq!(
+            a.teams_view().draft[0],
+            ID_B,
+            "the box keeps what was typed"
+        );
+        assert!(a.teams_can_save(), "and it can be tried again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_keeps_a_value_another_setup_run_wrote_since_the_window_started() {
+        let dir = temp("teams-race");
+        let mut a = app_in(&dir, Some(Config::default()));
+        config::save_to(
+            &dir.join("config.json"),
+            &Config {
+                teams_tenant_id: Some("contoso.onmicrosoft.com".into()),
+                ..Config::default()
+            },
+        )
+        .unwrap();
+        a.teams_edited(0, ID_A);
+        a.teams_save();
+        let saved = config::load_from(&dir.join("config.json")).unwrap();
+        assert_eq!(saved.teams_client_id.as_deref(), Some(ID_A));
+        assert_eq!(
+            saved.teams_tenant_id.as_deref(),
+            Some("contoso.onmicrosoft.com"),
+            "not undone by the window's older copy"
+        );
+        assert_eq!(a.teams_view().draft[1], "contoso.onmicrosoft.com");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

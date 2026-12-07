@@ -94,6 +94,16 @@ pub fn status_chip(status: &Status, reconnecting: bool) -> (&'static str, Tone) 
     }
 }
 
+/// The Teams settings page names the account, not the connection: LIVE is the sidebar's word
+/// for the connection, so there a live account reads SIGNED IN.
+pub fn account_word(status: &'static str) -> &'static str {
+    if status == "LIVE" {
+        "SIGNED IN"
+    } else {
+        status
+    }
+}
+
 /// The one line above the conversation while a network is in trouble; empty when it is not.
 pub fn banner(status: &Status, reconnecting: bool) -> String {
     match status {
@@ -162,24 +172,51 @@ pub struct ChatItem {
     pub photo: bool,
 }
 
+/// The person a one-to-one chat is with, as far as it is known: the chat's own id on WhatsApp,
+/// the sender of the newest message from the other side on Teams (its chat ids are not people).
+/// Empty for a group, or when nothing says yet.
+pub fn direct_person(c: &ChatSummary, data: &NetData) -> String {
+    if c.kind != ChatKind::Direct {
+        return String::new();
+    }
+    if data.network == Network::WhatsApp {
+        return c.id.clone();
+    }
+    data.messages
+        .get(&c.id)
+        .and_then(|ms| {
+            ms.iter()
+                .rev()
+                .find(|m| !m.from_me && !m.sender_id.is_empty())
+        })
+        .map(|m| m.sender_id.clone())
+        .unwrap_or_default()
+}
+
+/// A chat's last message line. In a one-to-one chat the other person's name in front of it
+/// repeats the title above, so it goes; "You: " stays, and a group keeps every name.
+pub fn preview_line(c: &ChatSummary) -> String {
+    let own = format!("{}: ", c.title);
+    match c.last_preview.strip_prefix(&own) {
+        Some(rest) if c.kind == ChatKind::Direct && !rest.is_empty() => rest.to_string(),
+        _ => c.last_preview.clone(),
+    }
+}
+
 fn chat_item(
     c: &ChatSummary,
     clock: &Clock,
     fmt: Fmt,
     media: &NetMedia,
-    network: Network,
+    data: &NetData,
 ) -> ChatItem {
-    let person = if network == Network::WhatsApp && c.kind == ChatKind::Direct {
-        c.id.clone()
-    } else {
-        String::new()
-    };
+    let person = direct_person(c, data);
     ChatItem {
         photo: !person.is_empty() && media.photos.get(&person).is_some(),
         person,
         id: c.id.clone(),
         title: c.title.clone(),
-        preview: c.last_preview.clone(),
+        preview: preview_line(c),
         time: c
             .last_ts
             .map_or_else(String::new, |t| clock.list_time(t, fmt)),
@@ -222,7 +259,7 @@ pub fn chat_items(
         if pinned > 0 && i == pinned {
             out.push(heading("Chats"));
         }
-        out.push(chat_item(c, clock, fmt, media, data.network));
+        out.push(chat_item(c, clock, fmt, media, data));
     }
     out
 }
@@ -241,6 +278,13 @@ pub struct SwitchItem {
     pub time: String,
     pub initials: String,
     pub tint: Rgb,
+    /// The key that does a command, as it is named in hints ("F2"); empty when it has none.
+    pub keys: &'static str,
+    /// A chat's network and the person it is with, for their profile photo.
+    pub net: Option<Network>,
+    pub person: String,
+    /// The photo is loaded: it covers the initials.
+    pub photo: bool,
     pub selected: bool,
 }
 
@@ -263,6 +307,67 @@ pub struct PickerView {
     pub name: String,
 }
 
+/// One line of the `@name` or `:shortcode` list above the message box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupLine {
+    pub label: String,
+    pub detail: String,
+    pub index: i32,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupView {
+    pub title: &'static str,
+    pub rows: Vec<PopupLine>,
+}
+
+/// One person of the members panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberItem {
+    pub id: String,
+    pub name: String,
+    pub initials: String,
+    pub tint: Rgb,
+    /// Their profile photo is loaded.
+    pub photo: bool,
+    pub you: bool,
+}
+
+/// The members panel: "loading", "error", "empty" or "ready", the words for the first three,
+/// and the people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembersView {
+    pub state: &'static str,
+    pub note: String,
+    pub count: usize,
+    pub rows: Vec<MemberItem>,
+}
+
+/// One hit of the search panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindItem {
+    pub index: i32,
+    pub chat: String,
+    pub network: &'static str,
+    pub sender: String,
+    pub time: String,
+    /// The snippet in pieces: the text and whether it is a matched word (drawn bold).
+    pub snippet: Vec<(String, bool)>,
+    /// The snippet as plain text, for a screen reader.
+    pub plain: String,
+    pub selected: bool,
+}
+
+/// The search panel: "empty", "searching", "none", "error" or "results", the words for the
+/// state (the count, for results), and the hits newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindView {
+    pub state: &'static str,
+    pub note: String,
+    pub rows: Vec<FindItem>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
     #[default]
@@ -272,6 +377,11 @@ pub enum Kind {
     Older,
     Loading,
     Start,
+    /// Messages between the ones above and below are not loaded yet.
+    Gap,
+    /// A little room under the newest message, so it is not flush with the message box. The
+    /// shell adds it after the rows are built.
+    Pad,
 }
 
 impl Kind {
@@ -283,6 +393,8 @@ impl Kind {
             Kind::Older => "older",
             Kind::Loading => "loading",
             Kind::Start => "start",
+            Kind::Gap => "gap",
+            Kind::Pad => "pad",
         }
     }
 }
@@ -312,6 +424,20 @@ pub struct Look<'a> {
     pub media: &'a NetMedia,
     /// `[media] inline_images`: off draws every picture as a plain file card.
     pub inline: bool,
+    /// `[media] max_file_mb` in bytes: a file over it is not downloaded, and its card says so.
+    pub max_bytes: u64,
+}
+
+/// What the card of a file that is never opened here says: its kind, by the ending of its name.
+fn blocked_note(name: Option<&str>) -> String {
+    match name.and_then(|n| n.rsplit_once('.')).map(|(_, e)| e) {
+        Some(ext)
+            if !ext.is_empty() && ext.len() <= 5 && ext.chars().all(char::is_alphanumeric) =>
+        {
+            format!("BLOCKED - .{} not opened", ext.to_ascii_lowercase())
+        }
+        _ => "BLOCKED - executable not opened".to_string(),
+    }
 }
 
 /// The card or picture for attachment `idx` of message `msg`.
@@ -346,12 +472,26 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
         },
         None => ("idle", String::new(), false),
     };
+    let too_big = downloadable && a.size.is_some_and(|s| s > look.max_bytes);
     let (state, note) = if state == "idle" && is_blocked(a.name.as_deref(), a.mime.as_deref()) {
-        ("blocked", "BLOCKED - executable".to_string())
+        ("blocked", blocked_note(a.name.as_deref()))
+    } else if state == "idle" && too_big {
+        // A click would only say so in a notice: the card says it before anyone tries.
+        (
+            "failed",
+            format!("TOO BIG - over {} MB", look.max_bytes / (1024 * 1024)),
+        )
     } else if state == "idle" && picture && downloadable {
         ("idle", "Click to load".to_string())
     } else {
         (state, note)
+    };
+    // The backend's own words for a file that only has a web address repeat the button beside
+    // them. The card says what the file is and where it lives instead.
+    let note = if state == "browser" && note == "FILE: open in browser" {
+        format!("{}  -  OneDrive", markup::file_meta(a))
+    } else {
+        note
     };
     FileView {
         name: markup::file_name(a),
@@ -400,6 +540,8 @@ pub struct MsgItem {
     /// Whose profile photo the avatar can show, and whether it is loaded.
     pub person: String,
     pub photo: bool,
+    /// Arrived a moment ago (live, or sent by you): the row fades in. Set by the shell.
+    pub fresh: bool,
 }
 
 fn row(kind: Kind, label: &str) -> MsgItem {
@@ -579,6 +721,7 @@ fn message_item(
         },
         person: m.sender_id.clone(),
         photo: !m.sender_id.is_empty() && look.media.photos.get(&m.sender_id).is_some(),
+        fresh: false,
     }
 }
 
@@ -598,6 +741,12 @@ pub fn message_items(
         return Vec::new();
     };
     cache.begin_pass();
+    // In a one-to-one chat the other person wears the colour the chat list gives the chat, so
+    // one person never has two looks.
+    let direct = data
+        .chats
+        .iter()
+        .any(|c| c.id == chat_id && c.kind == ChatKind::Direct);
     let mut out = Vec::with_capacity(msgs.len() + 8);
     if !msgs.is_empty() {
         out.push(match data.older.get(chat_id).copied().unwrap_or_default() {
@@ -606,6 +755,7 @@ pub fn message_items(
             Older::AtStart => row(Kind::Start, "Start of conversation"),
         });
     }
+    let gap = data.gaps.get(chat_id).map(|(_, id)| id.as_str());
     let receipts = data.receipts.get(chat_id).copied().unwrap_or_default();
     let read_mark = receipts
         .read
@@ -637,6 +787,9 @@ pub fn message_items(
             cache,
             look,
         );
+        if direct && !m.from_me {
+            item.tint = tint(chat_id);
+        }
         item.time = clock.hm(m.ts, fmt);
         // How far one of your files is on its way.
         if item.state == "pending" {
@@ -645,6 +798,10 @@ pub fn message_items(
             }
         }
         out.push(item);
+        // A jump left the messages after this one out: the row loads them.
+        if gap == Some(m.id.as_str()) {
+            out.push(row(Kind::Gap, "Load newer messages"));
+        }
         prev = Some(m);
     }
     cache.end_pass();
@@ -736,6 +893,7 @@ mod tests {
             fmt: Fmt::default(),
             media,
             inline: true,
+            max_bytes: 25 << 20,
         };
         message_items(d, "c", new_from, None, &mut BodyCache::default(), &look)
     }
@@ -746,6 +904,37 @@ mod tests {
 
     fn kinds(rows: &[MsgItem]) -> Vec<Kind> {
         rows.iter().map(|r| r.kind).collect()
+    }
+
+    #[test]
+    fn a_jump_gap_shows_one_row_that_loads_the_newer_messages_after_the_window() {
+        let mut d = data();
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("m1", "Alex", T0),
+                msg("m2", "Alex", T0 + 1),
+                msg("m3", "Alex", T0 + 2),
+            ],
+        );
+        assert!(!kinds(&rows(&d)).contains(&Kind::Gap));
+        d.gaps.insert("c".into(), (T0 + 1, "m2".into()));
+        let r = rows(&d);
+        let at = r
+            .iter()
+            .position(|x| x.kind == Kind::Gap)
+            .expect("a gap row");
+        assert_eq!(
+            r[at - 1].id,
+            "m2",
+            "right after the message the gap starts after"
+        );
+        assert_eq!(r[at + 1].id, "m3");
+        assert_eq!(r.iter().filter(|x| x.kind == Kind::Gap).count(), 1);
+        assert_eq!(Kind::Gap.word(), "gap");
+        // Open-ended: nothing held after it, the row ends the list.
+        d.gaps.insert("c".into(), (T0 + 2, "m3".into()));
+        assert_eq!(rows(&d).last().map(|x| x.kind), Some(Kind::Gap));
     }
 
     #[test]
@@ -1113,6 +1302,7 @@ mod tests {
             fmt: Fmt::default(),
             media: &media,
             inline: true,
+            max_bytes: 25 << 20,
         };
         message_items(d, "c", None, selected, cache, &look)
             .into_iter()
@@ -1256,6 +1446,7 @@ mod tests {
             fmt: Fmt::default(),
             media,
             inline,
+            max_bytes: 25 << 20,
         };
         file_view(a, "c", "m", 0, &look)
     }
@@ -1340,8 +1531,31 @@ mod tests {
         let v = card(&file, &media, true);
         assert_eq!(
             (v.state, v.note.as_str(), v.browser),
-            ("browser", "FILE: open in browser", true)
+            ("browser", "DOCX  2 KB  -  OneDrive", true),
+            "the card says what the file is, not what the button beside it does"
         );
+        media.entry(key()).fetch = Fetch::Failed {
+            reason: "SOMETHING ELSE".into(),
+            fallback: Some("https://files.example.invalid/r".into()),
+        };
+        assert_eq!(card(&file, &media, true).note, "SOMETHING ELSE");
+    }
+
+    #[test]
+    fn a_file_over_the_download_limit_says_so_on_its_card_before_anyone_clicks() {
+        let mut big = att(MediaKind::Document, "archive.zip", "r");
+        big.size = Some(30 << 20);
+        let v = card(&big, &NetMedia::default(), true);
+        assert_eq!(
+            (v.state, v.note.as_str()),
+            ("failed", "TOO BIG - over 25 MB")
+        );
+        // At the limit it downloads as usual, and a file with nothing to fetch is left alone.
+        big.size = Some(25 << 20);
+        assert_eq!(card(&big, &NetMedia::default(), true).state, "idle");
+        big.size = Some(30 << 20);
+        big.fetch_ref = chatcli_core::model::FetchRef::new("");
+        assert_eq!(card(&big, &NetMedia::default(), true).state, "idle");
     }
 
     #[test]
@@ -1358,7 +1572,7 @@ mod tests {
         let v = card(&exe, &NetMedia::default(), true);
         assert_eq!(
             (v.state, v.note.as_str()),
-            ("blocked", "BLOCKED - executable")
+            ("blocked", "BLOCKED - .exe not opened")
         );
     }
 
@@ -1398,6 +1612,65 @@ mod tests {
         d.progress.insert("p".into(), (45, 100));
         d.messages.get_mut("c").unwrap()[0].state = MessageState::Sent;
         assert_eq!(items(&d)[0].progress, "");
+    }
+
+    #[test]
+    fn the_settings_page_says_signed_in_where_the_sidebar_says_live() {
+        assert_eq!(account_word("LIVE"), "SIGNED IN");
+        assert_eq!(account_word("SIGN-IN NEEDED"), "SIGN-IN NEEDED");
+        assert_eq!(account_word("NOT LIVE"), "NOT LIVE");
+    }
+
+    #[test]
+    fn a_one_to_one_preview_drops_the_name_the_title_already_says_and_a_group_keeps_it() {
+        let mut c = chat("c", T0);
+        c.title = "Alex Example".into();
+        c.last_preview = "Alex Example: lunch?".into();
+        assert_eq!(preview_line(&c), "lunch?");
+        c.last_preview = "You: yes".into();
+        assert_eq!(
+            preview_line(&c),
+            "You: yes",
+            "your own name is not the title"
+        );
+        c.last_preview = "Alex Example: ".into();
+        assert_eq!(preview_line(&c), "Alex Example: ", "never an empty line");
+        c.kind = ChatKind::Group;
+        c.last_preview = "Alex Example: lunch?".into();
+        assert_eq!(preview_line(&c), "Alex Example: lunch?");
+    }
+
+    #[test]
+    fn a_person_wears_the_same_colour_in_the_chat_list_and_in_the_conversation() {
+        let mut d = NetData::new(Network::Teams, T0);
+        let mut c = chat("19:abc@thread.v2", T0);
+        c.kind = ChatKind::Direct;
+        d.chats = vec![c.clone()];
+        let mut m = msg("1", "Alex", T0);
+        m.chat_id = c.id.clone();
+        m.sender_id = "aad-guid-1".into();
+        d.messages.insert(c.id.clone(), vec![m]);
+        let clock = clock();
+        let list = chat_items(&d, &clock, Fmt::default(), false, &NetMedia::default());
+        let look = Look {
+            clock: &clock,
+            fmt: Fmt::default(),
+            media: &NetMedia::default(),
+            inline: true,
+            max_bytes: 25 << 20,
+        };
+        let rows = message_items(&d, &c.id, None, None, &mut BodyCache::default(), &look);
+        let shown = rows.iter().find(|r| r.kind == Kind::Msg).unwrap();
+        assert_eq!(shown.tint, list[0].tint);
+        assert_eq!(
+            list[0].person, "aad-guid-1",
+            "the person is known from the chat's messages"
+        );
+        // A group keeps one colour per person.
+        d.chats[0].kind = ChatKind::Group;
+        let rows = message_items(&d, &c.id, None, None, &mut BodyCache::default(), &look);
+        let shown = rows.iter().find(|r| r.kind == Kind::Msg).unwrap();
+        assert_eq!(shown.tint, tint("aad-guid-1"));
     }
 
     #[test]

@@ -23,8 +23,10 @@ pub struct Card {
     /// A clipboard picture saved in the data folder: deleted once the send is over or the card
     /// goes.
     pub temp: bool,
-    /// Why this file cannot be sent. A card with an error is shown in red and blocks Enter.
-    pub error: Option<String>,
+    /// What was at the path when the card was made. What the network and the settings allow is
+    /// not kept here: `error` works it out against the settings of the moment, so a card turns
+    /// good when the setting it waits on is turned on.
+    entry: Entry,
 }
 
 /// What is at a path.
@@ -73,8 +75,35 @@ pub fn files_blocked(s: &Sending) -> String {
     }
 }
 
+impl Card {
+    /// Why this file cannot be sent right now, as the line the card shows in red; None when it
+    /// can. A card with an error blocks Enter.
+    pub fn error(&self, s: &Sending) -> Option<String> {
+        let kind = self.kind;
+        match self.entry {
+            Entry::Missing => Some("FILE NOT FOUND".to_string()),
+            Entry::Unreadable => Some("CANNOT READ - check you can open it".to_string()),
+            Entry::Folder => Some("NOT A FILE - folders cannot be sent".to_string()),
+            Entry::Other => Some("NOT A FILE - pick a file".to_string()),
+            Entry::File { len: 0 } => Some("EMPTY FILE - nothing to send".to_string()),
+            Entry::File { len } => {
+                let limit = limits::send_limit_bytes(s.network, kind);
+                if len > limit {
+                    Some(format!("TOO BIG - max {} MB", limit / MIB))
+                } else if kind == MediaKind::Image && !s.images {
+                    Some(format!("CANNOT SEND PICTURES on {}", s.network.label()))
+                } else if kind != MediaKind::Image && !s.files {
+                    Some(files_blocked(s))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// The card for what is at `path`. `kind` is only read for a file.
-pub fn decide(path: PathBuf, entry: Entry, kind: MediaKind, temp: bool, s: &Sending) -> Card {
+pub fn decide(path: PathBuf, entry: Entry, kind: MediaKind, temp: bool) -> Card {
     let name = if temp {
         "pasted image".to_string()
     } else {
@@ -83,33 +112,9 @@ pub fn decide(path: PathBuf, entry: Entry, kind: MediaKind, temp: bool, s: &Send
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "file".to_string())
     };
-    let (size, kind, error) = match entry {
-        Entry::Missing => (0, kind, Some("FILE NOT FOUND".to_string())),
-        Entry::Unreadable => (
-            0,
-            kind,
-            Some("CANNOT READ - check you can open it".to_string()),
-        ),
-        Entry::Folder => (
-            0,
-            kind,
-            Some("NOT A FILE - folders cannot be sent".to_string()),
-        ),
-        Entry::Other => (0, kind, Some("NOT A FILE - pick a file".to_string())),
-        Entry::File { len: 0 } => (0, kind, Some("EMPTY FILE - nothing to send".to_string())),
-        Entry::File { len } => {
-            let limit = limits::send_limit_bytes(s.network, kind);
-            let error = if len > limit {
-                Some(format!("TOO BIG - max {} MB", limit / MIB))
-            } else if kind == MediaKind::Image && !s.images {
-                Some(format!("CANNOT SEND PICTURES on {}", s.network.label()))
-            } else if kind != MediaKind::Image && !s.files {
-                Some(files_blocked(s))
-            } else {
-                None
-            };
-            (len, kind, error)
-        }
+    let size = match entry {
+        Entry::File { len } => len,
+        _ => 0,
     };
     Card {
         path,
@@ -117,18 +122,24 @@ pub fn decide(path: PathBuf, entry: Entry, kind: MediaKind, temp: bool, s: &Send
         size,
         kind,
         temp,
-        error,
+        entry,
     }
 }
 
-/// The card for `path`, asking the file system.
-pub fn card(path: PathBuf, temp: bool, s: &Sending) -> Card {
+/// The card for `path`, asking the file system. This touches the disk, and a path on a network
+/// drive that is offline can wait a long time: run it on a worker, never on the window's thread.
+pub fn card(path: PathBuf, temp: bool) -> Card {
     let entry = inspect(&path);
     let kind = match entry {
         Entry::File { .. } => kind_for_path(&path),
         _ => MediaKind::Document,
     };
-    decide(path, entry, kind, temp, s)
+    decide(path, entry, kind, temp)
+}
+
+/// The cards for the chosen paths, in order. Touches the disk: run it on a worker.
+pub fn cards_for(paths: &[PathBuf]) -> Vec<Card> {
+    paths.iter().map(|p| card(p.clone(), false)).collect()
 }
 
 /// What a file being dragged over the window looks like, from its name alone: the drag has not
@@ -220,6 +231,46 @@ mod tests {
 
     fn p(name: &str) -> PathBuf {
         PathBuf::from(name)
+    }
+
+    /// A card with the error it has under `s`.
+    struct Decided {
+        name: String,
+        size: u64,
+        temp: bool,
+        error: Option<String>,
+    }
+
+    fn decide(path: PathBuf, entry: Entry, kind: MediaKind, temp: bool, s: &Sending) -> Decided {
+        let c = super::decide(path, entry, kind, temp);
+        Decided {
+            error: c.error(s),
+            name: c.name,
+            size: c.size,
+            temp: c.temp,
+        }
+    }
+
+    #[test]
+    fn a_card_waiting_on_a_setting_turns_good_when_the_setting_is_on() {
+        let c = super::decide(
+            p("a.pdf"),
+            Entry::File { len: 10 },
+            MediaKind::Document,
+            false,
+        );
+        assert!(c
+            .error(&TEAMS)
+            .is_some_and(|e| e.starts_with("SENDING FILES OFF")));
+        let on = Sending {
+            files: true,
+            files_setting: true,
+            ..TEAMS
+        };
+        assert_eq!(c.error(&on), None, "the same card, the setting is on now");
+        // What is wrong with the file itself stays wrong under any setting.
+        let gone = super::decide(p("g.pdf"), Entry::Missing, MediaKind::Document, false);
+        assert_eq!(gone.error(&on).as_deref(), Some("FILE NOT FOUND"));
     }
 
     #[test]
@@ -386,12 +437,15 @@ mod tests {
         assert_eq!(inspect(&file), Entry::File { len: 5 });
         assert_eq!(inspect(&dir), Entry::Folder);
         assert_eq!(inspect(&dir.join("nope")), Entry::Missing);
-        let c = card(file, false, &WA);
-        assert_eq!((c.name.as_str(), c.size, c.error), ("hello.txt", 5, None));
-        assert_eq!(c.kind, MediaKind::Document);
-        let c = card(dir.clone(), false, &WA);
+        let c = card(file, false);
         assert_eq!(
-            c.error.as_deref(),
+            (c.name.as_str(), c.size, c.error(&WA)),
+            ("hello.txt", 5, None)
+        );
+        assert_eq!(c.kind, MediaKind::Document);
+        let c = card(dir.clone(), false);
+        assert_eq!(
+            c.error(&WA).as_deref(),
             Some("NOT A FILE - folders cannot be sent")
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,12 +1,12 @@
 import { Theme } from "theme.slint";
-import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine } from "data.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay } from "conversation.slint";
-import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu } from "panels.slint";
+import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, MembersPanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine }
+export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -68,6 +68,9 @@ export component MainWindow inherits Window {
     in property <string> target-name;
     in property <string> selected;
     in property <int> select-dir;
+    // The selected message's row among the rows (for a jump to find it), and how many rows.
+    in property <int> select-row: -1;
+    in property <int> select-rows;
     // Set just before older messages are added above the ones shown; see the conversation.
     in-out property <bool> anchoring;
     // Connection trouble, one line, only while it lasts.
@@ -85,8 +88,8 @@ export component MainWindow inherits Window {
     in property <[Attachment]> attachments;
     in property <bool> dropping;
     in property <string> drop-block;
-    // The system's file picker exists (the + button and Ctrl+O).
-    in property <bool> can-pick;
+    // The one-line "Path to file" box above the message box, where there is no file dialog.
+    in-out property <bool> path-open;
 
     in property <bool> settings-open;
     in property <string> settings-page: "Appearance";
@@ -94,6 +97,8 @@ export component MainWindow inherits Window {
     in property <TeamsForm> teams;
     in property <string> teams-status;
     in property <string> teams-tone: "neutral";
+    in property <RelayInfo> relay;
+    in property <[RelayLine]> relay-lines;
     in property <[AboutLine]> about;
 
     in property <bool> switcher-open;
@@ -104,6 +109,27 @@ export component MainWindow inherits Window {
     in property <[EmojiRow]> picker-rest;
     in property <string> picker-heading;
     in property <string> picker-name;
+
+    // The open chat is a group; the members panel and what it lists.
+    in property <bool> chat-group;
+    in property <bool> members-open;
+    in property <string> members-state: "loading";
+    in property <string> members-note;
+    in property <int> members-count;
+    in property <[MemberRow]> members;
+
+    // The @name or :shortcode list above the message box, and the cursor the app asks for.
+    in property <bool> popup-open;
+    in property <string> popup-title;
+    in property <[PopupRow]> popup-rows;
+    in property <int> draft-cursor;
+    in property <int> cursor-token;
+
+    // Ctrl+F: the search panel.
+    in property <bool> find-open;
+    in property <string> find-state: "empty";
+    in property <string> find-note;
+    in property <[FindRow]> find-rows;
 
     in property <bool> menu-open;
     in property <[MenuRow]> menu-rows;
@@ -129,18 +155,41 @@ export component MainWindow inherits Window {
     callback file-clicked(string, int);
     callback file-browser(string, int);
     callback attach-pick();
+    callback attach-path(string);
     callback attach-remove(int);
     callback paste-requested();
+    callback mention-backspace() -> bool;
     callback select-up();
     callback select-move(int);
     callback select-exit();
     callback cancel-target();
+    callback gap();
+    callback draft-cursor-moved(int);
+    callback members-toggle();
+    callback emoji-compose();
+    callback popup-move(int);
+    callback popup-accept();
+    callback popup-pick(int);
+    callback popup-close();
+
+    callback find-opened();
+    callback find-query(string);
+    callback find-move(int);
+    callback find-accept();
+    callback find-pick(int);
+    callback find-close();
 
     callback settings-toggle();
     callback settings-page-picked(string);
     callback pref-changed(string, string);
     callback teams-edited(int, string);
     callback teams-save();
+    callback relay-copy(string);
+    callback relay-make();
+    callback relay-rotate();
+    callback relay-check();
+    callback relay-restart();
+    callback relay-done();
 
     callback switcher-toggle();
     callback switcher-query(string);
@@ -178,6 +227,7 @@ export component MainWindow inherits Window {
                 if (root.prompt-open) { root.prompt-rejected(); return accept; }
                 if (root.picker-open) { root.picker-close(); return accept; }
                 if (root.menu-open) { root.menu-closed(); return accept; }
+                if (root.find-open) { root.find-close(); return accept; }
                 if (root.switcher-open) { root.switcher-close(); return accept; }
                 if (root.settings-open) { root.settings-toggle(); return accept; }
             }
@@ -185,7 +235,15 @@ export component MainWindow inherits Window {
                 root.switcher-toggle();
                 return accept;
             }
-            if (e.text == "o" && e.modifiers.control && root.can-pick && root.screen == "chat" && !root.settings-open && !root.prompt-open) {
+            if (e.text == "f" && e.modifiers.control && root.screen != "signin" && !root.settings-open && !root.prompt-open) {
+                root.find-opened();
+                return accept;
+            }
+            if (e.text == "e" && e.modifiers.control && root.screen == "chat" && !root.settings-open && !root.prompt-open && !root.picker-open) {
+                root.emoji-compose();
+                return accept;
+            }
+            if (e.text == "o" && e.modifiers.control && root.screen == "chat" && !root.settings-open && !root.prompt-open) {
                 root.attach-pick();
                 return accept;
             }
@@ -218,11 +276,20 @@ export component MainWindow inherits Window {
                 teams: root.teams;
                 teams-status: root.teams-status;
                 teams-tone: root.teams-tone;
+                relay: root.relay;
+                relay-lines: root.relay-lines;
                 about: root.about;
                 page-picked(p) => { root.settings-page-picked(p); }
                 pref-changed(id, v) => { root.pref-changed(id, v); }
                 teams-edited(i, t) => { root.teams-edited(i, t); }
                 teams-save => { root.teams-save(); }
+                relay-copy(k) => { root.relay-copy(k); }
+                relay-link(u) => { root.link(u); }
+                relay-make => { root.relay-make(); }
+                relay-rotate => { root.relay-rotate(); }
+                relay-check => { root.relay-check(); }
+                relay-restart => { root.relay-restart(); }
+                relay-done => { root.relay-done(); }
             }
             if !root.settings-open: Sidebar {
                 net: root.net;
@@ -234,7 +301,9 @@ export component MainWindow inherits Window {
                 find => { root.switcher-toggle(); }
                 menu(id, x, y) => { root.menu-requested(id, x, y); }
             }
-            if !root.settings-open: VerticalLayout {
+            if !root.settings-open: Rectangle {
+              horizontal-stretch: 1;
+              VerticalLayout {
                 if root.banner != "": Rectangle {
                     height: 30px;
                     background: Theme.warn.with-alpha(0.12);
@@ -250,7 +319,18 @@ export component MainWindow inherits Window {
                 }
                 Rectangle {
                     vertical-stretch: 1;
-                    if root.screen == "chat": Conversation {
+                    if root.screen == "chat": HorizontalLayout {
+                    Conversation {
+                        horizontal-stretch: 1;
+                        group: root.chat-group;
+                        members-open: root.members-open && root.chat-group;
+                        popup-open: root.popup-open;
+                        popup-title: root.popup-title;
+                        popup-rows: root.popup-rows;
+                        draft-cursor: root.draft-cursor;
+                        cursor-token: root.cursor-token;
+                        select-row: root.select-row;
+                        select-rows: root.select-rows;
                         title: root.chat-title;
                         subtitle: root.chat-subtitle;
                         messages: root.messages;
@@ -264,7 +344,7 @@ export component MainWindow inherits Window {
                         attachments: root.attachments;
                         dropping: root.dropping;
                         drop-block: root.drop-block;
-                        can-pick: root.can-pick;
+                        path-open <=> root.path-open;
                         pin-token: root.pin-token;
                         anchoring <=> root.anchoring;
                         link(u) => { root.link(u); }
@@ -277,12 +357,31 @@ export component MainWindow inherits Window {
                         file-browser(id, i) => { root.file-browser(id, i); }
                         more(id, x, y) => { root.message-menu-requested(id, x, y); }
                         attach-pick => { root.attach-pick(); }
+                        attach-path(p) => { root.attach-path(p); }
                         attach-remove(i) => { root.attach-remove(i); }
                         paste => { root.paste-requested(); }
+                        mention-backspace => { return root.mention-backspace(); }
                         select-up => { root.select-up(); }
                         select-move(d) => { root.select-move(d); }
                         select-exit => { root.select-exit(); }
                         cancel-target => { root.cancel-target(); }
+                        gap => { root.gap(); }
+                        cursor(at) => { root.draft-cursor-moved(at); }
+                        find => { root.find-opened(); }
+                        members => { root.members-toggle(); }
+                        emoji => { root.emoji-compose(); }
+                        popup-move(d) => { root.popup-move(d); }
+                        popup-accept => { root.popup-accept(); }
+                        popup-pick(i) => { root.popup-pick(i); }
+                        popup-close => { root.popup-close(); }
+                    }
+                    if root.members-open && root.chat-group: MembersPanel {
+                        state: root.members-state;
+                        note: root.members-note;
+                        count: root.members-count;
+                        rows: root.members;
+                        close => { root.members-toggle(); }
+                    }
                     }
                     if root.screen == "signin": SignIn {
                         net: root.net;
@@ -302,30 +401,46 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                Rectangle {
-                    height: 24px;
-                    background: Theme.main;
-                    accessible-role: text;
-                    accessible-label: root.notice;
-                    Text {
-                        opacity: root.notice-visible ? 1 : 0;
-                        animate opacity { duration: 400ms; }
-                        x: Theme.s4;
-                        width: parent.width - 2 * Theme.s4;
-                        text: root.notice;
-                        font-size: Theme.fs-sm;
-                        font-weight: root.notice-error ? 600 : 400;
-                        color: root.notice-error ? Theme.danger-text : Theme.text-dim;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
+              }
+              // The latest notice, drawn over the hint row under the message box while it shows.
+              // Nothing is reserved for it: the message box keeps its place on every screen.
+              Rectangle {
+                x: Theme.s4;
+                y: parent.height - self.height - Theme.s2;
+                width: parent.width - 2 * Theme.s4;
+                height: 20px;
+                background: Theme.main;
+                opacity: root.notice-visible ? 1 : 0;
+                animate opacity { duration: Theme.normal; easing: ease-out; }
+                accessible-role: text;
+                accessible-label: root.notice;
+                Text {
+                    x: Theme.s1;
+                    width: parent.width - Theme.s1;
+                    text: root.notice;
+                    font-size: Theme.fs-sm;
+                    font-weight: root.notice-error ? 600 : 400;
+                    color: root.notice-error ? Theme.danger-text : Theme.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
+              }
             }
         }
     }
     // A file dragged where no conversation is on screen: says why it cannot land.
     if root.dropping && (root.screen != "chat" || root.settings-open): DropOverlay {
         block: root.drop-block;
+    }
+    if root.find-open: FindPanel {
+        state: root.find-state;
+        note: root.find-note;
+        rows: root.find-rows;
+        query-edited(t) => { root.find-query(t); }
+        move(d) => { root.find-move(d); }
+        chosen => { root.find-accept(); }
+        pick(i) => { root.find-pick(i); }
+        close => { root.find-close(); }
     }
     if root.menu-open: ChatMenu {
         label: root.menu-label;

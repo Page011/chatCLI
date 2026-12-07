@@ -1,0 +1,1507 @@
+//! A layout check on the whole window, headless: nothing may be cut off by the window's edge or
+//! by another element. Scenes with the awkward content (long titles and names, one long word or
+//! address, wide emoji) and every overlay and settings page are laid out at the smallest window,
+//! at 1280x800 and at 1920x1080, at scale 1 and 1.5, and every element that says what it is to a
+//! screen reader (text, buttons, rows, boxes, switches, sliders, pictures) is held to three rules:
+//!
+//! 1. It lies inside the window, and inside the visible part of the scrolling area it sits in
+//!    (a row that has scrolled out is fine, one that sticks out sideways is not).
+//! 2. No two controls overlap, and no control lies over text that is not its own.
+//! 3. Menus, dialogs and the other boxes that open over the window sit wholly inside it.
+//!
+//! A failure names the scene, the size, the rule, the element's words and its place and size.
+
+use std::collections::HashSet;
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, Orientation};
+use slint::platform::WindowEvent;
+use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, StyledText, VecModel};
+
+include!(concat!(env!("OUT_DIR"), "/window.rs"));
+
+/// The smallest window the app allows (`min-width` and `min-height` of `MainWindow`), then two
+/// common sizes. Logical pixels.
+const SIZES: [(f32, f32); 3] = [(760.0, 480.0), (1280.0, 800.0), (1920.0, 1080.0)];
+
+const LONG_TITLE: &str = "Quarterly financial planning working group for the Northern Beaches and Hunter regions (finance, operations, procurement)";
+const LONG_SENDER: &str = "Alexandria Montgomery-Featherstonehaugh the Third of Westminster";
+const LONG_URL: &str = "https://example.com/a/very/long/path/that/never/ends/and/has/no/spaces/at/all?query=string&more=params&and=more#fragment-with-more-text";
+const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+const LONG_PATH: &str = "C:\\Users\\Someone With A Long Name\\AppData\\Roaming\\chatcli\\a-folder-name-that-goes-on\\chatcli-settings-file.toml";
+
+fn s(text: &str) -> SharedString {
+    text.into()
+}
+
+fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn long_word() -> String {
+    "Supercalifragilisticexpialidocious".repeat(4)
+}
+
+// ---- the data a scene is made of ----
+
+fn nets() -> Vec<NetTab> {
+    let tab = |key: &str, label: &str, unread: i32, status: &str, tone: &str| NetTab {
+        key: s(key),
+        label: s(label),
+        initials: s(&label[..1]),
+        tint: slint::Color::from_rgb_u8(88, 98, 224),
+        unread,
+        mention: unread > 5,
+        status: s(status),
+        tone: s(tone),
+    };
+    vec![
+        tab("teams", "Teams", 1234, "NOT LIVE", "warn"),
+        tab("whatsapp", "WhatsApp", 12, "SIGN-IN NEEDED", "danger"),
+    ]
+}
+
+fn chat(id: &str, title: &str, preview: &str, unread: i32) -> ChatRow {
+    ChatRow {
+        id: s(id),
+        title: s(title),
+        preview: s(preview),
+        time: s("Yesterday"),
+        initials: s("Q"),
+        tint: slint::Color::from_rgb_u8(40, 140, 100),
+        unread,
+        mention: unread > 3,
+        muted: unread == 0,
+        group: true,
+        ..Default::default()
+    }
+}
+
+fn chats() -> Vec<ChatRow> {
+    let mut v = vec![ChatRow {
+        section: s("Pinned"),
+        ..Default::default()
+    }];
+    v.push(chat("c1", LONG_TITLE, LONG_URL, 120));
+    v.push(chat("c2", &long_word(), &long_word(), 3));
+    v.push(chat("c3", LONG_SENDER, "Short", 0));
+    v.push(ChatRow {
+        section: s("Chats"),
+        ..Default::default()
+    });
+    for i in 0..30 {
+        v.push(chat(
+            &format!("d{i}"),
+            &format!("Chat number {i} {FAMILY}"),
+            "An ordinary preview of the last message in this chat",
+            i % 3,
+        ));
+    }
+    v
+}
+
+fn msg(id: &str, head: bool, sender: &str, text: &str) -> MsgRow {
+    MsgRow {
+        kind: s("msg"),
+        id: s(id),
+        can_reply: true,
+        can_react: true,
+        can_edit: true,
+        can_delete: true,
+        head,
+        sender: s(sender),
+        initials: s("A"),
+        tint: slint::Color::from_rgb_u8(180, 60, 90),
+        time: s("10:42"),
+        has_text: true,
+        body: StyledText::from_plain_text(text),
+        ..Default::default()
+    }
+}
+
+fn messages() -> Vec<MsgRow> {
+    let reactions: Vec<Reaction> = (0..18)
+        .map(|i| Reaction {
+            emoji: s(if i % 2 == 0 { "\u{1F389}" } else { FAMILY }),
+            count: 100 + i,
+            mine: i % 3 == 0,
+        })
+        .collect();
+    let card = |name: &str, state: &str, note: &str, browser: bool| FileCard {
+        name: s(name),
+        meta: s("PDF  184 KB"),
+        state: s(state),
+        note: s(note),
+        browser,
+        ..Default::default()
+    };
+    vec![
+        MsgRow {
+            kind: s("day"),
+            label: s("Today"),
+            ..Default::default()
+        },
+        msg("m1", true, LONG_SENDER, "A short message."),
+        msg("m2", false, LONG_SENDER, &format!("A long unbroken word: {}", long_word())),
+        msg("m3", true, "Sam", &format!("An address that does not wrap: {LONG_URL}")),
+        MsgRow {
+            reply_sender: s(LONG_SENDER),
+            reply_text: s(LONG_URL),
+            ..msg("m4", true, "Sam", "Replying to a long one.")
+        },
+        MsgRow {
+            reactions: model(reactions),
+            edited: true,
+            ..msg("m5", true, "Jo", &format!("Wide emoji {FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}{FAMILY}"))
+        },
+        MsgRow {
+            files: model(vec![
+                card(&format!("{}.pdf", long_word()), "idle", "", false),
+                card("expired.png", "failed", "FAILED - MEDIA EXPIRED, ask them to send it again", false),
+                card("report.docx", "browser", "Open this one in the browser, it lives in OneDrive", true),
+            ]),
+            state: s("failed"),
+            fail_reason: s("The network refused it, and this reason is a long one on purpose"),
+            ..msg("m6", true, "Me", "")
+        },
+        MsgRow {
+            kind: s("new"),
+            ..Default::default()
+        },
+        MsgRow {
+            state: s("pending"),
+            progress: s("Uploading 45% of a rather large file"),
+            mine: true,
+            ..msg("m7", true, "Me", "Selected, with the toolbar over it")
+        },
+    ]
+}
+
+fn members(n: usize) -> Vec<MemberRow> {
+    (0..n)
+        .map(|i| MemberRow {
+            name: s(if i % 2 == 0 { LONG_SENDER } else { "Sam" }),
+            initials: s("M"),
+            tint: slint::Color::from_rgb_u8(40, 140, 100),
+            you: i == 0,
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn pref(
+    id: &str,
+    name: &str,
+    note: &str,
+    kind: &str,
+    value: &str,
+    options: &[&str],
+    error: &str,
+) -> PrefRow {
+    PrefRow {
+        id: s(id),
+        name: s(name),
+        note: s(note),
+        kind: s(kind),
+        value: s(value),
+        options: model(options.iter().map(|o| s(o)).collect()),
+        error: s(error),
+    }
+}
+
+fn pref_rows(page: &str) -> Vec<PrefRow> {
+    match page {
+        "Appearance" => vec![
+            pref(
+                "gui.theme",
+                "Theme",
+                "System follows Windows.",
+                "choice",
+                "Light",
+                &["Dark", "Light", "System"],
+                "",
+            ),
+            pref(
+                "gui.radius",
+                "Corner radius",
+                "Every corner in the app. 0 is square.",
+                "slider",
+                "5",
+                &[],
+                "",
+            ),
+            pref(
+                "gui.motion",
+                "Motion",
+                "Fades and slides. System follows Windows animation effects.",
+                "choice",
+                "System",
+                &["System", "On", "Off"],
+                "",
+            ),
+        ],
+        "Layout" => vec![
+            pref(
+                "layout.time_format",
+                "Time format",
+                "24h or 12h.",
+                "choice",
+                "24h",
+                &["24h", "12h"],
+                "",
+            ),
+            pref(
+                "layout.date_order",
+                "Date order",
+                "Day, month and year.",
+                "choice",
+                "YYYY-MM-DD",
+                &["DD/MM/YY", "MM/DD/YY", "YYYY-MM-DD"],
+                "",
+            ),
+        ],
+        "Notifications" => vec![
+            pref(
+                "notifications.enabled",
+                "Enabled",
+                "Desktop toasts for new messages.",
+                "toggle",
+                "on",
+                &[],
+                "",
+            ),
+            pref(
+                "notifications.preview",
+                "Preview",
+                "Off or Sender: no message text in toasts.",
+                "choice",
+                "Full",
+                &["Off", "Sender", "Full"],
+                "",
+            ),
+            pref(
+                "notifications.sound",
+                "Sound",
+                "Play a sound.",
+                "toggle",
+                "off",
+                &[],
+                "",
+            ),
+        ],
+        "Media" => vec![
+            pref(
+                "media.cache_max_mb",
+                "Cache size (MB)",
+                "1 to 100000. Used at the next download or start.",
+                "number",
+                "200",
+                &[],
+                "",
+            ),
+            pref(
+                "media.retention_days",
+                "Keep files (days)",
+                "1 to 3650. Used at the next download or start.",
+                "number",
+                "30",
+                &[],
+                "INVALID - use a whole number from 1 to 3650",
+            ),
+            pref(
+                "media.max_file_mb",
+                "Largest file (MB)",
+                "1 to 2048, not above the cache size.",
+                "number",
+                "25",
+                &[],
+                "INVALID - must not be above the cache size (24 MB), which is a long sentence",
+            ),
+        ],
+        "Teams" => vec![
+            pref(
+                "teams.files_read",
+                "File downloads",
+                "Needs a new sign-in.",
+                "toggle",
+                "off",
+                &[],
+                "",
+            ),
+            pref(
+                "teams.files_write",
+                "Sending files",
+                "Through your OneDrive. Needs a new sign-in.",
+                "toggle",
+                "on",
+                &[],
+                "",
+            ),
+            pref(
+                "teams.photos",
+                "Profile photos",
+                "Needs a new sign-in.",
+                "toggle",
+                "off",
+                &[],
+                "",
+            ),
+        ],
+        "WhatsApp" => vec![
+            pref(
+                "whatsapp.send_read_receipts",
+                "Send read receipts",
+                "On: others see when you read.",
+                "toggle",
+                "on",
+                &[],
+                "",
+            ),
+            pref(
+                "whatsapp.send_typing",
+                "Send typing",
+                "On: others see when you type.",
+                "toggle",
+                "on",
+                &[],
+                "",
+            ),
+            pref(
+                "whatsapp.download_images",
+                "Download images",
+                "On: pictures load when a chat opens.",
+                "toggle",
+                "on",
+                &[],
+                "",
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn relay(status: &str, tone: &str, secrets_shown: bool, long: bool) -> RelayInfo {
+    RelayInfo {
+        status: s(status),
+        tone: s(tone),
+        can_make: !secrets_shown,
+        has_secrets: true,
+        can_restart: !secrets_shown,
+        checking: false,
+        note: s(if long {
+            "Stored relay secrets exist. Use --rotate to make new ones, then redo both wrangler secret put steps."
+        } else {
+            ""
+        }),
+        note_error: long,
+        secrets_shown,
+        token: s("demo-token-NOT-A-SECRET-0123456789abcdefghijklmn"),
+        client_state: s("demo-state-NOT-A-SECRET-0123456789abcdefghijklm"),
+        copied: s("token"),
+    }
+}
+
+fn relay_lines() -> Vec<RelayLine> {
+    let line = |text: &str, tone: &str| RelayLine {
+        text: s(text),
+        tone: s(tone),
+    };
+    vec![
+        line("OK - Relay: /health: the relay answers HTTP 200.", "ok"),
+        line("FAILED - Relay: token: the Worker rejects the stored token (HTTP 401). Press Make new secrets, then redo both wrangler secret put steps.", "danger"),
+        line("WARN - Relay: setup: no relay URL: Teams works without live updates. Press Make secrets below.", "warn"),
+    ]
+}
+
+// ---- scenes ----
+
+/// The window with the chat list and an open conversation: the base every scene starts from.
+fn base(w: &MainWindow) {
+    w.set_nets(model(nets()));
+    w.set_net(nets().remove(0));
+    w.set_active(s("teams"));
+    w.set_chats(model(chats()));
+    w.set_current(s("c1"));
+    w.set_screen(s("chat"));
+    w.set_chat_title(s(LONG_TITLE));
+    w.set_chat_subtitle(s(
+        "1234 members, last seen a very long time ago in a faraway place",
+    ));
+    w.set_messages(model(messages()));
+    w.set_typing(s(&format!("{LONG_SENDER} and 4 others are typing...")));
+    w.set_chat_group(true);
+}
+
+/// The settings pages that are scenes of their own: no list to draw.
+const PAGES: [&str; 7] = [
+    "Appearance",
+    "Layout",
+    "Notifications",
+    "Media",
+    "WhatsApp",
+    "Keys",
+    "About",
+];
+
+type Scene = (&'static str, fn(&MainWindow));
+
+fn scenes() -> Vec<Scene> {
+    let mut v: Vec<Scene> = vec![
+        ("chat", |w| base(w)),
+        ("chat with a banner and a notice", |w| {
+            base(w);
+            w.set_banner(s(
+                "NOT LIVE: relay answered HTTP 503 from the Worker, so new messages need a refresh",
+            ));
+            w.set_notice(s("COPY FAILED - cannot reach the clipboard, which is a long sentence for a notice line"));
+            w.set_notice_error(true);
+            w.set_notice_visible(true);
+        }),
+        ("chat with a reply bar and a message selected", |w| {
+            base(w);
+            w.set_target(s("reply"));
+            w.set_target_name(s(LONG_SENDER));
+            w.set_selected(s("m7"));
+        }),
+        ("chat with files waiting and a long draft", |w| {
+            base(w);
+            w.set_draft(s(&format!(
+                "A draft with a very long word {} and then some more text after it that wraps",
+                long_word()
+            )));
+            w.set_attachments(model(vec![
+                Attachment {
+                    name: s(&format!("{}.pdf", long_word())),
+                    size: s("184 KB"),
+                    error: s(""),
+                },
+                Attachment {
+                    name: s("folder"),
+                    size: s(""),
+                    error: s("NOT A FILE - folders cannot be sent from here"),
+                },
+                Attachment {
+                    name: s("third.png"),
+                    size: s("2 MB"),
+                    error: s(""),
+                },
+            ]));
+            w.set_path_open(true);
+        }),
+        ("chat with the members panel", |w| {
+            base(w);
+            w.set_members_open(true);
+            w.set_members_state(s("ready"));
+            w.set_members_count(40);
+            w.set_members(model(members(40)));
+        }),
+        ("chat with a members panel that failed", |w| {
+            base(w);
+            w.set_members_open(true);
+            w.set_members_state(s("error"));
+            w.set_members_note(s("Could not read the members: the network answered with an error that is a long sentence"));
+        }),
+        ("drop overlay", |w| {
+            base(w);
+            w.set_dropping(true);
+            w.set_drop_block(s("TOO BIG - Teams takes files up to 100 MB, and this one is larger than that by a lot"));
+        }),
+        ("the @ list", |w| {
+            base(w);
+            w.set_popup_open(true);
+            w.set_popup_title(s("Mention a member"));
+            w.set_popup_rows(model(
+                (0..6)
+                    .map(|i| PopupRow {
+                        label: s(if i % 2 == 0 { LONG_SENDER } else { "Sam" }),
+                        detail: s(LONG_URL),
+                        index: i,
+                        selected: i == 1,
+                    })
+                    .collect(),
+            ));
+        }),
+        ("a chat menu near the bottom right corner", |w| {
+            base(w);
+            w.set_menu_open(true);
+            w.set_menu_x(100000.0);
+            w.set_menu_y(100000.0);
+            w.set_menu_rows(model(
+                ["read", "pin", "mute", "hide"]
+                    .iter()
+                    .map(|id| MenuRow {
+                        id: s(id),
+                        label: s("Mark as read, a long label"),
+                    })
+                    .collect(),
+            ));
+        }),
+        ("a menu at the top left corner", |w| {
+            base(w);
+            w.set_menu_open(true);
+            w.set_menu_x(0.0);
+            w.set_menu_y(0.0);
+            w.set_menu_rows(model(vec![MenuRow {
+                id: s("copy"),
+                label: s("Copy"),
+            }]));
+        }),
+        ("the quick switcher", |w| {
+            base(w);
+            w.set_switcher_open(true);
+            let mut rows = vec![SwitchRow {
+                kind: s("heading"),
+                index: -1,
+                title: s("Chats"),
+                ..Default::default()
+            }];
+            for i in 0..40 {
+                rows.push(SwitchRow {
+                    kind: s("chat"),
+                    index: i,
+                    title: s(LONG_TITLE),
+                    rich: StyledText::from_plain_text(LONG_TITLE),
+                    detail: s(LONG_URL),
+                    time: s("Yesterday"),
+                    initials: s("Q"),
+                    selected: i == 2,
+                    ..Default::default()
+                });
+            }
+            rows.push(SwitchRow {
+                kind: s("command"),
+                index: 40,
+                title: s("Open the settings"),
+                rich: StyledText::from_plain_text("Open the settings"),
+                keys: s("F2"),
+                ..Default::default()
+            });
+            w.set_switch_rows(model(rows));
+        }),
+        ("search", |w| {
+            base(w);
+            w.set_find_open(true);
+            w.set_find_state(s("results"));
+            w.set_find_note(s(
+                "40 messages match, and this note is long enough to need cutting short somewhere",
+            ));
+            w.set_find_rows(model(
+                (0..12)
+                    .map(|i| FindRow {
+                        index: i,
+                        chat: s(LONG_TITLE),
+                        network: s("Teams"),
+                        sender: s(LONG_SENDER),
+                        time: s("10:42 yesterday"),
+                        rich: StyledText::from_plain_text(&format!("{} {}", long_word(), LONG_URL)),
+                        plain: s("plain"),
+                        selected: i == 1,
+                    })
+                    .collect(),
+            ));
+        }),
+        ("the emoji picker", |w| {
+            base(w);
+            w.set_picker_open(true);
+            let cell = |i: i32| EmojiRow {
+                emoji: s(FAMILY),
+                name: s("family"),
+                index: i,
+                selected: i == 3,
+            };
+            w.set_picker_recent(model((0..10).map(cell).collect()));
+            w.set_picker_rest(model((10..90).map(cell).collect()));
+            w.set_picker_heading(s("Common"));
+            w.set_picker_name(s(
+                "family: man, woman, girl, boy, a long name for one emoji",
+            ));
+        }),
+        ("a question", |w| {
+            base(w);
+            w.set_prompt_open(true);
+            w.set_prompt_title(s(
+                "Live Teams stops until both new secrets are put in the Worker. Continue?",
+            ));
+            w.set_prompt_body(s(LONG_URL));
+            w.set_prompt_yes(s("Make new secrets"));
+        }),
+        ("sign in", |w| {
+            base(w);
+            w.set_screen(s("signin"));
+            w.set_signin_reason(s(
+                "The sign-in ended: the tenant answered with an error that is a long sentence",
+            ));
+        }),
+        ("scan the QR code", |w| {
+            base(w);
+            w.set_active(s("whatsapp"));
+            w.set_net(nets().remove(1));
+            w.set_screen(s("signin"));
+            w.set_signin_mode(s("qr"));
+        }),
+        ("no chat picked", |w| {
+            base(w);
+            w.set_screen(s("empty"));
+        }),
+    ];
+    for page in PAGES {
+        // One closure type per page: a table of plain functions needs one fn each.
+        v.push((
+            page,
+            match page {
+                "Appearance" => |w| settings(w, "Appearance"),
+                "Layout" => |w| settings(w, "Layout"),
+                "Notifications" => |w| settings(w, "Notifications"),
+                "Media" => |w| settings(w, "Media"),
+                "WhatsApp" => |w| settings(w, "WhatsApp"),
+                "Keys" => |w| settings(w, "Keys"),
+                _ => |w| settings(w, "About"),
+            },
+        ));
+    }
+    v.push(("settings Teams, not set up", |w| {
+        settings(w, "Teams");
+        w.set_relay(relay("NOT SET UP", "neutral", false, false));
+    }));
+    v.push(("settings Teams, secrets shown", |w| {
+        settings(w, "Teams");
+        w.set_relay(relay("READY - restart to go live", "warn", true, true));
+        w.set_relay_lines(model(relay_lines()));
+    }));
+    v.push(("settings Teams, a long status", |w| {
+        settings(w, "Teams");
+        w.set_relay(relay(
+            "NOT LIVE - the Worker at relay.example.workers.dev answered HTTP 503 and then closed the connection",
+            "warn",
+            false,
+            true,
+        ));
+        w.set_relay_lines(model(relay_lines()));
+        let mut form = w.get_teams();
+        form.client_error = s("INVALID - an application id is a UUID like 00000000-0000-0000-0000-000000000000");
+        form.relay_error = s("INVALID - the relay URL must be just https://<host>, with no path or query");
+        form.relay = s(LONG_URL);
+        w.set_teams(form);
+    }));
+    v
+}
+
+fn settings(w: &MainWindow, page: &str) {
+    base(w);
+    w.set_settings_open(true);
+    w.set_settings_page(s(page));
+    w.set_pref_rows(model(pref_rows(page)));
+    w.set_teams(TeamsForm {
+        client_id: s("00000000-0000-0000-0000-000000000000"),
+        tenant: s("contoso.onmicrosoft.com"),
+        relay: s("https://chatcli-relay.example.workers.dev"),
+        can_save: true,
+        ..Default::default()
+    });
+    w.set_teams_status(s("SIGNED IN"));
+    w.set_relay(relay("URL SAVED - secrets missing", "warn", false, false));
+    w.set_about(model(
+        ["Version", "Data folder", "Log file", "Settings file"]
+            .iter()
+            .map(|l| AboutLine {
+                label: s(l),
+                value: s(LONG_PATH),
+            })
+            .collect(),
+    ));
+}
+
+// ---- measuring ----
+
+#[derive(Clone)]
+struct El {
+    /// Who it is, from its words and its place before any clipping.
+    id: String,
+    role: Option<AccessibleRole>,
+    flickable: bool,
+    /// Scrolls sideways on purpose: what is beyond its edge is meant to be out of sight.
+    sideways: bool,
+    label: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl El {
+    fn of(e: &ElementHandle) -> El {
+        let (p, z) = (e.absolute_position(), e.size());
+        let role = e.accessible_role().filter(|r| *r != AccessibleRole::None);
+        let label = e
+            .accessible_label()
+            .map(|l| l.to_string())
+            .unwrap_or_default();
+        El {
+            id: format!(
+                "{role:?}|{label}|{:.1},{:.1},{:.1},{:.1}",
+                p.x, p.y, z.width, z.height
+            ),
+            role: e.accessible_role().filter(|r| *r != AccessibleRole::None),
+            flickable: e.type_name().is_some_and(|t| t == "Flickable"),
+            sideways: e.accessible_orientation() == Some(Orientation::Horizontal),
+            label: e
+                .accessible_label()
+                .map(|l| l.to_string())
+                .unwrap_or_default(),
+            x: p.x,
+            y: p.y,
+            w: z.width,
+            h: z.height,
+        }
+    }
+
+    fn key(&self) -> String {
+        self.id.clone()
+    }
+
+    fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    fn says(&self) -> String {
+        format!(
+            "{:?} {:?} at ({:.0}, {:.0}) size {:.0}x{:.0}",
+            self.role.unwrap_or(AccessibleRole::None),
+            shorten(&self.label),
+            self.x,
+            self.y,
+            self.w,
+            self.h
+        )
+    }
+
+    /// How much of the two rectangles is shared, in square pixels.
+    fn overlap(&self, o: &El) -> f32 {
+        let w = self.right().min(o.right()) - self.x.max(o.x);
+        let h = self.bottom().min(o.bottom()) - self.y.max(o.y);
+        if w > 0.0 && h > 0.0 {
+            w * h
+        } else {
+            0.0
+        }
+    }
+}
+
+fn shorten(text: &str) -> String {
+    let mut t: String = text.chars().take(48).collect();
+    if text.chars().count() > 48 {
+        t.push_str("...");
+    }
+    t
+}
+
+/// What a screen reader is told about: these are the things held to the rules.
+fn counts(role: AccessibleRole) -> bool {
+    use AccessibleRole as R;
+    matches!(
+        role,
+        R::Text
+            | R::Button
+            | R::ListItem
+            | R::TextInput
+            | R::Switch
+            | R::Slider
+            | R::Image
+            | R::Tab
+            | R::Groupbox
+    )
+}
+
+/// The things a hand can press, drag or type into.
+fn control(role: AccessibleRole) -> bool {
+    use AccessibleRole as R;
+    matches!(
+        role,
+        R::Button | R::TextInput | R::Switch | R::Slider | R::Tab
+    )
+}
+
+const SLACK: f32 = 0.6;
+
+/// The words of the box a scene opens over (or beside) the rest, when it opens one: what is
+/// behind it is covered on purpose, so only the box itself is held to rule 2.
+fn front_of(scene: &str) -> Option<&'static str> {
+    match scene {
+        "drop overlay" => Some("TOO BIG"),
+        "the @ list" => Some("Mention a member"),
+        "a chat menu near the bottom right corner" | "a menu at the top left corner" => {
+            Some("Chat actions")
+        }
+        "a question" => Some("Live Teams stops"),
+        "the quick switcher" => Some("Quick switcher"),
+        "search" => Some("Search messages"),
+        "the emoji picker" => Some("React with an emoji"),
+        _ => None,
+    }
+}
+
+/// Every rule broken in the window as it stands, one sentence each.
+fn broken(win: &MainWindow, width: f32, height: f32, front: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    // What is on screen: a hidden element is not walked, a faded-out one is skipped here.
+    let all: Vec<(ElementHandle, El)> = ElementQuery::from_root(win)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.computed_opacity() > 0.01)
+        .map(|e| {
+            let el = El::of(&e);
+            (e, el)
+        })
+        .filter(|(_, el)| el.w > 0.5 && el.h > 0.5)
+        .collect();
+    // The scrolling areas, smallest first, each with what sits in it.
+    let mut areas: Vec<(El, HashSet<String>)> = all
+        .iter()
+        .filter(|(_, el)| el.flickable)
+        .map(|(e, el)| {
+            let inside = e
+                .query_descendants()
+                .find_all()
+                .iter()
+                .map(|d| El::of(d).key())
+                .collect();
+            (el.clone(), inside)
+        })
+        .collect();
+    areas.sort_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)));
+
+    let shown: Vec<&(ElementHandle, El)> = all
+        .iter()
+        .filter(|(_, el)| el.role.is_some_and(counts) || el.flickable)
+        .collect();
+
+    // Rules 1 and 3: inside the window, and inside the scrolling area it is in. A box that opens
+    // over the window (a Groupbox) is held to the window the same way.
+    for (_, el) in &shown {
+        let in_window = el.x >= -SLACK
+            && el.y >= -SLACK
+            && el.right() <= width + SLACK
+            && el.bottom() <= height + SLACK;
+        let area = areas
+            .iter()
+            .find(|(a, inside)| a.key() != el.key() && inside.contains(&el.key()));
+        match area {
+            None => {
+                if !in_window {
+                    let what = if el.role == Some(AccessibleRole::Groupbox) {
+                        "a box that opens over the window sticks out of it"
+                    } else {
+                        "outside the window"
+                    };
+                    out.push(format!("{what}: {}", el.says()));
+                }
+            }
+            Some((a, _)) => {
+                // The area itself is held to the window above; here the element is held to it.
+                let seen =
+                    el.right() > a.x && el.x < a.right() && el.bottom() > a.y && el.y < a.bottom();
+                let sideways = el.x < a.x - SLACK || el.right() > a.right() + SLACK;
+                if seen && sideways && !a.sideways {
+                    out.push(format!(
+                        "sticks out sideways from {}: {}",
+                        a.says(),
+                        el.says()
+                    ));
+                }
+            }
+        }
+    }
+
+    // Rule 2: controls do not overlap each other, nor lie over text that is not theirs. Behind an
+    // open box only the box counts.
+    let behind: HashSet<String> = match front {
+        None => HashSet::new(),
+        Some(words) => {
+            let boxes: Vec<&(ElementHandle, El)> = all
+                .iter()
+                .filter(|(_, el)| {
+                    matches!(
+                        el.role,
+                        Some(AccessibleRole::Groupbox | AccessibleRole::List)
+                    ) && el.label.starts_with(words)
+                })
+                .collect();
+            let Some((open, open_el)) = boxes.first() else {
+                out.push(format!(
+                    "the box the scene opens ({words:?}) is not on screen"
+                ));
+                return out;
+            };
+            let mut inside: HashSet<String> = open
+                .query_descendants()
+                .find_all()
+                .iter()
+                .map(|d| El::of(d).key())
+                .collect();
+            inside.insert(open_el.key());
+            all.iter()
+                .map(|(_, el)| el.key())
+                .filter(|k| !inside.contains(k))
+                .collect()
+        }
+    };
+    let in_front = |el: &El| !behind.contains(&el.key());
+    // What is seen of an element in a scrolling area is the part inside the area.
+    let seen = |el: &El| -> Option<El> {
+        let Some((a, _)) = areas
+            .iter()
+            .find(|(a, inside)| a.key() != el.key() && inside.contains(&el.key()))
+        else {
+            return Some(el.clone());
+        };
+        let (x, y) = (el.x.max(a.x), el.y.max(a.y));
+        let (r, b) = (el.right().min(a.right()), el.bottom().min(a.bottom()));
+        (r > x && b > y).then(|| El {
+            x,
+            y,
+            w: r - x,
+            h: b - y,
+            ..el.clone()
+        })
+    };
+    let pick = |want: &dyn Fn(AccessibleRole) -> bool| -> Vec<(ElementHandle, El)> {
+        shown
+            .iter()
+            .filter(|(_, el)| el.role.is_some_and(want) && in_front(el))
+            .filter_map(|(h, el)| seen(el).map(|s| (h.clone(), s)))
+            .collect()
+    };
+    let controls = pick(&control);
+    let texts = pick(&|r| r == AccessibleRole::Text);
+    for (i, a) in controls.iter().enumerate() {
+        for b in controls.iter().skip(i + 1) {
+            if a.1.overlap(&b.1) > 1.0 {
+                out.push(format!(
+                    "two controls overlap: {} and {}",
+                    a.1.says(),
+                    b.1.says()
+                ));
+            }
+        }
+    }
+    for c in &controls {
+        let mut own: Option<HashSet<String>> = None;
+        for t in &texts {
+            if c.1.overlap(&t.1) <= 1.0 {
+                continue;
+            }
+            // The words of a control are its own, and so is a hint over an empty box.
+            let hint =
+                c.0.accessible_placeholder_text()
+                    .is_some_and(|p| p == t.1.label.as_str());
+            let named = !t.1.label.is_empty() && t.1.label == c.1.label;
+            let own = own.get_or_insert_with(|| {
+                c.0.query_descendants()
+                    .find_all()
+                    .iter()
+                    .map(|d| El::of(d).key())
+                    .collect()
+            });
+            if hint || named || own.contains(&t.1.key()) {
+                continue;
+            }
+            // The row toolbar floats over its message while the pointer or the keys are on it.
+            if toolbar_button(&c.1) {
+                continue;
+            }
+            out.push(format!(
+                "a control lies over text that is not its own: {} over {}",
+                c.1.says(),
+                t.1.says()
+            ));
+        }
+    }
+    out
+}
+
+/// The buttons of the message toolbar: it is drawn over the top right of its message on purpose,
+/// like a hover toolbar anywhere, and only while that message is hovered or selected.
+fn toolbar_button(el: &El) -> bool {
+    el.role == Some(AccessibleRole::Button)
+        && [
+            "React (E)",
+            "Reply (R)",
+            "Edit (C)",
+            "Delete (X)",
+            "More (copy)",
+        ]
+        .contains(&el.label.as_str())
+}
+
+/// How many elements of the window are on screen (for the timing line, and to see a scene is
+/// not empty).
+fn count_elements(win: &MainWindow) -> usize {
+    ElementQuery::from_root(win).find_all().len()
+}
+
+// ---- the test ----
+
+/// A new window for each size and scale: the headless renderer keeps the buffer it first drew
+/// into, so one window cannot be drawn at a bigger size afterwards.
+fn run_scene(name: &str, setup: fn(&MainWindow), size: (f32, f32), scale: f32) -> Vec<String> {
+    let (w, h) = size;
+    let win = MainWindow::new().expect("a window");
+    setup(&win);
+    win.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+    // The headless window converts a size with the scale it had at the start, so ask for the
+    // physical pixels that make `w` x `h` logical at `scale`.
+    win.window()
+        .set_size(LogicalSize::new(w * scale, h * scale));
+    win.show().expect("shown");
+    win.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    // Entrances and the sliding panel finish, and the lists make their rows.
+    let t = std::time::Instant::now();
+    // The clock runs on so the entrances and the sliding panel finish. A list makes its rows when
+    // the window is drawn, so a drawing is the one slow step: only the scenes with a list get one.
+    for _ in 0..2 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+    }
+    if !name.starts_with("settings") && !PAGES.contains(&name) {
+        win.window().take_snapshot().expect("a headless frame");
+    }
+    let drew = t.elapsed();
+    let t = std::time::Instant::now();
+    let found = broken(&win, w, h, front_of(name));
+    if std::env::var_os("LAYOUT_TIME").is_some() {
+        eprintln!(
+            "{name} @ {w}x{h} x{scale}: drew {drew:?}, measured {:?}, {} elements",
+            t.elapsed(),
+            count_elements(&win)
+        );
+    }
+    found
+        .into_iter()
+        .map(|m| format!("[{name} @ {w:.0}x{h:.0} x{scale}] {m}"))
+        .collect()
+}
+
+/// Every scene at one size and scale. The headless renderer keeps the buffer it first drew into,
+/// so each size and scale is a test of its own (its own thread, its own renderer).
+fn check_all(size: (f32, f32), scale: f32) {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut found: Vec<String> = Vec::new();
+    for (name, setup) in scenes() {
+        found.extend(run_scene(name, setup, size, scale));
+    }
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "{} problems:
+{}",
+        found.len(),
+        // LAYOUT_ALL=1 lists every problem, not the first 80.
+        found
+            .iter()
+            .take(if std::env::var_os("LAYOUT_ALL").is_some() {
+                usize::MAX
+            } else {
+                80
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(
+                "
+"
+            )
+    );
+}
+
+/// The smallest size the check starts from is the one the window really refuses to go under.
+#[test]
+fn the_window_has_the_minimum_size_the_check_starts_from() {
+    let ui = include_str!("../ui/app.slint");
+    assert!(
+        ui.contains(&format!("min-width: {}px;", SIZES[0].0))
+            && ui.contains(&format!("min-height: {}px;", SIZES[0].1)),
+        "MainWindow's min-width and min-height are not {:?}",
+        SIZES[0]
+    );
+}
+
+macro_rules! at {
+    ($name:ident, $size:expr, $scale:expr) => {
+        #[test]
+        fn $name() {
+            check_all($size, $scale);
+        }
+    };
+}
+
+at!(
+    nothing_is_cut_off_or_overlapped_at_the_smallest_window,
+    SIZES[0],
+    1.0
+);
+at!(
+    nothing_is_cut_off_or_overlapped_at_the_smallest_window_scaled_1_5,
+    SIZES[0],
+    1.5
+);
+at!(nothing_is_cut_off_or_overlapped_at_1280x800, SIZES[1], 1.0);
+at!(
+    nothing_is_cut_off_or_overlapped_at_1280x800_scaled_1_5,
+    SIZES[1],
+    1.5
+);
+at!(nothing_is_cut_off_or_overlapped_at_1920x1080, SIZES[2], 1.0);
+at!(
+    nothing_is_cut_off_or_overlapped_at_1920x1080_scaled_1_5,
+    SIZES[2],
+    1.5
+);
+
+// ---- the bottom of the message list, and the toolbar on the rows at its edges ----
+
+fn many_messages(n: usize) -> Vec<MsgRow> {
+    let mut rows: Vec<MsgRow> = (0..n)
+        .map(|i| {
+            msg(
+                &format!("m{i}"),
+                true,
+                &format!("Sender{i}"),
+                &format!(
+                    "Message number {i}, long enough to wrap on a narrow pane: {}",
+                    "words ".repeat(1 + i % 7)
+                ),
+            )
+        })
+        .collect();
+    rows.push(msg(
+        "mlast",
+        true,
+        "Newest",
+        &format!(
+            "The newest message, over several lines so that its bottom is far from its top. {}",
+            "more words ".repeat(14)
+        ),
+    ));
+    // The room the shell adds under the newest message.
+    rows.push(MsgRow {
+        kind: s("pad"),
+        ..Default::default()
+    });
+    rows
+}
+
+/// A message row on screen by the name it is labelled with.
+fn row_named(win: &MainWindow, sender: &str) -> Option<El> {
+    ElementQuery::from_root(win)
+        .match_accessible_role(AccessibleRole::ListItem)
+        .find_all()
+        .iter()
+        .map(El::of)
+        .find(|el| el.label.starts_with(&format!("{sender}, ")))
+}
+
+/// The scrolling area that holds `el` (the smallest one that does).
+fn area_of(win: &MainWindow, el: &El) -> Option<El> {
+    let mut areas: Vec<El> = ElementQuery::from_root(win)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.type_name().is_some_and(|t| t == "Flickable"))
+        .filter(|e| {
+            e.query_descendants()
+                .find_all()
+                .iter()
+                .any(|d| El::of(d).id == el.id)
+        })
+        .map(|e| El::of(&e))
+        .collect();
+    areas.sort_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)));
+    areas.into_iter().next()
+}
+
+/// The padding the newest row keeps above the message box: the theme's s3, to a pixel.
+const BOTTOM_PADDING: f32 = 12.0;
+
+fn bottom_drawn(win: &MainWindow) {
+    for _ in 0..2 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        win.window().take_snapshot().expect("a headless frame");
+    }
+}
+
+type BottomState = (&'static str, fn(&MainWindow), Option<fn(&VecModel<MsgRow>)>);
+
+fn bottom_states() -> Vec<BottomState> {
+    use slint::Model;
+    vec![
+        ("the list pinned to its newest message", |_| {}, None),
+        (
+            "with a reply bar open",
+            |w| {
+                w.set_target(s("reply"));
+                w.set_target_name(s(LONG_SENDER));
+            },
+            None,
+        ),
+        ("with an edit bar open", |w| w.set_target(s("edit")), None),
+        (
+            "with files waiting in the box",
+            |w| {
+                w.set_attachments(model(vec![
+                    Attachment {
+                        name: s("a.pdf"),
+                        size: s("184 KB"),
+                        error: s(""),
+                    },
+                    Attachment {
+                        name: s("b.png"),
+                        size: s("2 MB"),
+                        error: s(""),
+                    },
+                ]));
+            },
+            None,
+        ),
+        ("with the path box open", |w| w.set_path_open(true), None),
+        (
+            "with a line of who is typing",
+            |w| w.set_typing(s("Sam is typing...")),
+            None,
+        ),
+        (
+            "with a notice over the hint row",
+            |w| {
+                w.set_notice(s("Copied."));
+                w.set_notice_visible(true);
+            },
+            None,
+        ),
+        (
+            "with a banner above the list",
+            |w| w.set_banner(s("NOT LIVE: relay not set up")),
+            None,
+        ),
+        (
+            "with a draft of several lines",
+            |w| w.set_draft(s("one\ntwo\nthree\nfour\nfive\nsix")),
+            None,
+        ),
+        (
+            "with the @ list open",
+            |w| {
+                w.set_popup_open(true);
+                w.set_popup_title(s("Mention a member"));
+                w.set_popup_rows(model(vec![PopupRow {
+                    label: s("Sam"),
+                    detail: s(""),
+                    index: 0,
+                    selected: true,
+                }]));
+            },
+            None,
+        ),
+        (
+            "after a new message arrives",
+            |_| {},
+            Some(|m| {
+                // Before the room the shell keeps under the newest message.
+                m.insert(
+                    m.row_count() - 1,
+                    msg(
+                        "mnew",
+                        true,
+                        "Arrived",
+                        "A message that just arrived, which wraps over two lines on a narrow pane for sure.",
+                    ),
+                )
+            }),
+        ),
+        (
+            "after a picture loads in the newest message",
+            |_| {},
+            Some(|m| {
+                let at = m.row_count() - 2;
+                if let Some(mut row) = m.row_data(at) {
+                    row.files = model(vec![FileCard {
+                        name: s("photo.png"),
+                        state: s("thumb"),
+                        thumb_w: 320,
+                        thumb_h: 240,
+                        ..Default::default()
+                    }]);
+                    m.set_row_data(at, row);
+                }
+            }),
+        ),
+    ]
+}
+
+/// One window at `size`: the newest row is wholly above the box with the theme's padding, and
+/// the toolbar of the newest row and of the row cut at the top edge stays inside the list.
+fn check_bottom(size: (f32, f32)) {
+    use slint::Model;
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut found: Vec<String> = Vec::new();
+    for (name, before, after) in bottom_states() {
+        let win = MainWindow::new().expect("a window");
+        base(&win);
+        let rows = std::rc::Rc::new(VecModel::from(many_messages(40)));
+        win.set_messages(ModelRc::from(rows.clone()));
+        before(&win);
+        win.window().set_size(LogicalSize::new(size.0, size.1));
+        win.show().expect("shown");
+        win.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        win.set_pin_token(1);
+        bottom_drawn(&win);
+        if let Some(change) = after {
+            change(&rows);
+            bottom_drawn(&win);
+        }
+        let newest = if after.is_some() && rows.row_count() > 42 {
+            "Arrived"
+        } else {
+            "Newest"
+        };
+        let tag = format!("[{name} @ {:.0}x{:.0}]", size.0, size.1);
+        let Some(row) = row_named(&win, newest) else {
+            found.push(format!("{tag} the newest message is not on screen"));
+            continue;
+        };
+        let Some(list) = area_of(&win, &row) else {
+            found.push(format!("{tag} the newest message is in no list"));
+            continue;
+        };
+        if row.bottom() > list.bottom() - (BOTTOM_PADDING - 1.0) {
+            found.push(format!(
+                "{tag} the newest message ends at {:.0}, the list at {:.0}: it needs {BOTTOM_PADDING} above the box ({})",
+                row.bottom(),
+                list.bottom(),
+                row.says()
+            ));
+        }
+        // The pointer on the newest row: its toolbar is wholly inside the list.
+        found.extend(toolbar_inside(
+            &win,
+            &rows,
+            &list,
+            &row,
+            &tag,
+            "the newest row",
+        ));
+        // The topmost row, which the top edge usually cuts: the same.
+        let top = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .iter()
+            .map(El::of)
+            .filter(|el| el.label.starts_with("Sender") && el.bottom() > list.y + 24.0)
+            .min_by(|a, b| a.y.total_cmp(&b.y));
+        // None: the newest row fills the whole list (a tall picture), tried above.
+        if let Some(top) = top {
+            found.extend(toolbar_inside(
+                &win,
+                &rows,
+                &list,
+                &top,
+                &tag,
+                "the row cut at the top edge",
+            ));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} problems:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// Marks `row` as the one the keys are on, which shows its toolbar the way the pointer does (a
+/// selected row is not scrolled when the list follows the newest message), and asks whether the
+/// toolbar lies wholly inside `list`.
+fn toolbar_inside(
+    win: &MainWindow,
+    rows: &VecModel<MsgRow>,
+    list: &El,
+    row: &El,
+    tag: &str,
+    which: &str,
+) -> Vec<String> {
+    use slint::Model;
+    // The row's id is the number in its name, or "mlast" / "mnew" for the newest.
+    let id = match row.label.split(',').next().unwrap_or("") {
+        "Newest" => "mlast".to_string(),
+        "Arrived" => "mnew".to_string(),
+        name => format!("m{}", name.trim_start_matches("Sender")),
+    };
+    let Some(at) = (0..rows.row_count()).find(|i| rows.row_data(*i).is_some_and(|r| r.id == id))
+    else {
+        return vec![format!("{tag} no row {id} to try the toolbar on")];
+    };
+    let mut r = rows.row_data(at).unwrap_or_default();
+    r.selected = true;
+    rows.set_row_data(at, r.clone());
+    bottom_drawn(win);
+    let bars: Vec<El> = ElementQuery::from_root(win)
+        .match_accessible_role(AccessibleRole::Groupbox)
+        .find_all()
+        .iter()
+        .filter(|e| e.computed_opacity() > 0.01)
+        .map(El::of)
+        .filter(|el| el.label == "Message actions")
+        .collect();
+    let mut out = Vec::new();
+    if bars.is_empty() {
+        out.push(format!("{tag} the toolbar did not appear on {which}"));
+    }
+    for bar in bars {
+        let inside = bar.y >= list.y - SLACK
+            && bar.bottom() <= list.bottom() + SLACK
+            && bar.x >= list.x - SLACK
+            && bar.right() <= list.right() + SLACK;
+        if !inside {
+            out.push(format!(
+                "{tag} the toolbar on {which} is not inside the list ({}): {}",
+                list.says(),
+                bar.says()
+            ));
+        }
+    }
+    r.selected = false;
+    rows.set_row_data(at, r);
+    bottom_drawn(win);
+    out
+}
+
+#[test]
+fn the_newest_message_is_wholly_above_the_box_and_its_toolbar_is_inside_the_list_at_the_smallest_window(
+) {
+    check_bottom(SIZES[0]);
+}
+
+#[test]
+fn the_newest_message_is_wholly_above_the_box_and_its_toolbar_is_inside_the_list_at_1280x800() {
+    check_bottom(SIZES[1]);
+}

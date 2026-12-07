@@ -36,7 +36,7 @@ mod win {
     use slint::winit_030::WinitWindowAccessor;
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{
@@ -70,9 +70,19 @@ mod win {
     }
 
     unsafe fn run(owner: HWND) -> windows::core::Result<Vec<PathBuf>> {
-        // The window system has set COM up on this thread already; asking again is harmless
-        // (it answers "already initialised" or "another mode") and is needed only if it had not.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // The window system has set COM up on this thread already; asking again is harmless and
+        // is needed only if it had not. S_OK and S_FALSE both count one more use on this thread,
+        // which `CoUninitialize` gives back once the dialog is gone; "another mode" counts none.
+        let counted = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = show(owner);
+        if counted {
+            CoUninitialize();
+        }
+        result
+    }
+
+    /// The dialog itself. Its interfaces are released when this returns, before COM is.
+    unsafe fn show(owner: HWND) -> windows::core::Result<Vec<PathBuf>> {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()?;

@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
-import { Icon, Avatar, IconButton } from "parts.slint";
-import { MsgRow, Reaction, Attachment, FileCard } from "data.slint";
+import { Icon, Avatar, IconButton, Entrance } from "parts.slint";
+import { MsgRow, Reaction, Attachment, FileCard, PopupRow } from "data.slint";
 import { ListView } from "std-widgets.slint";
 
 component ReactionChip inherits Rectangle {
@@ -15,6 +15,7 @@ component ReactionChip inherits Rectangle {
     background: r.mine ? Theme.accent-soft : ta.has-hover && root.clickable ? Theme.hover : transparent;
     border-width: 1px;
     border-color: r.mine ? Theme.accent : Theme.border;
+    animate background, border-color { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-enabled: root.clickable;
     accessible-label: r.emoji + " " + r.count + (r.mine ? ", yours. Click to take it back" : root.clickable ? ". Click to react the same" : "");
@@ -60,52 +61,62 @@ component FileItem inherits Rectangle {
         background: ta.has-hover ? Theme.hover : Theme.raised;
         border-width: 1px;
         border-color: root.bad ? Theme.danger : Theme.border;
-        accessible-role: button;
-        accessible-label: f.name + ", " + root.line;
-        accessible-action-default => { root.clicked(); }
+        animate background { duration: Theme.fast; easing: ease-out; }
         ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-        HorizontalLayout {
-            padding: Theme.s2;
-            spacing: Theme.s3;
-            Rectangle {
-                width: 32px;
-                border-radius: Theme.radius;
-                background: Theme.hover;
-                border-width: 1px;
-                border-color: Theme.border;
-                Icon {
-                    kind: root.bad ? "alert" : f.state == "downloading" || f.state == "loading" ? "clock" : "file";
-                    tint: root.bad ? Theme.danger-text : Theme.text-dim;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text { text: f.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; }
-                Text {
-                    text: root.line;
-                    font-size: Theme.fs-xs;
-                    font-weight: root.bad ? 600 : 400;
-                    color: root.bad ? Theme.danger-text : Theme.text-faint;
-                    overflow: elide;
-                }
-            }
-            if f.browser: VerticalLayout {
-                alignment: center;
+        // The card is one button; the browser button, where there is one, is a second beside it.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: f.browser ? parent.width - 140px : parent.width;
+            height: parent.height;
+            accessible-role: button;
+            accessible-label: f.name + ", " + root.line;
+            accessible-action-default => { root.clicked(); }
+            HorizontalLayout {
+                padding: Theme.s2;
+                spacing: Theme.s3;
                 Rectangle {
-                    height: 26px;
-                    width: bt.preferred-width + 20px;
+                    width: 32px;
                     border-radius: Theme.radius;
-                    background: bta.has-hover ? Theme.selected : Theme.hover;
+                    background: Theme.hover;
                     border-width: 1px;
-                    border-color: Theme.border-strong;
-                    accessible-role: button;
-                    accessible-label: "Open " + f.name + " in the browser";
-                    accessible-action-default => { root.browser(); }
-                    bt := Text { text: "Open in browser"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text; }
-                    bta := TouchArea { mouse-cursor: pointer; clicked => { root.browser(); } }
+                    border-color: Theme.border;
+                    Icon {
+                        kind: root.bad ? "alert" : f.state == "blocked" ? "lock" : f.state == "downloading" || f.state == "loading" ? "clock" : f.picture ? "image" : "file";
+                        tint: root.bad ? Theme.danger-text : Theme.text-dim;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: f.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; min-width: 0px; }
+                    Text {
+                        text: root.line;
+                        font-size: Theme.fs-xs;
+                        font-weight: root.bad || f.state == "blocked" ? 600 : 400;
+                        color: root.bad ? Theme.danger-text : f.state == "blocked" ? Theme.text-dim : Theme.text-faint;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
                 }
             }
+        }
+        if f.browser: Rectangle {
+            x: parent.width - self.width - Theme.s2;
+            y: (parent.height - self.height) / 2;
+            height: 26px;
+            width: bt.preferred-width + 20px;
+            border-radius: Theme.radius;
+            background: bta.has-hover ? Theme.selected : Theme.hover;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            animate background { duration: Theme.fast; easing: ease-out; }
+            accessible-role: button;
+            accessible-label: "Open " + f.name + " in the browser";
+            accessible-action-default => { root.browser(); }
+            bt := Text { text: "Open in browser"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text; }
+            bta := TouchArea { mouse-cursor: pointer; clicked => { root.browser(); } }
         }
     }
 }
@@ -114,6 +125,8 @@ component MessageItem inherits VerticalLayout {
     in property <MsgRow> m;
     callback link(string);
     callback older();
+    // The row that loads the messages a jump left out came into view, or was clicked.
+    callback gap();
     // A toolbar button: the message id and "react", "reply", "edit" or "delete".
     callback action(string, string);
     callback react(string, string);
@@ -126,6 +139,10 @@ component MessageItem inherits VerticalLayout {
     callback reveal(length, length);
     // The pointer is on this message (its id), or left it (empty).
     callback hovering(string);
+    // The visible part of the list, in window coordinates: the row's toolbar stays inside it.
+    in property <length> view-top;
+    in property <length> view-bottom;
+
     property <bool> revealed: false;
     function check-reveal() {
         if (!m.selected) { root.revealed = false; }
@@ -176,11 +193,31 @@ component MessageItem inherits VerticalLayout {
             font-size: Theme.fs-sm;
             font-weight: 500;
             color: ta.has-hover ? Theme.text : Theme.link;
+            animate color { duration: Theme.fast; easing: ease-out; }
             horizontal-alignment: center;
             vertical-alignment: center;
         }
         ta := TouchArea { clicked => { root.older(); } }
     }
+    // A jump to an old message left the newer ones out: this row loads the next page of them.
+    if m.kind == "gap": Rectangle {
+        height: 36px;
+        accessible-role: button;
+        accessible-label: m.label;
+        init => { root.gap(); }
+        Text {
+            text: m.label;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            color: gta.has-hover ? Theme.text : Theme.link;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        gta := TouchArea { clicked => { root.gap(); } }
+    }
+    // The room under the newest message, above the message box: a row of its own, so every
+    // message row keeps the height it has however far the list is scrolled.
+    if m.kind == "pad": Rectangle { height: Theme.s3; }
     if m.kind == "loading" || m.kind == "start": Text {
         height: 36px;
         text: m.label;
@@ -189,14 +226,21 @@ component MessageItem inherits VerticalLayout {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if m.kind == "msg": Rectangle {
+    if m.kind == "msg": mrow := Rectangle {
         accessible-role: list-item;
         accessible-label: m.sender + ", " + m.time + (m.state == "failed" ? ", not sent: " + m.fail-reason : "") + (m.selected ? ", selected" : "");
         property <bool> hot: row-ta.has-hover || tbar.hovered || m.selected;
         background: m.selected ? Theme.selected : row-ta.has-hover || tbar.hovered ? Theme.hover : transparent;
         border-radius: Theme.radius;
-        border-width: m.selected ? 1px : 0px;
-        border-color: Theme.border-strong;
+        // A fixed 1 px edge that is clear when not selected, so the highlight fades and nothing
+        // jumps.
+        border-width: 1px;
+        border-color: m.selected ? Theme.border-strong : transparent;
+        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+        // Only a message that just arrived fades in: a history load never does.
+        arrived := Entrance { active: m.fresh; }
+        opacity: m.fresh && !arrived.shown ? 0 : 1;
+        animate opacity { duration: Theme.normal; easing: ease-out; }
         // Behind the text, so links and selecting text still work.
         row-ta := TouchArea {
             width: parent.width;
@@ -214,10 +258,13 @@ component MessageItem inherits VerticalLayout {
                 width: 32px;
                 horizontal-stretch: 0;
                 if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px; }
-                if !m.head: Text {
+                // The time of a continuation row shows while the row is hovered or selected.
+                if !m.head && mrow.hot: Text {
+                    x: -6px;
                     y: 3px;
+                    width: 44px;
                     text: m.time;
-                    font-size: 10px;
+                    font-size: Theme.fs-xs;
                     color: Theme.text-faint;
                     horizontal-alignment: center;
                 }
@@ -251,12 +298,12 @@ component MessageItem inherits VerticalLayout {
                             stroke-width: 1.5px;
                         }
                     }
-                    Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; }
-                    Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; overflow: elide; max-width: 160px; min-width: 0px; }
+                    Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
                 }
                 if m.has-text: StyledText {
                     text: m.body;
-                    default-color: m.state == "pending" ? Theme.text-dim : m.state == "failed" ? Theme.danger-text : Theme.text;
+                    default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
                     default-font-size: Theme.fs-body;
                     link-color: Theme.link;
                     selectable: true;
@@ -267,36 +314,46 @@ component MessageItem inherits VerticalLayout {
                     clicked => { root.file-clicked(m.id, fi); }
                     browser => { root.file-browser(m.id, fi); }
                 }
-                if m.reactions.length > 0 || m.edited || m.state != "": HorizontalLayout {
-                    spacing: Theme.s1;
-                    alignment: start;
-                    for r in m.reactions: ReactionChip {
-                        r: r;
-                        clickable: m.can-react;
-                        clicked => { root.react(m.id, r.emoji); }
+                // One row that scrolls sideways when it is longer than the pane.
+                if m.reactions.length > 0 || m.edited || (m.state != "" && m.state != "failed"): Flickable {
+                    height: 22px;
+                    content-width: marks.preferred-width;
+                    accessible-role: AccessibleRole.list;
+                    accessible-orientation: horizontal;
+                    accessible-label: "Reactions and send state";
+                    marks := HorizontalLayout {
+                        x: 0px;
+                        width: max(self.preferred-width, parent.width);
+                        spacing: Theme.s1;
+                        alignment: start;
+                        for r in m.reactions: ReactionChip {
+                            r: r;
+                            clickable: m.can-react;
+                            clicked => { root.react(m.id, r.emoji); }
+                        }
+                        if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        if m.state == "pending": HorizontalLayout {
+                            spacing: 4px;
+                            Icon { kind: "clock"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
+                            Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        }
+                        if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        if m.state == "delivered": HorizontalLayout {
+                            spacing: 4px;
+                            Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
+                            Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        }
+                        if m.state == "read": HorizontalLayout {
+                            spacing: 4px;
+                            Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.accent; }
+                            Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        }
                     }
-                    if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                    if m.state == "pending": HorizontalLayout {
-                        spacing: 4px;
-                        Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
-                        Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; }
-                    }
-                    if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; }
-                    if m.state == "delivered": HorizontalLayout {
-                        spacing: 4px;
-                        Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
-                        Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; }
-                    }
-                    if m.state == "read": HorizontalLayout {
-                        spacing: 4px;
-                        Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.accent; }
-                        Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; }
-                    }
-                    if m.state == "failed": HorizontalLayout {
-                        spacing: 4px;
-                        Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
-                        Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; }
-                    }
+                }
+                if m.state == "failed": HorizontalLayout {
+                    spacing: 4px;
+                    Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
+                    Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                 }
             }
         }
@@ -304,10 +361,15 @@ component MessageItem inherits VerticalLayout {
         // A button exists only where the network and you may.
         tbar := Rectangle {
             x: parent.width - self.width - Theme.s4;
-            y: 2px;
+            // At the top of the row, unless the row is cut by the top or the bottom of the list:
+            // then it moves down or up to stay in what is seen.
+            y: min(max(2px, root.view-top - mrow.absolute-position.y + 2px), max(2px, root.view-bottom - mrow.absolute-position.y - self.height - 2px));
             width: tb.preferred-width + 4px;
             height: 28px;
-            visible: parent.hot;
+            property <float> shown: parent.hot ? 1 : 0;
+            animate shown { duration: Theme.fast; easing: ease-out; }
+            opacity: self.shown;
+            visible: self.shown > 0.01;
             property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered || b-more.hovered;
             border-radius: Theme.radius;
             background: Theme.raised;
@@ -367,8 +429,11 @@ component MessageItem inherits VerticalLayout {
 component AttachmentCard inherits Rectangle {
     in property <Attachment> a;
     callback removed();
-    height: 44px;
-    width: 290px;
+    grown := Entrance {}
+    height: grown.shown ? 44px : 0px;
+    animate height { duration: Theme.normal; easing: ease-out; }
+    clip: true;
+    width: 240px;
     border-radius: Theme.radius;
     background: Theme.raised;
     border-width: 1px;
@@ -376,6 +441,8 @@ component AttachmentCard inherits Rectangle {
     accessible-role: list-item;
     accessible-label: a.name + ", " + (a.error != "" ? a.error : a.size);
     HorizontalLayout {
+        y: 0px;
+        height: 44px;
         padding-left: 6px;
         padding-right: 2px;
         spacing: Theme.s2;
@@ -403,6 +470,62 @@ component AttachmentCard inherits Rectangle {
     }
 }
 
+// Where there is no file dialog: one line to paste or type a path into. Enter adds the file,
+// Esc closes the line.
+component PathBar inherits Rectangle {
+    in property <bool> square-top;
+    callback submit(string);
+    callback close();
+    grown := Entrance {}
+    height: grown.shown ? 30px : 0px;
+    animate height { duration: Theme.normal; easing: ease-out; }
+    clip: true;
+    border-top-left-radius: root.square-top ? 0px : Theme.radius;
+    border-top-right-radius: root.square-top ? 0px : Theme.radius;
+    background: Theme.hover;
+    border-width: 1px;
+    border-color: pin.has-focus ? Theme.focus : Theme.border;
+    accessible-role: groupbox;
+    accessible-label: "Path to file";
+    init => { pin.focus(); }
+    HorizontalLayout {
+        y: 0px;
+        height: 30px;
+        padding-left: Theme.s3;
+        padding-right: Theme.s1;
+        spacing: Theme.s2;
+        Text { text: "Path to file"; font-size: Theme.fs-sm; color: Theme.text-dim; vertical-alignment: center; }
+        Rectangle {
+            horizontal-stretch: 1;
+            pin := TextInput {
+                width: parent.width;
+                height: parent.height;
+                single-line: true;
+                font-size: Theme.fs-md;
+                color: Theme.text;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent-soft;
+                accessible-label: "Path to file";
+                accessible-placeholder-text: "Paste or type a path, then Enter";
+                accepted => { root.submit(self.text); }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) { root.close(); return accept; }
+                    reject
+                }
+            }
+            if pin.text == "": Text {
+                width: parent.width;
+                text: "Paste or type a path, then Enter";
+                font-size: Theme.fs-md;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close (Esc)"; size: 24px; clicked => { root.close(); } } }
+    }
+}
+
 // The multi-line message text. Enter asks to send, Shift+Enter adds a line; while an input
 // method is composing, Enter is left to it. Grows with its text up to a limit, then scrolls.
 component MessageInput inherits Rectangle {
@@ -410,15 +533,27 @@ component MessageInput inherits Rectangle {
     in property <string> placeholder;
     // Esc is this box's while a reply or an edit is waiting in it; otherwise it goes on up.
     in property <bool> can-escape;
+    // A list (@name or :shortcode) is open above the box: it takes Up, Down, Tab, Enter and Esc.
+    in property <bool> popup-open;
     callback submit();
     callback edited(string);
+    callback popup-move(int);
+    callback popup-accept();
+    callback popup-close();
+    // The cursor moved: its place in the text, in bytes.
+    callback cursor(int);
+    // Backspace with nothing selected: true when the app took out a whole mention, so the box
+    // deletes nothing itself.
+    callback mention-backspace() -> bool;
     // Up in an empty box: select the newest message.
     callback up();
     callback escape();
-    // Ctrl+V: the window looks at the clipboard for a picture; the box pastes text itself.
+    // Ctrl+V or Shift+Insert: the window looks at the clipboard for a picture; the box pastes
+    // text itself.
     callback paste();
     out property <bool> has-focus: input.has-focus;
     public function focus-input() { input.focus(); }
+    public function set-cursor(at: int) { input.set-selection-offsets(at, at); }
     // A 6 px margin above and below the text lets one line sit level with the send button.
     preferred-height: min(max(input.preferred-height + 12px, 30px), 152px);
     flick := Flickable {
@@ -433,12 +568,23 @@ component MessageInput inherits Rectangle {
             selection-background-color: Theme.accent-soft;
             accessible-label: root.placeholder;
             edited => { root.edited(self.text); }
+            changed cursor-position-byte-offset => { root.cursor(self.cursor-position-byte-offset); }
             key-pressed(e) => {
+                if (root.popup-open) {
+                    if (e.text == Key.UpArrow) { root.popup-move(-1); return accept; }
+                    if (e.text == Key.DownArrow) { root.popup-move(1); return accept; }
+                    if (e.text == Key.Tab || (e.text == Key.Return && !e.modifiers.shift)) { root.popup-accept(); return accept; }
+                    if (e.text == Key.Escape) { root.popup-close(); return accept; }
+                }
                 if (e.text == Key.Return && !e.modifiers.shift) {
                     // While an input method is composing, Enter is its own: it neither sends
                     // nor adds a line.
                     if (self.preedit-text == "") { root.submit(); }
                     return accept;
+                }
+                if (e.text == Key.Backspace && !e.modifiers.control && !e.modifiers.alt && self.preedit-text == ""
+                    && self.anchor-position-byte-offset == self.cursor-position-byte-offset) {
+                    if (root.mention-backspace()) { return accept; }
                 }
                 if (e.text == Key.UpArrow && self.text == "" && self.preedit-text == "") {
                     root.up();
@@ -448,7 +594,7 @@ component MessageInput inherits Rectangle {
                     root.escape();
                     return accept;
                 }
-                if (e.text == "v" && e.modifiers.control) {
+                if ((e.text == "v" && e.modifiers.control) || (e.text == Key.Insert && e.modifiers.shift)) {
                     root.paste();
                     return reject;
                 }
@@ -482,7 +628,10 @@ export component DropOverlay inherits Rectangle {
     // Why a drop cannot attach ("" when it can).
     in property <string> block;
     background: Theme.main.with-alpha(0.92);
-    accessible-role: text;
+    shown := Entrance {}
+    opacity: shown.shown ? 1 : 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
+    accessible-role: groupbox;
     accessible-label: root.block != "" ? root.block : root.title != "" ? "Drop to attach to " + root.title : "Drop to attach";
     // The drop zone: the whole pane, outlined.
     Rectangle {
@@ -544,13 +693,26 @@ export component Conversation inherits Rectangle {
     in-out property <string> draft;
     // Rust bumps this to say "show the newest message" (a chat was opened, or you sent one).
     in property <int> pin-token;
+    // The chat is a group: the members button is shown. `members-open`: the panel is.
+    in property <bool> group;
+    in property <bool> members-open;
+    // The list above the message box, and where the app wants the cursor after it changed the
+    // text (the token moves when it does).
+    in property <bool> popup-open;
+    in property <string> popup-title;
+    in property <[PopupRow]> popup-rows;
+    in property <int> draft-cursor;
+    in property <int> cursor-token;
+    // The selected message's row among the rows, for a jump to find it without having drawn it.
+    in property <int> select-row: -1;
+    in property <int> select-rows;
     in property <[Attachment]> attachments;
     // A file is being dragged over the window. A drop attaches it to this chat's message box.
     in property <bool> dropping;
     // Why a drop cannot attach here ("" when it can).
     in property <string> drop-block;
-    // The system's file picker exists: the + button is shown.
-    in property <bool> can-pick;
+    // The one-line "Path to file" box is open above the message box (no file dialog here).
+    in-out property <bool> path-open;
     out property <bool> has-focus: input.has-focus;
     out property <bool> at-bottom: list.content-y <= list.visible-height - list.content-height + 2px;
     callback link(string);
@@ -563,12 +725,23 @@ export component Conversation inherits Rectangle {
     callback file-browser(string, int);
     callback more(string, length, length);
     callback attach-pick();
+    callback attach-path(string);
     callback attach-remove(int);
     callback paste();
+    callback mention-backspace() -> bool;
     callback select-up();
     callback select-move(int);
     callback select-exit();
     callback cancel-target();
+    callback find();
+    callback members();
+    callback emoji();
+    callback gap();
+    callback popup-move(int);
+    callback popup-accept();
+    callback popup-pick(int);
+    callback popup-close();
+    callback cursor(int);
     // The id of the message under the pointer ("" when none). The window uses it for nothing;
     // the tests read it.
     out property <string> hovered-id;
@@ -578,16 +751,50 @@ export component Conversation inherits Rectangle {
     }
     // True once the selected row is in view.
     property <bool> shown: false;
+    // A jump (direction 3): the row may not be drawn, so the view goes to where an average row
+    // of the list would be and the rows near it are drawn; the selected one then shows itself.
+    property <int> jump-ticks: 0;
+    function jump-estimate() {
+        if (root.select-row >= 0 && root.select-rows > 0) {
+            list.content-y = min(0px, max(list.visible-height - list.content-height,
+                list.visible-height / 2 - list.content-height * root.select-row / root.select-rows));
+        }
+    }
+    // A jump that is short enough scrolls instead of cutting: Slint moves the list, and the
+    // rows it makes on the way are left alone.
+    property <bool> smooth: false;
+    // The distance a row is from the view, from the average row height (the row may not exist).
+    function jump-distance() -> length {
+        if (root.select-row < 0 || root.select-rows <= 0) { return 100000px; }
+        return abs(list.content-height * root.select-row / root.select-rows + list.content-y - list.visible-height / 2);
+    }
     changed selected => {
         root.shown = false;
+        root.smooth = false;
         if (root.selected != "" && root.select-dir == 2) { root.stick = true; root.to-bottom(); }
+        if (root.selected != "" && root.select-dir == 3) {
+            root.stick = false;
+            root.anchoring = false;
+            root.jump-ticks = 0;
+            if (Theme.motion-on && root.jump-distance() < 2 * list.visible-height) {
+                root.smooth = true;
+                root.jump-ticks = 60;
+                list.ensure-row-visible(root.select-row, ScrollBehavior.smooth);
+            } else {
+                root.jump-estimate();
+            }
+        }
         root.refocus();
     }
     Timer {
         interval: 40ms;
-        running: root.selected != "" && !root.shown && root.select-dir != 0 && root.select-dir != 2;
+        running: root.selected != "" && !root.shown && root.select-dir != 0 && root.select-dir != 2
+            && (root.select-dir != 3 || root.jump-ticks < 60);
         triggered => {
-            if (root.select-dir < 0) {
+            if (root.select-dir == 3) {
+                root.jump-ticks += 1;
+                root.jump-estimate();
+            } else if (root.select-dir < 0) {
                 list.content-y = min(0px, list.content-y + 90px);
             } else {
                 list.content-y = min(0px, max(list.visible-height - list.content-height, list.content-y - 90px));
@@ -595,10 +802,11 @@ export component Conversation inherits Rectangle {
         }
     }
     changed focus-token => { root.refocus(); }
+    changed cursor-token => { input.set-cursor(root.draft-cursor); }
     // Scrolls the list just enough to show a row: its top and height in window coordinates.
     function reveal(top: length, height: length) {
         root.shown = true;
-        if (root.stick) { return; }
+        if (root.stick || root.smooth) { return; }
         if (top < list.absolute-position.y) {
             list.content-y += list.absolute-position.y - top;
         } else if (top + height > list.absolute-position.y + list.visible-height) {
@@ -652,8 +860,23 @@ export component Conversation inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
-                    Text { text: root.title; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; overflow: elide; }
-                    if root.subtitle != "": Text { text: root.subtitle; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    min-width: 0px;
+                    Text { text: root.title; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; overflow: elide; min-width: 0px; }
+                    if root.subtitle != "": Text { text: root.subtitle; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: "search"; label: "Search all messages (Ctrl+F)"; size: 30px; clicked => { root.find(); } }
+                }
+                if root.group: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "users";
+                        label: root.members-open ? "Hide members" : "Show members";
+                        size: 30px;
+                        forced-hover: root.members-open;
+                        clicked => { root.members(); }
+                    }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
@@ -663,8 +886,11 @@ export component Conversation inherits Rectangle {
             list := ListView {
                 for m in root.messages: MessageItem {
                     m: m;
+                    view-top: list.absolute-position.y;
+                    view-bottom: list.absolute-position.y + list.visible-height;
                     link(u) => { root.link(u); }
                     older => { root.older(); }
+                    gap => { root.gap(); }
                     action(id, word) => { root.action(id, word); }
                     react(id, emoji) => { root.react(id, emoji); }
                     file-clicked(id, i) => { root.file-clicked(id, i); }
@@ -672,6 +898,11 @@ export component Conversation inherits Rectangle {
                     more(id, x, y) => { root.more(id, x, y); }
                     reveal(top, height) => { root.reveal(top, height); }
                     hovering(id) => { root.hovered-id = id; }
+                }
+                // The box under the list grew or shrank (a reply bar, files, more lines of text):
+                // the newest message stays in view.
+                changed visible-height => {
+                    if (root.stick) { root.to-bottom(); }
                 }
                 changed content-height => {
                     if (root.anchoring && !root.stick) {
@@ -707,13 +938,27 @@ export component Conversation inherits Rectangle {
                 border-color: Theme.border-strong;
                 accessible-role: button;
                 accessible-label: "Jump to present";
+                appear := Entrance {}
+                opacity: appear.shown ? 1 : 0;
+                animate opacity, background { duration: Theme.fast; easing: ease-out; }
                 jl := HorizontalLayout {
                     spacing: 6px;
                     alignment: center;
                     Text { text: "Jump to present"; color: Theme.text; font-size: Theme.fs-sm; font-weight: 500; vertical-alignment: center; }
                     Icon { kind: "down"; tint: Theme.text-dim; width: 14px; height: 14px; y: 7px; }
                 }
-                TouchArea { clicked => { root.stick = true; root.anchoring = false; root.to-bottom(); } }
+                TouchArea {
+                    clicked => {
+                        root.stick = true;
+                        root.anchoring = false;
+                        // Distance left to the newest message, in lengths of the view.
+                        if (Theme.motion-on && list.content-height - list.visible-height + list.content-y < 2 * list.visible-height) {
+                            list.ensure-row-visible(root.messages.length - 1, ScrollBehavior.smooth);
+                        } else {
+                            root.to-bottom();
+                        }
+                    }
+                }
             }
         }
         // Message box.
@@ -724,13 +969,18 @@ export component Conversation inherits Rectangle {
             padding-bottom: Theme.s2;
             spacing: 0px;
             if root.target != "": Rectangle {
-                height: 30px;
+                tgt := Entrance {}
+                height: tgt.shown ? 30px : 0px;
+                animate height { duration: Theme.normal; easing: ease-out; }
+                clip: true;
                 border-top-left-radius: Theme.radius;
                 border-top-right-radius: Theme.radius;
                 background: Theme.hover;
                 border-width: 1px;
                 border-color: Theme.border;
                 HorizontalLayout {
+                    y: 0px;
+                    height: 30px;
                     padding-left: Theme.s3;
                     padding-right: Theme.s1;
                     spacing: Theme.s1;
@@ -741,22 +991,37 @@ export component Conversation inherits Rectangle {
                     VerticalLayout { alignment: center; IconButton { icon: "close"; label: root.target == "edit" ? "Cancel edit (Esc)" : "Cancel reply (Esc)"; size: 24px; clicked => { root.cancel-target(); } } }
                 }
             }
-            Rectangle {
+            if root.path-open: PathBar {
+                square-top: root.target != "";
+                submit(p) => { root.path-open = false; root.attach-path(p); }
+                close => { root.path-open = false; root.refocus(); }
+            }
+            cbox := Rectangle {
                 height: box.preferred-height;
-                border-top-left-radius: root.target != "" ? 0px : Theme.radius;
-                border-top-right-radius: root.target != "" ? 0px : Theme.radius;
+                border-top-left-radius: root.target != "" || root.path-open ? 0px : Theme.radius;
+                border-top-right-radius: root.target != "" || root.path-open ? 0px : Theme.radius;
                 border-bottom-left-radius: Theme.radius;
                 border-bottom-right-radius: Theme.radius;
                 background: Theme.composer;
                 border-width: 1px;
                 border-color: input.has-focus ? Theme.focus : Theme.border-strong;
                 box := VerticalLayout {
-                    if root.attachments.length > 0: HorizontalLayout {
-                        padding: Theme.s2;
-                        padding-bottom: 0px;
-                        spacing: Theme.s2;
-                        alignment: start;
-                        for a[i] in root.attachments: AttachmentCard { a: a; removed => { root.attach-remove(i); } }
+                    if root.attachments.length > 0: Flickable {
+                        height: 44px + Theme.s2;
+                        content-width: cards.preferred-width;
+                        accessible-role: AccessibleRole.list;
+                        accessible-orientation: horizontal;
+                        accessible-label: "Files waiting to be sent";
+                        cards := HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: max(self.preferred-width, parent.width);
+                            padding: Theme.s2;
+                            padding-bottom: 0px;
+                            spacing: Theme.s2;
+                            alignment: start;
+                            for a[i] in root.attachments: AttachmentCard { a: a; removed => { root.attach-remove(i); } }
+                        }
                     }
                     HorizontalLayout {
                         padding-left: Theme.s3;
@@ -764,7 +1029,7 @@ export component Conversation inherits Rectangle {
                         padding-top: 9px;
                         padding-bottom: 9px;
                         spacing: Theme.s2;
-                        if root.can-pick: VerticalLayout {
+                        VerticalLayout {
                             alignment: end;
                             IconButton { icon: "plus"; label: "Attach files (Ctrl+O)"; size: 30px; clicked => { root.attach-pick(); } }
                         }
@@ -773,11 +1038,21 @@ export component Conversation inherits Rectangle {
                             text <=> root.draft;
                             placeholder: root.target == "edit" ? "Edit your message" : "Message " + root.title;
                             can-escape: root.target != "";
+                            popup-open: root.popup-open;
+                            popup-move(d) => { root.popup-move(d); }
+                            popup-accept => { root.popup-accept(); }
+                            popup-close => { root.popup-close(); }
+                            cursor(at) => { root.cursor(at); }
                             submit => { root.send(self.text); }
                             edited(t) => { root.draft-edited(t); }
                             up => { root.select-up(); }
                             escape => { root.cancel-target(); }
                             paste => { root.paste(); }
+                            mention-backspace => { return root.mention-backspace(); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            IconButton { icon: "smile"; label: "Emoji (Ctrl+E)"; size: 30px; clicked => { root.emoji(); } }
                         }
                         VerticalLayout {
                             alignment: end;
@@ -802,13 +1077,69 @@ export component Conversation inherits Rectangle {
                     color: Theme.text-dim;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    overflow: elide;
+                    min-width: 0px;
                 }
                 Text {
                     text: "Enter send   Shift+Enter new line   Up select a message";
                     font-size: Theme.fs-xs;
                     color: Theme.text-faint;
                     vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    max-width: 300px;
                 }
+            }
+        }
+    }
+    // The @name or :shortcode list, just above the message box.
+    if root.popup-open: Rectangle {
+        pop := Entrance {}
+        opacity: pop.shown ? 1 : 0;
+        animate opacity, y { duration: Theme.normal; easing: ease-out; }
+        x: Theme.s4 + 8px;
+        y: cbox.absolute-position.y - root.absolute-position.y - self.height - 4px + (pop.shown ? 0px : 6px);
+        width: min(360px, root.width - 2 * Theme.s4);
+        height: pl.preferred-height;
+        border-radius: Theme.radius;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000055;
+        drop-shadow-offset-y: 4px;
+        accessible-role: AccessibleRole.list;
+        accessible-label: root.popup-title;
+        TouchArea {}
+        pl := VerticalLayout {
+            padding: 4px;
+            spacing: 1px;
+            Text {
+                height: 22px;
+                text: root.popup-title + "   Up/Down move, Tab or Enter picks, Esc closes";
+                font-size: Theme.fs-xs;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            for r in root.popup-rows: Rectangle {
+                height: 28px;
+                border-radius: Theme.radius;
+                background: r.selected ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
+                border-width: 1px;
+                border-color: r.selected ? Theme.border-strong : transparent;
+                animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                accessible-role: list-item;
+                accessible-label: r.label + (r.detail != "" ? ", " + r.detail : "");
+                accessible-checked: r.selected;
+                HorizontalLayout {
+                    padding-left: Theme.s2;
+                    padding-right: Theme.s2;
+                    spacing: Theme.s2;
+                    Text { text: r.label; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                    Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
+                }
+                pt := TouchArea { clicked => { root.popup-pick(r.index); } }
             }
         }
     }

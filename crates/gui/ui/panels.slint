@@ -1,7 +1,8 @@
 import { Theme } from "theme.slint";
-import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField } from "parts.slint";
-import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine } from "data.slint";
-import { AboutSlint } from "std-widgets.slint";
+import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, Entrance } from "parts.slint";
+import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, MemberRow, FindRow } from "data.slint";
+import { RelaySetup } from "relay.slint";
+import { AboutSlint, ListView } from "std-widgets.slint";
 
 // Replaces the chat view while a network is not signed in. Teams: a browser sign-in. WhatsApp:
 // a QR code to scan from the phone. The status chip lives in the sidebar header only.
@@ -92,14 +93,13 @@ export component SignIn inherits Rectangle {
                     }
                     if root.mode == "signin": HorizontalLayout {
                         alignment: start;
-                        spacing: Theme.s3;
+                        spacing: Theme.s2;
                         PrimaryButton {
                             label: root.whatsapp ? "Link device" : "Sign in";
                             keys: "Enter";
                             focused: true;
                             clicked => { root.sign-in(); }
                         }
-                        Rectangle { horizontal-stretch: 1; }
                         if !root.whatsapp: VerticalLayout { alignment: center; SecondaryButton { label: "Teams settings"; clicked => { root.open-settings(); } } }
                     }
                 }
@@ -108,19 +108,29 @@ export component SignIn inherits Rectangle {
     }
 }
 
-// One setting: name and a short line under it on the left, its control on the right.
-component SettingLine inherits HorizontalLayout {
+// One setting: name and a short line under it on the left, its control on the right. On a page
+// too narrow for both side by side the control goes under the words.
+component SettingLine inherits Rectangle {
     in property <string> name;
     in property <string> note;
-    spacing: Theme.s4;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
+    property <bool> stacked: self.width < 480px;
+    height: self.stacked ? head.preferred-height + Theme.s2 + ctl.preferred-height : max(head.preferred-height, ctl.preferred-height);
+    head := VerticalLayout {
+        x: 0px;
+        y: root.stacked ? 0px : (root.height - self.height) / 2;
+        width: root.stacked ? root.width : root.width - ctl.preferred-width - Theme.s4;
+        height: self.preferred-height;
         spacing: 2px;
-        Text { text: root.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
+        Text { text: root.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; wrap: word-wrap; }
         if root.note != "": Text { text: root.note; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
     }
-    VerticalLayout { alignment: center; @children }
+    ctl := HorizontalLayout {
+        x: root.stacked ? 0px : root.width - self.width;
+        y: root.stacked ? head.preferred-height + Theme.s2 : (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        @children
+    }
 }
 
 // A setting of the open page, with the control its kind needs. A refused value shows its
@@ -159,10 +169,9 @@ component PrefLine inherits VerticalLayout {
         }
     }
     if r.error != "": HorizontalLayout {
-        alignment: end;
         spacing: 6px;
         Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
-        Text { text: r.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; }
+        Text { text: r.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; horizontal-alignment: right; }
     }
 }
 
@@ -181,6 +190,8 @@ component PageHead inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     if root.lead != "": Text { text: root.lead; font-size: Theme.fs-md; color: Theme.text-dim; wrap: word-wrap; }
+    // The title block breathes: 8 + 16 + 8 between the words and the rule.
+    Rectangle { height: Theme.s4; }
     Rectangle { height: 1px; background: Theme.border; }
 }
 
@@ -193,11 +204,20 @@ export component Settings inherits Rectangle {
     // The status of the Teams network, for the chip beside the page title.
     in property <string> teams-status;
     in property <string> teams-tone: "neutral";
+    in property <RelayInfo> relay;
+    in property <[RelayLine]> relay-lines;
     in property <[AboutLine]> about;
     callback page-picked(string);
     callback pref-changed(string, string);
     callback teams-edited(int, string);
     callback teams-save();
+    callback relay-copy(string);
+    callback relay-link(string);
+    callback relay-make();
+    callback relay-rotate();
+    callback relay-check();
+    callback relay-restart();
+    callback relay-done();
     background: Theme.main;
     HorizontalLayout {
         Rectangle {
@@ -216,8 +236,9 @@ export component Settings inherits Rectangle {
                     height: 30px;
                     border-radius: Theme.radius;
                     background: s == root.page ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
-                    border-width: s == root.page ? 1px : 0px;
-                    border-color: Theme.border-strong;
+                    border-width: 1px;
+                    border-color: s == root.page ? Theme.border-strong : transparent;
+                    animate background, border-color { duration: Theme.fast; easing: ease-out; }
                     accessible-role: tab;
                     accessible-label: s;
                     accessible-checked: s == root.page;
@@ -227,6 +248,7 @@ export component Settings inherits Rectangle {
                         font-size: Theme.fs-md;
                         font-weight: 500;
                         color: s == root.page ? Theme.text : Theme.text-dim;
+                        animate color { duration: Theme.fast; easing: ease-out; }
                     }
                     pt := TouchArea { clicked => { root.page-picked(s); } }
                 }
@@ -240,13 +262,15 @@ export component Settings inherits Rectangle {
             pg := VerticalLayout {
                 x: 0px;
                 y: 0px;
-                width: min(fl.width, 800px);
+                // Setting rows and boxes stay near their labels; the key list and the About lines
+                // are long and keep the wide page.
+                width: min(fl.width, root.page == "Keys" || root.page == "About" ? 800px : 560px);
                 height: max(fl.height, self.preferred-height);
                 padding-left: 40px;
                 padding-right: 40px;
                 padding-top: 28px;
                 padding-bottom: 28px;
-                spacing: Theme.s5;
+                spacing: Theme.s6;
                 alignment: start;
                 PageHead {
                     title: root.page;
@@ -257,7 +281,7 @@ export component Settings inherits Rectangle {
                 }
 
                 if root.page == "Teams": VerticalLayout {
-                    spacing: Theme.s4;
+                    spacing: Theme.s6;
                     if root.teams.unreadable: Text {
                         text: "CONFIG.JSON UNREADABLE - fix or delete it in the data folder, then restart";
                         font-size: Theme.fs-md;
@@ -287,7 +311,7 @@ export component Settings inherits Rectangle {
                         label: "Relay URL";
                         value: root.teams.relay;
                         placeholder: "https://your-relay.example";
-                        help: "Optional. Live updates. Applies at next start.";
+                        help: "Optional. Live updates, set up below. Applies at next start.";
                         error: root.teams.relay-error;
                         edited(t) => { root.teams-edited(2, t); }
                         accepted => { root.teams-save(); }
@@ -299,9 +323,21 @@ export component Settings inherits Rectangle {
                         VerticalLayout { alignment: center; Kbd { keys: "Ctrl S"; dim: true; } }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
+                    RelaySetup {
+                        info: root.relay;
+                        lines: root.relay-lines;
+                        copy(k) => { root.relay-copy(k); }
+                        link(u) => { root.relay-link(u); }
+                        make => { root.relay-make(); }
+                        rotate => { root.relay-rotate(); }
+                        check => { root.relay-check(); }
+                        restart => { root.relay-restart(); }
+                        done => { root.relay-done(); }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
                 }
                 if root.page != "Keys" && root.page != "About": VerticalLayout {
-                    spacing: Theme.s5;
+                    spacing: Theme.s6;
                     for r in root.rows: PrefLine {
                         r: r;
                         changed(id, v) => { root.pref-changed(id, v); }
@@ -311,6 +347,10 @@ export component Settings inherits Rectangle {
                     spacing: 6px;
                     for k in [
                         { keys: "Ctrl K", what: "Find a chat or run a command" },
+                        { keys: "Ctrl F", what: "Search every saved message; Enter jumps to the chosen one" },
+                        { keys: "Ctrl E", what: "Emoji picker for the message box (inserts at the cursor)" },
+                        { keys: "@", what: "In a group: mention a member (Up / Down, Tab or Enter picks, Esc closes)" },
+                        { keys: ":", what: "Emoji by name, two letters or more (same keys as @)" },
                         { keys: "F2", what: "Open or close settings" },
                         { keys: "Esc", what: "Close what is open; back to the message box" },
                         { keys: "Enter", what: "Send, or save an edit" },
@@ -324,14 +364,15 @@ export component Settings inherits Rectangle {
                         { keys: "I", what: "Leave the selected message for the message box" },
                         { keys: "Ctrl S", what: "Save the Teams boxes" },
                         { keys: "Right-click", what: "Chat menu: pin, mute, hide, mark as read" },
+                        { keys: "Users button", what: "Show or hide the members of a group, beside the search button" },
                     ]: HorizontalLayout {
                         spacing: Theme.s4;
-                        height: 24px;
+                        min-height: 24px;
                         Rectangle {
                             width: 120px;
                             HorizontalLayout { alignment: start; VerticalLayout { alignment: center; Kbd { keys: k.keys; } } }
                         }
-                        Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; }
+                        Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                     }
                 }
                 if root.page == "About": VerticalLayout {
@@ -361,12 +402,16 @@ export component Switcher inherits Rectangle {
     callback pick(int);
     callback close();
     background: #00000080;
+    appear := Entrance {}
+    opacity: appear.shown ? 1 : 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px;
+        y: 64px + (appear.shown ? 0px : 6px);
+        animate y { duration: Theme.normal; easing: ease-out; }
         width: min(560px, parent.width - 32px);
-        height: col.preferred-height;
+        height: min(col.preferred-height, parent.height - 80px);
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
@@ -374,6 +419,8 @@ export component Switcher inherits Rectangle {
         drop-shadow-blur: 20px;
         drop-shadow-color: #00000066;
         drop-shadow-offset-y: 8px;
+        accessible-role: groupbox;
+        accessible-label: "Quick switcher";
         TouchArea {}
         col := VerticalLayout {
             HorizontalLayout {
@@ -391,6 +438,7 @@ export component Switcher inherits Rectangle {
                         vertical-alignment: center;
                         single-line: true;
                         accessible-label: "Find a chat or a command";
+                        accessible-placeholder-text: "Find a chat or a command";
                         init => { self.focus(); }
                         edited => { root.query-edited(self.text); }
                         key-pressed(e) => {
@@ -413,21 +461,20 @@ export component Switcher inherits Rectangle {
                 VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
             }
             Rectangle { height: 1px; background: Theme.border; }
-            VerticalLayout {
-                padding: 6px;
-                spacing: 1px;
-                if root.rows.length == 0: Text {
-                    height: 40px;
-                    text: "Nothing matches.";
-                    font-size: Theme.fs-md;
-                    color: Theme.text-faint;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            if root.rows.length == 0: Text {
+                height: 52px;
+                text: "Nothing matches.";
+                font-size: Theme.fs-md;
+                color: Theme.text-faint;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.rows.length > 0: ListView {
+                preferred-height: min(root.rows.length * 37px + 12px, 420px);
                 for r in root.rows: Rectangle {
                     height: r.kind == "heading" ? 28px : 36px;
                     if r.kind == "heading": Text {
-                        x: 10px;
+                        x: 16px;
                         text: r.title;
                         font-size: Theme.fs-sm;
                         font-weight: 500;
@@ -435,10 +482,13 @@ export component Switcher inherits Rectangle {
                         vertical-alignment: center;
                     }
                     if r.kind != "heading": Rectangle {
+                        x: 6px;
+                        width: parent.width - 12px;
                         border-radius: Theme.radius;
                         background: r.selected ? Theme.selected : rt.has-hover ? Theme.hover : transparent;
-                        border-width: r.selected ? 1px : 0px;
-                        border-color: Theme.border-strong;
+                        border-width: 1px;
+                        border-color: r.selected ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
                         accessible-role: list-item;
                         accessible-label: r.title + (r.detail != "" ? ", " + r.detail : "");
                         accessible-checked: r.selected;
@@ -446,20 +496,37 @@ export component Switcher inherits Rectangle {
                             padding-left: Theme.s2;
                             padding-right: Theme.s2;
                             spacing: 10px;
-                            if r.kind == "chat": Avatar { y: (parent.height - self.height) / 2; initials: r.initials; tint: r.tint; size: 24px; }
+                            if r.kind == "chat": Avatar { y: (parent.height - self.height) / 2; initials: r.initials; tint: r.tint; photo: r.photo; has-photo: r.has-photo; size: 24px; }
+                            // A command is a ">" in a tile, as in a command palette.
                             if r.kind == "command": Rectangle {
+                                y: (parent.height - self.height) / 2;
                                 width: 24px;
-                                Icon { kind: "sliders"; tint: Theme.text-dim; }
+                                height: 24px;
+                                border-radius: Theme.radius;
+                                background: Theme.hover;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                accessible-role: none;
+                                Text { text: ">"; font-size: Theme.fs-md; font-weight: 600; color: Theme.text-dim; horizontal-alignment: center; vertical-alignment: center; }
                             }
-                            StyledText {
-                                text: r.rich;
-                                default-color: Theme.text;
-                                default-font-size: Theme.fs-md;
-                                vertical-alignment: center;
+                            // The title is cut to its room (it holds the bold letters you typed).
+                            Rectangle {
+                                horizontal-stretch: 2;
+                                min-width: 0px;
+                                clip: true;
+                                StyledText {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: r.rich;
+                                    default-color: Theme.text;
+                                    default-font-size: Theme.fs-md;
+                                    vertical-alignment: center;
+                                }
                             }
-                            Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
                             if r.selected: VerticalLayout { alignment: center; Kbd { keys: "Enter"; } }
-                            if !r.selected && r.time != "": VerticalLayout { alignment: center; Kbd { keys: r.time; } }
+                            if !r.selected && r.keys != "": VerticalLayout { alignment: center; Kbd { keys: r.keys; } }
+                            if !r.selected && r.time != "": Text { text: r.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
                         }
                         rt := TouchArea { clicked => { root.pick(r.index); } }
                     }
@@ -493,12 +560,16 @@ export component EmojiPicker inherits Rectangle {
     callback close();
     property <length> cell: 38px;
     background: #00000080;
+    appear := Entrance {}
+    opacity: appear.shown ? 1 : 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px;
-        width: 8 * root.cell + 2 * Theme.s3;
-        height: col.preferred-height;
+        y: 64px + (appear.shown ? 0px : 6px);
+        animate y { duration: Theme.normal; easing: ease-out; }
+        width: min(8 * root.cell + 2 * Theme.s3, parent.width - 32px);
+        height: min(col.preferred-height, parent.height - 80px);
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
@@ -550,7 +621,12 @@ export component EmojiPicker inherits Rectangle {
                 VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
             }
             Rectangle { height: 1px; background: Theme.border; }
-            VerticalLayout {
+            Flickable {
+                preferred-height: grids.preferred-height;
+                content-height: grids.preferred-height;
+                grids := VerticalLayout {
+                x: 0px;
+                width: parent.width;
                 padding: Theme.s3;
                 spacing: Theme.s2;
                 if root.recent.length > 0: Text { text: "Recent"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
@@ -563,8 +639,9 @@ export component EmojiPicker inherits Rectangle {
                         height: root.cell;
                         border-radius: Theme.radius;
                         background: e.selected ? Theme.selected : et.has-hover ? Theme.hover : transparent;
-                        border-width: e.selected ? 1px : 0px;
-                        border-color: Theme.border-strong;
+                        border-width: 1px;
+                        border-color: e.selected ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: e.name;
                         Text { text: e.emoji; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
@@ -582,13 +659,15 @@ export component EmojiPicker inherits Rectangle {
                         height: root.cell;
                         border-radius: Theme.radius;
                         background: e.selected ? Theme.selected : et2.has-hover ? Theme.hover : transparent;
-                        border-width: e.selected ? 1px : 0px;
-                        border-color: Theme.border-strong;
+                        border-width: 1px;
+                        border-color: e.selected ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: e.name;
                         Text { text: e.emoji; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
                         et2 := TouchArea { clicked => { root.pick(e.index); } }
                     }
+                }
                 }
             }
             Rectangle { height: 1px; background: Theme.border; }
@@ -597,7 +676,7 @@ export component EmojiPicker inherits Rectangle {
                 padding-left: Theme.s4;
                 spacing: Theme.s5;
                 alignment: start;
-                Text { text: root.name != "" ? root.name : "Arrows move"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                Text { text: root.name != "" ? root.name : "Arrows move"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
                 Text { text: "Enter react"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
             }
         }
@@ -612,10 +691,14 @@ export component PromptDialog inherits Rectangle {
     callback accepted();
     callback rejected();
     background: #00000080;
+    appear := Entrance {}
+    opacity: appear.shown ? 1 : 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
     TouchArea { clicked => { root.rejected(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 120px;
+        y: 120px + (appear.shown ? 0px : 6px);
+        animate y { duration: Theme.normal; easing: ease-out; }
         width: min(440px, parent.width - 32px);
         height: dl.preferred-height;
         border-radius: Theme.radius;
@@ -662,6 +745,9 @@ export component ChatMenu inherits Rectangle {
     callback closed();
     property <int> sel: 0;
     background: transparent;
+    appear := Entrance {}
+    opacity: appear.shown ? 1 : 0;
+    animate opacity { duration: Theme.fast; easing: ease-out; }
     TouchArea {
         clicked => { root.closed(); }
         pointer-event(e) => {
@@ -670,7 +756,8 @@ export component ChatMenu inherits Rectangle {
     }
     Rectangle {
         x: max(8px, min(root.at-x, parent.width - self.width - 8px));
-        y: max(8px, min(root.at-y, parent.height - self.height - 8px));
+        y: max(8px, min(root.at-y, parent.height - self.height - 8px)) + (appear.shown ? 0px : 4px);
+        animate y { duration: Theme.fast; easing: ease-out; }
         width: 180px;
         height: ml.preferred-height;
         border-radius: Theme.radius;
@@ -699,13 +786,231 @@ export component ChatMenu inherits Rectangle {
                     height: 30px;
                     border-radius: Theme.radius;
                     background: i == root.sel ? Theme.selected : mt.has-hover ? Theme.hover : transparent;
-                    border-width: i == root.sel ? 1px : 0px;
-                    border-color: Theme.border-strong;
+                    border-width: 1px;
+                    border-color: i == root.sel ? Theme.border-strong : transparent;
+                    animate background, border-color { duration: Theme.fast; easing: ease-out; }
                     accessible-role: button;
                     accessible-label: r.label;
                     Text { x: Theme.s3; text: r.label; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; vertical-alignment: center; }
                     mt := TouchArea { clicked => { root.picked(r.id); } }
                 }
+            }
+        }
+    }
+}
+
+// The people of the open group, in a panel on the right of the conversation. `state` says what
+// the list is: "loading", "error" and "empty" show `note`, "ready" shows the people.
+export component MembersPanel inherits Rectangle {
+    in property <string> state;
+    in property <string> note;
+    in property <int> count;
+    in property <[MemberRow]> rows;
+    callback close();
+    appear := Entrance {}
+    width: appear.shown ? 240px : 0px;
+    animate width { duration: Theme.normal; easing: ease-out; }
+    clip: true;
+    background: Theme.sidebar;
+    accessible-role: groupbox;
+    accessible-label: "Members";
+    Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.border; }
+    // The contents keep their own width while the panel opens, so nothing re-wraps on the way.
+    VerticalLayout {
+        x: 0px;
+        width: 240px;
+        Rectangle {
+            height: 48px;
+            HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s2;
+                spacing: Theme.s2;
+                Text { text: "Members"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                Text { text: root.state == "ready" ? root.count : ""; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close members"; size: 28px; clicked => { root.close(); } } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
+        if root.state != "ready": HorizontalLayout {
+            padding: Theme.s4;
+            Text {
+                horizontal-stretch: 1;
+                text: root.note;
+                font-size: Theme.fs-md;
+                font-weight: root.state == "error" ? 600 : 400;
+                color: root.state == "error" ? Theme.danger-text : Theme.text-faint;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+        }
+        if root.state == "ready": ListView {
+            vertical-stretch: 1;
+            for m in root.rows: Rectangle {
+                height: 36px;
+                accessible-role: list-item;
+                accessible-label: m.name + (m.you ? ", you" : "");
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s3;
+                    spacing: 10px;
+                    Avatar { y: (parent.height - self.height) / 2; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 26px; }
+                    Text { text: m.name; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if m.you: Text { text: "You"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+// Ctrl+F: search every saved message of both networks. The hits come newest first, each with
+// its chat, sender, time and the snippet with the matched words in bold. `state` is "empty",
+// "searching", "none", "error" or "results"; `note` is the count, or the words for the rest.
+export component FindPanel inherits Rectangle {
+    in property <string> state;
+    in property <string> note;
+    in property <[FindRow]> rows;
+    callback query-edited(string);
+    callback move(int);
+    callback chosen();
+    callback pick(int);
+    callback close();
+    background: #00000080;
+    appear := Entrance {}
+    opacity: appear.shown ? 1 : 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 64px + (appear.shown ? 0px : 6px);
+        animate y { duration: Theme.normal; easing: ease-out; }
+        width: min(640px, parent.width - 32px);
+        height: min(col.preferred-height, parent.height - 80px);
+        border-radius: Theme.radius;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 8px;
+        accessible-role: groupbox;
+        accessible-label: "Search messages";
+        TouchArea {}
+        col := VerticalLayout {
+            HorizontalLayout {
+                height: 48px;
+                padding-left: Theme.s4;
+                padding-right: Theme.s3;
+                spacing: Theme.s3;
+                Icon { kind: "search"; y: (parent.height - self.height) / 2; tint: Theme.text-faint; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    input := TextInput {
+                        width: parent.width;
+                        font-size: Theme.fs-body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-label: "Search every saved message";
+                        accessible-placeholder-text: "Search every saved message";
+                        init => { self.focus(); }
+                        edited => { root.query-edited(self.text); }
+                        key-pressed(e) => {
+                            if (e.text == Key.UpArrow) { root.move(-1); return accept; }
+                            if (e.text == Key.DownArrow) { root.move(1); return accept; }
+                            if (e.text == Key.Return) { root.chosen(); return accept; }
+                            if (e.text == Key.Escape) { root.close(); return accept; }
+                            reject
+                        }
+                    }
+                    if input.text == "": Text {
+                        x: 0px;
+                        width: parent.width;
+                        text: "Search every saved message";
+                        font-size: Theme.fs-body;
+                        color: Theme.text-faint;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                height: 36px;
+                padding-left: Theme.s4;
+                padding-right: Theme.s4;
+                spacing: Theme.s2;
+                accessible-role: text;
+                accessible-label: root.note;
+                if root.state == "error": Icon { kind: "alert"; width: 14px; height: 14px; y: 11px; tint: Theme.danger-text; }
+                Text {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    text: root.note;
+                    font-size: Theme.fs-sm;
+                    font-weight: root.state == "error" ? 600 : 400;
+                    color: root.state == "error" ? Theme.danger-text : Theme.text-faint;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if root.rows.length > 0: ListView {
+                preferred-height: min(root.rows.length * 58px, 406px);
+                for r in root.rows: Rectangle {
+                    height: 58px;
+                    Rectangle {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        border-radius: Theme.radius;
+                        background: r.selected ? Theme.selected : ft.has-hover ? Theme.hover : transparent;
+                        border-width: 1px;
+                        border-color: r.selected ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                        accessible-role: list-item;
+                        accessible-label: r.chat + ", " + r.network + ", " + r.sender + ", " + r.time + ": " + r.plain;
+                        accessible-checked: r.selected;
+                        accessible-action-default => { root.pick(r.index); }
+                        VerticalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            padding-top: 7px;
+                            padding-bottom: 5px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: r.chat; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+                                Text { text: r.network; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                Text { text: r.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: r.sender + ":"; font-size: Theme.fs-md; font-weight: 500; color: Theme.text-dim; vertical-alignment: top; overflow: elide; max-width: 200px; min-width: 0px; }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clip: true;
+                                    StyledText {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: r.rich;
+                                        default-color: Theme.text-dim;
+                                        default-font-size: Theme.fs-md;
+                                    }
+                                }
+                            }
+                        }
+                        ft := TouchArea { clicked => { root.pick(r.index); } }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                height: 32px;
+                padding-left: Theme.s4;
+                spacing: Theme.s5;
+                alignment: start;
+                Text { text: "Up/Down move"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                Text { text: "Enter jump to the message"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                Text { text: "Esc close"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
             }
         }
     }

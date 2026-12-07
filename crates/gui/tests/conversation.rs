@@ -38,6 +38,14 @@ fn settle(h: &Harness) {
     }
 }
 
+/// Lets what fades or grows in finish: the mock clock moves past every animation, then a frame.
+fn motion(h: &Harness) {
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+        settle(h);
+    }
+}
+
 fn start(messages: Rc<VecModel<MsgRow>>) -> Harness {
     let backend = i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions {
@@ -95,6 +103,96 @@ fn y_of(h: &Harness, name: &str) -> Option<f32> {
                 .is_some_and(|l| l == label || l.starts_with(&format!("{label},")))
         })
         .map(|e| e.absolute_position().y)
+}
+
+/// Scrolls up from the bottom by `steps` wheel turns, then presses Jump to present. Returns
+/// whether the view is at the bottom right after the press, and again once the clock has run on.
+fn jump_to_present(steps: usize, motion_on: bool) -> (bool, bool) {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let model = Rc::new(VecModel::from(rows(0..60)));
+    let h = start(model);
+    h.global::<Theme>().set_motion_on(motion_on);
+    h.set_pin_token(1);
+    settle(&h);
+    assert!(h.get_at_bottom());
+    for _ in 0..steps {
+        scroll(&h, 200.0);
+    }
+    assert!(!h.get_at_bottom(), "scrolled away from the newest message");
+    let button = find(&h, Button, "Jump to present");
+    // The button fades in, so it is there once the clock has run a little.
+    let button = button.or_else(|| {
+        motion(&h);
+        find(&h, Button, "Jump to present")
+    });
+    click(&h, &button.expect("a Jump to present button"));
+    let at_once = h.get_at_bottom();
+    motion(&h);
+    (at_once, h.get_at_bottom())
+}
+
+#[test]
+fn jump_to_present_scrolls_when_the_newest_message_is_near() {
+    let (at_once, later) = jump_to_present(1, true);
+    assert!(!at_once, "a short jump takes a moment");
+    assert!(later, "and gets there");
+}
+
+#[test]
+fn jump_to_present_cuts_when_the_newest_message_is_far() {
+    let (at_once, later) = jump_to_present(40, true);
+    assert!(at_once, "a jump of many screens is instant");
+    assert!(later);
+}
+
+#[test]
+fn jump_to_present_is_instant_when_motion_is_off() {
+    let (at_once, later) = jump_to_present(1, false);
+    assert!(at_once, "motion off: no scrolling to watch");
+    assert!(later);
+}
+
+#[test]
+fn the_durations_are_the_one_set_of_tokens_and_all_zero_when_motion_is_off() {
+    let h = start(Rc::new(VecModel::default()));
+    let t = h.global::<Theme>();
+    assert_eq!(
+        (t.get_fast(), t.get_normal()),
+        (100, 150),
+        "quick, not slow"
+    );
+    t.set_motion_on(false);
+    assert_eq!((t.get_fast(), t.get_normal()), (0, 0));
+    t.set_motion_on(true);
+    assert_eq!((t.get_fast(), t.get_normal()), (100, 150));
+}
+
+/// No `animate` in the app names its own number: every one reads the theme's tokens, so the
+/// switch can end them all, and none runs long.
+#[test]
+fn every_animation_in_the_app_reads_the_theme_tokens() {
+    for (name, text) in [
+        ("app", include_str!("../ui/app.slint")),
+        ("conversation", include_str!("../ui/conversation.slint")),
+        ("panels", include_str!("../ui/panels.slint")),
+        ("parts", include_str!("../ui/parts.slint")),
+        ("relay", include_str!("../ui/relay.slint")),
+        ("sidebar", include_str!("../ui/sidebar.slint")),
+    ] {
+        let mut seen = 0;
+        for line in text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("animate "))
+        {
+            seen += 1;
+            assert!(
+                line.contains("duration: Theme.fast") || line.contains("duration: Theme.normal"),
+                "{name}: {line}"
+            );
+            assert!(line.contains("easing: ease-out"), "{name}: {line}");
+        }
+        assert!(seen > 0 || name == "app", "{name} has no motion at all");
+    }
 }
 
 #[test]
@@ -382,7 +480,7 @@ fn a_card_that_cannot_go_says_why_and_its_x_removes_it() {
         card("a.pdf", "10 KB", ""),
         card("folder", "", "NOT A FILE - folders cannot be sent"),
     ])));
-    settle(&h);
+    motion(&h);
     assert!(find(&h, ListItem, "a.pdf, 10 KB").is_some());
     assert!(
         find(&h, ListItem, "folder, NOT A FILE - folders cannot be sent").is_some(),
@@ -397,12 +495,9 @@ fn a_card_that_cannot_go_says_why_and_its_x_removes_it() {
 }
 
 #[test]
-fn the_plus_button_exists_only_where_a_picker_does() {
+fn the_plus_button_is_always_there() {
     use i_slint_backend_testing::AccessibleRole::Button;
     let h = start(Rc::new(VecModel::default()));
-    assert!(find(&h, Button, "Attach files (Ctrl+O)").is_none());
-    h.set_can_pick(true);
-    settle(&h);
     let picks = Rc::new(Cell::new(0));
     let p = picks.clone();
     h.on_attach_pick(move || p.set(p.get() + 1));
@@ -412,23 +507,96 @@ fn the_plus_button_exists_only_where_a_picker_does() {
 }
 
 #[test]
-fn the_drop_overlay_says_where_the_file_goes_or_why_it_cannot() {
-    use i_slint_backend_testing::AccessibleRole::Text;
+fn the_path_box_takes_a_path_on_enter_and_closes_on_esc() {
+    use i_slint_backend_testing::AccessibleRole::Groupbox;
     let h = start(Rc::new(VecModel::default()));
     assert!(
-        find(&h, Text, "Drop to attach to Chat").is_none(),
+        find(&h, Groupbox, "Path to file").is_none(),
+        "closed until asked for"
+    );
+    let paths: Rc<RefCell<Vec<String>>> = Rc::default();
+    let p = paths.clone();
+    h.on_attach_path(move |t| p.borrow_mut().push(t.to_string()));
+
+    h.set_path_open(true);
+    motion(&h);
+    assert!(find(&h, Groupbox, "Path to file").is_some());
+    type_text(&h, "/home/me/a.pdf");
+    press(&h, Key::Return);
+    assert_eq!(paths.borrow().as_slice(), ["/home/me/a.pdf"]);
+    assert!(!h.get_path_open(), "Enter closes it");
+    settle(&h);
+    assert!(find(&h, Groupbox, "Path to file").is_none());
+
+    h.set_path_open(true);
+    motion(&h);
+    type_text(&h, "/nope");
+    press(&h, Key::Escape);
+    assert!(!h.get_path_open(), "Esc closes it");
+    assert_eq!(paths.borrow().len(), 1, "and adds nothing");
+}
+
+#[test]
+fn backspace_goes_to_the_app_first_and_the_box_deletes_only_when_the_app_does_not() {
+    let h = start(Rc::new(VecModel::default()));
+    let asked = Rc::new(Cell::new(0));
+    let took = Rc::new(Cell::new(true));
+    let (a, t) = (asked.clone(), took.clone());
+    h.on_mention_backspace(move || {
+        a.set(a.get() + 1);
+        t.get()
+    });
+    type_text(&h, "hi @Al");
+    press(&h, Key::Backspace);
+    assert_eq!(asked.get(), 1);
+    assert_eq!(
+        h.get_draft(),
+        "hi @Al",
+        "the app took it: the box deleted nothing"
+    );
+    took.set(false);
+    press(&h, Key::Backspace);
+    assert_eq!(asked.get(), 2);
+    assert_eq!(h.get_draft(), "hi @A", "an ordinary Backspace");
+}
+
+#[test]
+fn shift_insert_asks_for_a_clipboard_picture_like_ctrl_v() {
+    let h = start(Rc::new(VecModel::default()));
+    let pastes = Rc::new(Cell::new(0));
+    let p = pastes.clone();
+    h.on_paste(move || p.set(p.get() + 1));
+    h.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    press(&h, Key::Insert);
+    h.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(pastes.get(), 1);
+    // A plain Insert is not a paste.
+    press(&h, Key::Insert);
+    assert_eq!(pastes.get(), 1);
+}
+
+#[test]
+fn the_drop_overlay_says_where_the_file_goes_or_why_it_cannot() {
+    use i_slint_backend_testing::AccessibleRole::Groupbox;
+    let h = start(Rc::new(VecModel::default()));
+    assert!(
+        find(&h, Groupbox, "Drop to attach to Chat").is_none(),
         "hidden until a drag"
     );
     h.set_dropping(true);
     settle(&h);
-    assert!(find(&h, Text, "Drop to attach to Chat").is_some());
+    assert!(find(&h, Groupbox, "Drop to attach to Chat").is_some());
     h.set_drop_block("NO CHAT OPEN - open a chat first".into());
     settle(&h);
-    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_some());
-    assert!(find(&h, Text, "Drop to attach to Chat").is_none());
+    assert!(find(&h, Groupbox, "NO CHAT OPEN - open a chat first").is_some());
+    assert!(find(&h, Groupbox, "Drop to attach to Chat").is_none());
     h.set_dropping(false);
     settle(&h);
-    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_none());
+    assert!(find(&h, Groupbox, "NO CHAT OPEN - open a chat first").is_none());
 }
 
 fn file_row(state: &str, note: &str, browser: bool) -> MsgRow {
@@ -509,7 +677,7 @@ fn the_more_button_reports_which_message_it_opens_a_menu_for() {
     r.selected = true;
     model.set_row_data(1, r);
     h.set_selected("m001".into());
-    settle(&h);
+    motion(&h);
     let seen: Rc<RefCell<Vec<String>>> = Rc::default();
     let s = seen.clone();
     h.on_more(move |id, _, _| s.borrow_mut().push(id.to_string()));
@@ -542,4 +710,132 @@ fn a_picture_that_loads_in_the_newest_message_keeps_the_view_at_the_bottom() {
         h.get_at_bottom(),
         "the picture grew the last row: the newest message must stay in view"
     );
+}
+
+#[test]
+fn an_open_list_takes_up_down_tab_enter_and_esc_and_a_closed_one_leaves_them_alone() {
+    let h = start(Rc::new(VecModel::default()));
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let moves: Rc<RefCell<Vec<String>>> = Rc::default();
+    let s = sent.clone();
+    h.on_send(move |t| s.borrow_mut().push(t.to_string()));
+    let m = moves.clone();
+    h.on_popup_move(move |d| m.borrow_mut().push(format!("move {d}")));
+    let m = moves.clone();
+    h.on_popup_accept(move || m.borrow_mut().push("accept".into()));
+    let m = moves.clone();
+    h.on_popup_close(move || m.borrow_mut().push("close".into()));
+
+    type_text(&h, "ab");
+    // Closed: Up only moves the cursor, Enter sends.
+    press(&h, Key::UpArrow);
+    assert!(moves.borrow().is_empty());
+
+    h.set_popup_open(true);
+    settle(&h);
+    press(&h, Key::UpArrow);
+    press(&h, Key::DownArrow);
+    press(&h, Key::Tab);
+    press(&h, Key::Return);
+    press(&h, Key::Escape);
+    assert_eq!(
+        moves.borrow().as_slice(),
+        ["move -1", "move 1", "accept", "accept", "close"]
+    );
+    assert!(
+        sent.borrow().is_empty(),
+        "Enter picks while the list is open, it does not send"
+    );
+    assert_eq!(h.get_draft(), "ab", "Tab adds no character");
+
+    h.set_popup_open(false);
+    settle(&h);
+    press(&h, Key::Return);
+    assert_eq!(sent.borrow().as_slice(), ["ab"]);
+}
+
+#[test]
+fn the_box_reports_its_cursor_and_puts_it_where_the_app_says() {
+    let h = start(Rc::new(VecModel::default()));
+    let at: Rc<RefCell<Vec<i32>>> = Rc::default();
+    let a = at.clone();
+    h.on_cursor(move |p| a.borrow_mut().push(p));
+    type_text(&h, "ab");
+    settle(&h);
+    assert_eq!(
+        at.borrow().last(),
+        Some(&2),
+        "the cursor is after the text typed"
+    );
+    // The app takes the text and asks for the cursor in the middle: the next letter goes there.
+    h.set_draft("hello".into());
+    h.set_draft_cursor(2);
+    h.set_cursor_token(1);
+    settle(&h);
+    type_text(&h, "X");
+    assert_eq!(h.get_draft(), "heXllo");
+}
+
+#[test]
+fn the_header_has_search_and_emoji_buttons_and_members_only_in_a_group() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let h = start(Rc::new(VecModel::default()));
+    let seen: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
+    h.on_find(move || a.borrow_mut().push("find"));
+    h.on_members(move || b.borrow_mut().push("members"));
+    h.on_emoji(move || c.borrow_mut().push("emoji"));
+    assert!(
+        find(&h, Button, "Show members").is_none(),
+        "a direct chat has no members button"
+    );
+    let search = find(&h, Button, "Search all messages (Ctrl+F)").expect("a search button");
+    click(&h, &search);
+    let smile = find(&h, Button, "Emoji (Ctrl+E)").expect("an emoji button by the box");
+    click(&h, &smile);
+    h.set_group(true);
+    settle(&h);
+    let users = find(&h, Button, "Show members").expect("a members button in a group");
+    click(&h, &users);
+    assert_eq!(seen.borrow().as_slice(), ["find", "emoji", "members"]);
+}
+
+/// A jump (direction 3) to row `want` of 300: the view goes to where an average row would be,
+/// the rows there are drawn, and the selected one shows itself, wherever it is in the list.
+fn jump_shows(want: usize) {
+    let model = Rc::new(VecModel::from(rows(0..300)));
+    let h = start(model.clone());
+    h.set_pin_token(1);
+    settle(&h);
+    let mut r = model.row_data(want).unwrap();
+    r.selected = true;
+    model.set_row_data(want, r);
+    h.set_select_rows(300);
+    h.set_select_row(i32::try_from(want).unwrap());
+    h.set_select_dir(3);
+    h.set_selected(format!("m{want:03}").into());
+    for _ in 0..40 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+        settle(&h);
+    }
+    let y = y_of(&h, &format!("m{want:03}")).unwrap_or(-1.0);
+    assert!(
+        (40.0..500.0).contains(&y),
+        "row {want} is not in view: y {y}"
+    );
+}
+
+#[test]
+fn a_jump_to_a_message_near_the_top_shows_it() {
+    jump_shows(5);
+}
+
+#[test]
+fn a_jump_to_a_message_in_the_middle_shows_it() {
+    jump_shows(120);
+}
+
+#[test]
+fn a_jump_to_the_newest_message_shows_it() {
+    jump_shows(299);
 }

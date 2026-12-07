@@ -4,15 +4,18 @@
 
 use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::app::{CardItem, TeamsView};
+use crate::app::{CardItem, RelayView, TeamsView};
 use crate::markup;
 use crate::pics::{NetMedia, Picture};
 use crate::prefs;
+use crate::relay::Line;
 use crate::ui::{
-    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, MenuRow, MsgRow, NetTab, PrefRow, Reaction,
-    SwitchRow, TeamsForm,
+    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, MemberRow, MenuRow, MsgRow,
+    NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
 };
-use crate::view::{ChatItem, EmojiItem, MsgItem, Rgb, SwitchItem, TabView};
+use crate::view::{
+    ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
+};
 
 /// The picture as the window draws it.
 fn image_of(p: &Picture) -> Image {
@@ -57,8 +60,14 @@ pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
     }
 }
 
-pub fn switch_row(r: &SwitchItem) -> SwitchRow {
+pub fn switch_row(r: &SwitchItem, media: Option<&NetMedia>) -> SwitchRow {
+    let photo = media
+        .and_then(|m| m.photos.get(&r.person))
+        .filter(|_| r.photo);
     SwitchRow {
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        keys: r.keys.into(),
         kind: r.kind.into(),
         index: r.index,
         title: r.title.as_str().into(),
@@ -77,6 +86,40 @@ pub fn emoji_row(e: &EmojiItem) -> EmojiRow {
         name: e.name.as_str().into(),
         index: e.index,
         selected: e.selected,
+    }
+}
+
+pub fn popup_row(l: &PopupLine) -> PopupRow {
+    PopupRow {
+        label: l.label.as_str().into(),
+        detail: l.detail.as_str().into(),
+        index: l.index,
+        selected: l.selected,
+    }
+}
+
+pub fn member_row(m: &MemberItem, media: &NetMedia) -> MemberRow {
+    let photo = media.photos.get(&m.id).filter(|_| m.photo);
+    MemberRow {
+        name: m.name.as_str().into(),
+        initials: m.initials.as_str().into(),
+        tint: color(m.tint),
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        you: m.you,
+    }
+}
+
+pub fn find_row(f: &FindItem) -> FindRow {
+    FindRow {
+        index: f.index,
+        chat: f.chat.as_str().into(),
+        network: f.network.into(),
+        sender: f.sender.as_str().into(),
+        time: f.time.as_str().into(),
+        rich: markup::highlighted(&f.snippet),
+        plain: f.plain.as_str().into(),
+        selected: f.selected,
     }
 }
 
@@ -124,6 +167,31 @@ pub fn teams_form(t: &TeamsView) -> TeamsForm {
         relay_error: t.errors[2].as_str().into(),
         can_save: t.can_save,
         unreadable: t.unreadable,
+    }
+}
+
+/// The Live updates part of the Teams page.
+pub fn relay_info(v: &RelayView) -> RelayInfo {
+    RelayInfo {
+        status: v.status.as_str().into(),
+        tone: v.tone.into(),
+        can_make: v.can_make,
+        has_secrets: v.has_secrets,
+        can_restart: v.can_restart,
+        checking: v.checking,
+        note: v.note.as_str().into(),
+        note_error: v.note_error,
+        secrets_shown: v.secrets_shown,
+        token: v.token.as_str().into(),
+        client_state: v.client_state.as_str().into(),
+        copied: v.copied.as_str().into(),
+    }
+}
+
+pub fn relay_line(l: &Line) -> RelayLine {
+    RelayLine {
+        text: l.text.as_str().into(),
+        tone: l.tone.into(),
     }
 }
 
@@ -187,6 +255,7 @@ pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
         tint: color(m.tint),
         time: m.time.as_str().into(),
         has_text: m.body.is_some(),
+        fresh: m.fresh,
         body: m.body.clone().unwrap_or_default(),
         mine: m.mine,
         reply_sender: m.reply_sender.as_str().into(),
