@@ -323,30 +323,9 @@ impl App {
         }
     }
 
-    /// Upload progress: shown in the footer and on the pending message. A late event for a send
-    /// that is already over (or never was ours) is dropped, or the footer would show it for ever.
-    pub(super) fn send_progress(
-        &mut self,
-        n: Network,
-        chat_id: &str,
-        client_id: String,
-        done: u64,
-        total: u64,
-    ) {
-        let ns = self.ns_mut(n);
-        let pending = ns.messages.get(chat_id).is_some_and(|l| {
-            l.iter()
-                .any(|m| m.id == client_id && matches!(m.state, MessageState::Pending))
-        });
-        if pending {
-            ns.progress.insert(client_id, (done, total));
-        }
-    }
-
-    /// A send is over, confirmed or failed: its progress goes, and so does the clipboard picture
-    /// it carried.
-    pub(super) fn send_over(&mut self, n: Network, client_id: &str) {
-        self.ns_mut(n).progress.remove(client_id);
+    /// A send is over, confirmed or failed: the clipboard picture it carried goes. Its upload
+    /// progress goes with the message (`NetData::apply_confirmed`, `apply_failed`).
+    pub(super) fn release_send(&mut self, client_id: &str) {
         if let Some(path) = self.media.temp_for.remove(client_id) {
             self.media.trash.push(path);
         }
@@ -437,7 +416,7 @@ impl App {
         // A Teams file in someone's OneDrive: without the optional file scope the browser is
         // the only way, so skip the round trip.
         if let Some(url) = att.open_url.clone() {
-            if att.fetch_ref.is_empty() || !self.ns(n).caps.fetch_files {
+            if att.fetch_ref.is_empty() || !self.ns(n).data.caps.fetch_files {
                 self.push_notice(n, "FILE: open in browser", false);
                 self.offer_links(vec![url]);
                 return Vec::new();
@@ -554,8 +533,8 @@ impl App {
         if !self.media.auto
             || !self.media.inline
             || n != Network::WhatsApp
-            || !ns.caps.fetch_media
-            || ns.previewing
+            || !ns.data.caps.fetch_media
+            || ns.reader.previewing
             || !self.convo_visible(n)
         {
             return Vec::new();
@@ -564,6 +543,7 @@ impl App {
             return Vec::new();
         };
         let wanted: Vec<(MediaKey, Attachment)> = ns
+            .data
             .messages
             .get(&chat)
             .into_iter()
@@ -771,7 +751,7 @@ impl App {
         temp: bool,
     ) -> Result<(), String> {
         if self.ns(n).open.as_deref() != Some(chat_id)
-            && !self.ns(n).chats.iter().any(|c| c.id == chat_id)
+            && !self.ns(n).data.chats.iter().any(|c| c.id == chat_id)
         {
             return Err("Open a chat first.".to_string());
         }
@@ -931,7 +911,10 @@ impl App {
         let ns = self.ns_mut(n);
         ns.drafts.remove(chat_id);
         ns.scroll = 0;
-        super::upsert_message(ns.messages.entry(chat_id.to_string()).or_default(), msg);
+        super::upsert_message(
+            ns.data.messages.entry(chat_id.to_string()).or_default(),
+            msg,
+        );
         if p.temp {
             self.media
                 .temp_for
@@ -1824,7 +1807,7 @@ mod tests {
             ("a", &f, MediaKind::Image, "look at this")
         );
         // A pending message with a chip, and the box is empty again.
-        let m = app.active().messages["a"]
+        let m = app.active().data.messages["a"]
             .iter()
             .find(|m| &m.id == client_id)
             .unwrap();
@@ -1844,7 +1827,7 @@ mod tests {
             client_id: client_id.clone(),
             message: confirmed,
         });
-        assert!(app.active().messages["a"]
+        assert!(app.active().data.messages["a"]
             .iter()
             .all(|m| &m.id != client_id));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1976,7 +1959,7 @@ mod tests {
             done: 5,
             total: 10,
         });
-        assert_eq!(app.active().progress.len(), 1);
+        assert_eq!(app.active().data.progress.len(), 1);
         app.handle_event(Event::MessageFailed {
             network: Network::Teams,
             chat_id: "a".into(),
@@ -1984,7 +1967,7 @@ mod tests {
             error: "x".into(),
         });
         assert_eq!(app.take_trash(), vec![tmp]);
-        assert!(app.active().progress.is_empty());
+        assert!(app.active().data.progress.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2028,7 +2011,7 @@ mod tests {
         };
         // Not a send of ours: dropped, or the footer would show it for ever.
         progress(&mut app, "stranger", 5);
-        assert!(app.active().progress.is_empty());
+        assert!(app.active().data.progress.is_empty());
         app.attach_or_notice(Network::Teams, "a", f, false);
         let out = press(&mut app, KeyCode::Enter);
         let Command::SendMedia { client_id, .. } = &out[0].1 else {
@@ -2036,22 +2019,22 @@ mod tests {
         };
         progress(&mut app, client_id, 5);
         assert_eq!(
-            app.active().progress.get(client_id.as_str()),
+            app.active().data.progress.get(client_id.as_str()),
             Some(&(5, 10))
         );
         progress(&mut app, client_id, 10);
         assert_eq!(
-            app.active().progress.get(client_id.as_str()),
+            app.active().data.progress.get(client_id.as_str()),
             Some(&(10, 10))
         );
         app.handle_event(Event::MessageConfirmed {
             client_id: client_id.clone(),
             message: with_attachments("real", "x", vec![]),
         });
-        assert!(app.active().progress.is_empty());
+        assert!(app.active().data.progress.is_empty());
         // A late event after the confirmation is dropped.
         progress(&mut app, client_id, 10);
-        assert!(app.active().progress.is_empty());
+        assert!(app.active().data.progress.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2319,7 +2302,10 @@ mod tests {
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Up);
         assert_eq!(app.ns(Network::WhatsApp).open.as_deref(), Some("w"));
-        assert!(app.ns(Network::WhatsApp).previewing, "only previewed");
+        assert!(
+            app.ns(Network::WhatsApp).reader.previewing,
+            "only previewed"
+        );
         assert!(
             fetched(&history(&mut app)).is_empty(),
             "a passing preview fetches nothing"

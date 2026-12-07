@@ -1,0 +1,84 @@
+// Design tokens: one spacing scale (4 px grid), one type scale, one corner radius, colours by
+// role for light and dark. Every component reads these; nothing hard-codes a colour or radius.
+// Contrast (WCAG): text >= 4.5:1 on every surface it sits on; input edges and focus >= 3:1.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // "dark", "light" or "system" (the setting [gui] theme). System follows the operating
+    // system's colour scheme, and dark where it cannot tell.
+    in-out property <string> mode: "system";
+    out property <bool> dark: mode == "dark" || (mode == "system" && Palette.color-scheme != ColorScheme.light);
+    // Every corner in the app. Settings > Appearance moves it from 0 (square) to 10 px.
+    in-out property <length> radius: 2px;
+
+    // Surfaces, back to front.
+    out property <color> app: dark ? #08090a : #efeff1;
+    out property <color> rail: dark ? #08090a : #efeff1;
+    out property <color> sidebar: dark ? #0d0e10 : #f7f7f8;
+    out property <color> main: dark ? #111215 : #ffffff;
+    out property <color> raised: dark ? #17181c : #ffffff;
+    out property <color> field: dark ? #0b0c0e : #ffffff;
+    out property <color> composer: dark ? #141519 : #ffffff;
+    out property <color> hover: dark ? #1a1b1f : #f1f1f3;
+    out property <color> selected: dark ? #1f2126 : #ebecef;
+    out property <color> border: dark ? #2b2d33 : #e2e3e6;
+    // Input edges and selected rows: >= 3:1 against the surface.
+    out property <color> border-strong: dark ? #5d616b : #8e929a;
+
+    // Text.
+    out property <color> text: dark ? #f5f6f7 : #0a0b0d;
+    out property <color> text-dim: dark ? #b1b5bc : #3f434a;
+    out property <color> text-faint: dark ? #858a93 : #5f636b;
+
+    // Accent: `accent` for outlines and marks, `accent-solid` behind white text.
+    out property <color> accent: dark ? #8b93ff : #4c56d4;
+    out property <color> accent-solid: dark ? #5862e0 : #4a53d0;
+    out property <color> accent-soft: dark ? #8b93ff1f : #4c56d414;
+    out property <color> on-accent: #ffffff;
+    out property <color> link: dark ? #9aa2ff : #3f49c9;
+    out property <color> focus: dark ? #8b93ff : #4c56d4;
+
+    // Red means an error and nothing else.
+    out property <color> danger: dark ? #ff6b6b : #b42328;
+    out property <color> danger-text: dark ? #ff6b6b : #b42328;
+    out property <color> ok: dark ? #4cc08c : #17734a;
+    out property <color> warn: dark ? #f0b04f : #8a5300;
+    // The @ badge: dark text on amber in dark, white on deep amber in light.
+    out property <color> mention-fill: dark ? #e8a23c : #8f5600;
+    out property <color> mention-text: dark ? #1a1205 : #ffffff;
+    // Text on a warn or error fill (the rail "!").
+    out property <color> on-status: dark ? #08090a : #ffffff;
+
+    // Unread count: quiet grey box, bold digits. The amber @ is the only loud badge.
+    out property <color> badge-fill: dark ? #2e3036 : #e2e3e6;
+    out property <color> badge-text: dark ? #f5f6f7 : #0a0b0d;
+
+    // Tooltips are inverted: light on dark screens, dark on light ones.
+    out property <color> tooltip-bg: dark ? #f5f6f7 : #0a0b0d;
+    out property <color> tooltip-text: dark ? #0a0b0d : #f5f6f7;
+    out property <color> tooltip-keys: dark ? #50545c : #a3a7ae;
+
+    // Motion: quick and quiet. Every `animate` in the app reads these; Rust sets `motion-on`
+    // from [gui] motion and the system's animation setting. Off makes every duration 0. Every
+    // animation eases out.
+    in-out property <bool> motion-on: true;
+    out property <duration> fast: motion-on ? 100ms : 0ms;
+    out property <duration> normal: motion-on ? 150ms : 0ms;
+
+    // Type scale.
+    out property <length> fs-xs: 11px;
+    out property <length> fs-sm: 12px;
+    out property <length> fs-md: 13px;
+    out property <length> fs-body: 14px;
+    out property <length> fs-xl: 18px;
+
+    // Spacing (4 px grid), fixed widths.
+    out property <length> s1: 4px;
+    out property <length> s2: 8px;
+    out property <length> s3: 12px;
+    out property <length> s4: 16px;
+    out property <length> s5: 20px;
+    out property <length> s6: 24px;
+    out property <length> sidebar-width: 280px;
+}

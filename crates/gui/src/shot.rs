@@ -1,0 +1,412 @@
+//! `CHATCLI_GUI_SHOT=<prefix>` with `--demo`: signs the demo's Teams in, opens its first chat,
+//! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
+//! for each scene (the chat, its pictures and files, files waiting in the message box, a file
+//! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher, the
+//! members panel of a group, the `@` and `:` lists, the Ctrl+F search, the Teams page's Live
+//! updates in each state with the secrets panel showing fake values), then quits. For looking at
+//! the window without a screen grab.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use chatcli_core::doctor::{Check, Level};
+use chatcli_core::model::{MessageState, Network};
+use slint::platform::WindowEvent;
+use slint::{ComponentHandle, Timer, TimerMode};
+
+use crate::app::{GuiApp, MsgAction, Out};
+use crate::driver::Shell;
+use crate::prefs::Page;
+use crate::ui::{MainWindow, Theme};
+
+/// The demo chat with links, a reply, reactions and a file.
+const CHAT: &str = "demo-teams-0";
+/// The demo's group chat.
+const GROUP: &str = "demo-teams-1";
+/// Time for a freshly opened chat to be laid out before it is photographed.
+const SETTLE: Duration = Duration::from_millis(1_200);
+/// Time for a scene to draw, and for the colours to change.
+const DRAW: Duration = Duration::from_millis(700);
+const GIVE_UP: Duration = Duration::from_secs(120);
+/// The search scene types this into the open box, once the panel is up.
+const FIND_QUERY: &str = "page two";
+/// The path scene types this into the open path box.
+const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
+const TYPE_AFTER: Duration = Duration::from_millis(300);
+
+const SCENES: [&str; 21] = [
+    "chat",
+    "reply",
+    "files",
+    "cards",
+    "drop",
+    "teams",
+    "appearance",
+    "picker",
+    "switcher",
+    "members",
+    "mention",
+    "emoji",
+    "find",
+    "path",
+    "relay-none",
+    "relay-saved",
+    "relay-secrets",
+    "relay-ready",
+    "relay-refused",
+    "relay-live",
+    "relay-failed",
+];
+
+/// The relay scenes show a page much taller than the window: they are drawn in a tall window.
+const TALL: (f32, f32) = (1280.0, 1980.0);
+const NORMAL: (f32, f32) = (1280.0, 800.0);
+
+/// The relay URL the scenes save (nothing is made there).
+const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
+
+/// The scenes that wait for a download first (the demo answers after 0.7 s).
+const SLOW: [&str; 1] = ["files"];
+const SLOW_DRAW: Duration = Duration::from_millis(2_200);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    SignIn,
+    WaitChats,
+    WaitMessages,
+    /// Set the scene up (index in `SCENES`).
+    Setup,
+    Dark,
+    Light,
+}
+
+fn save(window: &MainWindow, path: PathBuf) {
+    let saved = window
+        .window()
+        .take_snapshot()
+        .map_err(|e| e.to_string())
+        .and_then(|buf| {
+            image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec())
+                .ok_or_else(|| "the snapshot has the wrong size".to_string())?
+                .save(&path)
+                .map_err(|e| e.to_string())
+        });
+    match saved {
+        Ok(()) => eprintln!("saved {}", path.display()),
+        Err(e) => eprintln!("could not save {}: {e}", path.display()),
+    }
+}
+
+fn check(level: Level, name: &str, detail: &str) -> Check {
+    Check {
+        name: name.to_string(),
+        level,
+        detail: detail.to_string(),
+        fix: None,
+    }
+}
+
+/// Closes whatever a scene opened.
+fn clear(app: &mut GuiApp) {
+    app.hover_end();
+    while !app.cards_view().is_empty() {
+        app.remove_card(0);
+    }
+    app.picker_close();
+    app.switcher_close();
+    app.menu_close();
+    app.find_close();
+    app.members_hide();
+    app.set_settings_open(false);
+    // An empty box, with no list over it.
+    app.fill_draft(Network::Teams, "");
+}
+
+/// The message of the demo chat that has a file called `name`.
+fn message_with(app: &GuiApp, name: &str) -> Option<String> {
+    app.ns(Network::Teams)
+        .data
+        .messages
+        .get(CHAT)?
+        .iter()
+        .find(|m| {
+            m.attachments
+                .iter()
+                .any(|a| a.name.as_deref() == Some(name))
+        })
+        .map(|m| m.id.clone())
+}
+
+/// Three files for the message box: a good one, one over the network's limit and a folder.
+fn make_files(dir: &Path) -> Vec<PathBuf> {
+    let _ = std::fs::create_dir_all(dir.join("Site photos"));
+    let report = dir.join("Quarterly report.pdf");
+    let video = dir.join("Factory walkthrough.mov");
+    let made = std::fs::write(&report, vec![b'x'; 184 * 1024])
+        .and_then(|()| std::fs::File::create(&video).and_then(|f| f.set_len(150 * 1024 * 1024)));
+    if let Err(e) = made {
+        eprintln!("could not make the sample files: {e}");
+    }
+    vec![report, video, dir.join("Site photos")]
+}
+
+/// Opens scene `name` in the app.
+fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
+    clear(app);
+    let mut out = Out::new();
+    match name {
+        "files" => {
+            // The picture loads, the expired one fails, the text file is downloaded and opened,
+            // the OneDrive file offers the browser, and the executable stays refused.
+            for file in ["sunset.png", "old-photo.jpg", "notes.txt", "report.docx"] {
+                if let Some(id) = message_with(app, file) {
+                    out.extend(app.file_clicked(Network::Teams, &id, 0));
+                }
+            }
+        }
+        // A reply waiting in the box: the newest message stays wholly above it.
+        "reply" => {
+            let newest = app
+                .ns(Network::Teams)
+                .data
+                .messages
+                .get(CHAT)
+                .and_then(|l| l.last())
+                .map(|m| m.id.clone());
+            if let Some(id) = newest {
+                app.message_action(Network::Teams, &id, MsgAction::Reply);
+            }
+        }
+        "cards" => {
+            // The files are tiny and local: looked at here instead of on the worker, so the
+            // scene is whole when it is shot.
+            app.attach_paths(make_files(files));
+            for job in app.take_inspects() {
+                let cards = crate::attach::cards_for(&job.paths);
+                app.cards_ready(job, cards);
+            }
+        }
+        "drop" => {
+            let good = files.join("Quarterly report.pdf");
+            app.hover_file(good);
+        }
+        "teams" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            // A wrong tenant, so the red line under a box can be seen.
+            app.teams_edited(1, "mytenant");
+        }
+        "appearance" => {
+            app.set_page(Page::Appearance);
+            app.set_settings_open(true);
+        }
+        // The Live updates steps, in the order a person meets them. Each scene carries on from
+        // the one before.
+        "relay-none" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+        }
+        "relay-saved" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.teams_edited(2, RELAY_URL);
+            out.extend(app.teams_save());
+        }
+        "relay-secrets" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_make();
+            app.relay_copy("token");
+            if let Some((key, _)) = app.take_relay_copy() {
+                app.relay_copy_done(key, Ok(()));
+            }
+        }
+        "relay-ready" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_done();
+        }
+        // Make secrets again over working ones: refused with the CLI's sentence.
+        "relay-refused" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_make();
+        }
+        "relay-live" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_restart();
+            app.relay_checked(vec![
+                check(
+                    Level::Ok,
+                    "Relay: secrets",
+                    "RELAY_TOKEN and CLIENT_STATE are stored",
+                ),
+                check(Level::Ok, "Relay: /health", "the relay answers HTTP 200"),
+                check(
+                    Level::Ok,
+                    "Relay: token",
+                    "the Worker accepts the stored token",
+                ),
+            ]);
+        }
+        "relay-failed" => {
+            app.set_page(Page::Teams);
+            app.set_settings_open(true);
+            app.relay_checked(vec![
+                check(Level::Ok, "Relay: /health", "the relay answers HTTP 200"),
+                Check {
+                    name: "Relay: token".to_string(),
+                    level: Level::Fail,
+                    detail: "the Worker rejects the stored token (HTTP 401)".to_string(),
+                    fix: Some("chatcli relay setup <url> --rotate, then redo both wrangler secret put steps.".to_string()),
+                },
+            ]);
+        }
+        "picker" => {
+            let id = app
+                .ns(Network::Teams)
+                .data
+                .messages
+                .get(CHAT)
+                .and_then(|l| {
+                    l.iter()
+                        .find(|m| !m.from_me && m.state == MessageState::Sent)
+                })
+                .map(|m| m.id.clone());
+            if let Some(id) = id {
+                app.message_action(Network::Teams, &id, MsgAction::React);
+            }
+        }
+        "switcher" => {
+            app.switcher_show();
+            app.switcher_query("a");
+        }
+        "members" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.members_toggle(Network::Teams));
+        }
+        "mention" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.fill_draft(Network::Teams, "Can you check this, @sa"));
+        }
+        "emoji" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.fill_draft(Network::Teams, "Thanks :sm"));
+        }
+        // The query is typed into the box by `start`, as a person would, so the box shows it.
+        "find" => app.find_open(),
+        _ => {}
+    }
+    out
+}
+
+pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
+    let (window, shell) = (window.as_weak(), shell.clone());
+    let step = Cell::new(Step::SignIn);
+    let scene = Cell::new(0usize);
+    let typed = Cell::new(false);
+    let since = Cell::new(Instant::now());
+    let began = Instant::now();
+    let timer = Rc::new(Timer::default());
+    let keep = timer.clone();
+    let files = std::env::temp_dir().join(format!("chatcli-gui-shot-{}", std::process::id()));
+    timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
+        let _keep = &keep;
+        let Some(win) = window.upgrade() else { return };
+        let next = |s: Step| {
+            step.set(s);
+            since.set(Instant::now());
+        };
+        let name = |suffix: &str| {
+            let mut p = prefix.clone().into_os_string();
+            p.push(suffix);
+            PathBuf::from(p)
+        };
+        if began.elapsed() > GIVE_UP {
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        let theme = win.global::<Theme>();
+        match step.get() {
+            Step::SignIn => {
+                shell.sign_in(Network::Teams);
+                next(Step::WaitChats);
+            }
+            Step::WaitChats => {
+                if !shell.app().ns(Network::Teams).data.chats.is_empty() {
+                    shell.pick_chat(CHAT);
+                    next(Step::WaitMessages);
+                }
+            }
+            Step::WaitMessages => {
+                let held = shell
+                    .app()
+                    .ns(Network::Teams)
+                    .data
+                    .messages
+                    .get(CHAT)
+                    .map_or(0, Vec::len);
+                if held >= 8 && since.get().elapsed() > SETTLE {
+                    next(Step::Setup);
+                }
+            }
+            Step::Setup => {
+                let which = SCENES[scene.get()];
+                let (w, h) = if which.starts_with("relay") {
+                    TALL
+                } else {
+                    NORMAL
+                };
+                win.window().set_size(slint::LogicalSize::new(w, h));
+                theme.set_mode("dark".into());
+                shell.act(|app| setup(app, which, &files));
+                // The one-line path box is the window's own state, not the app's.
+                win.set_path_open(which == "path");
+                typed.set(false);
+                next(Step::Dark);
+            }
+            Step::Dark => {
+                let typing = match SCENES[scene.get()] {
+                    "find" => FIND_QUERY,
+                    "path" => PATH_TEXT,
+                    _ => "",
+                };
+                if !typing.is_empty() && !typed.get() && since.get().elapsed() > TYPE_AFTER {
+                    typed.set(true);
+                    for c in typing.chars() {
+                        let text: slint::SharedString = c.into();
+                        win.window()
+                            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                        win.window()
+                            .dispatch_event(WindowEvent::KeyReleased { text });
+                    }
+                }
+                let wait = if SLOW.contains(&SCENES[scene.get()]) {
+                    SLOW_DRAW
+                } else {
+                    DRAW
+                };
+                if since.get().elapsed() > wait {
+                    save(&win, name(&format!("-{}-dark.png", SCENES[scene.get()])));
+                    theme.set_mode("light".into());
+                    next(Step::Light);
+                }
+            }
+            Step::Light => {
+                if since.get().elapsed() > DRAW {
+                    save(&win, name(&format!("-{}-light.png", SCENES[scene.get()])));
+                    scene.set(scene.get() + 1);
+                    if scene.get() == SCENES.len() {
+                        let _ = std::fs::remove_dir_all(&files);
+                        let _ = slint::quit_event_loop();
+                    } else {
+                        next(Step::Setup);
+                    }
+                }
+            }
+        }
+    });
+}

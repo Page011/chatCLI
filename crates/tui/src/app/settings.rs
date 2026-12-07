@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use chatcli_core::model::{Command, Network};
+use chatcli_core::config::TeamsField;
+use chatcli_core::model::{Command, Network, Status};
 use chatcli_core::paths;
 use chatcli_core::runtime::UiCtx;
 use chatcli_core::settings::{SettingEdit, Settings};
@@ -58,6 +59,7 @@ impl App {
                     &self.keys,
                     &self.about,
                     &self.file_problems,
+                    self.teams_config.as_ref(),
                 );
                 if p.section == Section::Keys {
                     rows = settings_view::filter_key_rows(rows, p.filter.text());
@@ -75,6 +77,52 @@ impl App {
     /// Settings edits waiting to be written to `settings.toml`. The run loop saves them.
     pub fn take_setting_edits(&mut self) -> Vec<SettingEdit> {
         std::mem::take(&mut self.setting_edits)
+    }
+
+    /// The Teams setup values changed since the last save, for the run loop to write into
+    /// `config.json` as it is on disk then (a setup run elsewhere is not undone).
+    pub fn take_config_save(&mut self) -> Vec<(TeamsField, Option<String>)> {
+        std::mem::take(&mut self.config_save)
+    }
+
+    /// A Teams setup row was typed (blank clears it). A bad value is the inline red line.
+    /// Replacing an id while Teams is signed in asks first: that sign-in belongs to the old app
+    /// registration, so saving signs out.
+    fn teams_field_typed(&mut self, field: TeamsField, text: &str) -> Out {
+        let Some(config) = self.teams_config.as_ref() else {
+            self.set_error(Some(settings_view::MSG_CONFIG.to_string()));
+            return Vec::new();
+        };
+        let value = if text.trim().is_empty() {
+            None
+        } else {
+            match field.check(text) {
+                Ok(v) => Some(v),
+                Err(msg) => {
+                    self.set_error(Some(msg));
+                    return Vec::new();
+                }
+            }
+        };
+        let signed_out = matches!(
+            self.ns(Network::Teams).data.status,
+            Status::NeedsLogin { .. }
+        );
+        if field.needs_new_sign_in(field.get(config), value.as_deref()) && !signed_out {
+            self.prompt = Some(Prompt::TeamsSetup { field, value });
+            return Vec::new();
+        }
+        self.save_teams_field(field, value);
+        Vec::new()
+    }
+
+    /// Stores one Teams setup value and queues `config.json` for the run loop.
+    pub(super) fn save_teams_field(&mut self, field: TeamsField, value: Option<String>) {
+        if let Some(config) = self.teams_config.as_mut() {
+            if field.set(config, value.clone()) {
+                self.config_save.push((field, value));
+            }
+        }
     }
 
     /// The run loop saved the file: `problems` is what is wrong with it now.
@@ -126,7 +174,7 @@ impl App {
         let old = &self.settings;
         if old.teams.photos != new.teams.photos {
             // Off hides what is already drawn; on asks again for people answered None while off.
-            self.ns_mut(Network::Teams).avatars.clear();
+            self.ns_mut(Network::Teams).data.avatars.clear();
         }
         let old = &self.settings;
         let backend =
@@ -280,6 +328,13 @@ impl App {
                 return self.key_result(done);
             }
             _ => {}
+        }
+        if let Some(field) = row.id.teams_field() {
+            match c {
+                Change::Text(text) => return self.teams_field_typed(field, &text),
+                Change::Reset => return self.teams_field_typed(field, ""),
+                _ => {}
+            }
         }
         match settings_view::change(&self.settings, row.id, c) {
             Ok((new, edits)) => self.commit_change(new, edits),
@@ -498,7 +553,16 @@ impl App {
             _ => {}
         }
         if row.kind == Kind::Edit {
-            let start = settings_view::edit_start(&self.settings, row.id);
+            let start = match row.id.teams_field() {
+                Some(field) => match self.teams_config.as_ref() {
+                    Some(config) => field.get(config).unwrap_or_default().to_string(),
+                    None => {
+                        self.set_error(Some(settings_view::MSG_CONFIG.to_string()));
+                        return Vec::new();
+                    }
+                },
+                None => settings_view::edit_start(&self.settings, row.id),
+            };
             if let Some(p) = self.settings_page.as_mut() {
                 p.edit = Some(PageEdit::Text(start.into()));
             }
@@ -1652,5 +1716,130 @@ mod tests {
         assert_eq!(a.settings_page().unwrap().section, Section::Keys);
         press(&mut a, KeyCode::Enter);
         assert_eq!(row_id(&a), keys_row(Context::Common, Action::Quit));
+    }
+
+    const ID_A: &str = "00000000-0000-0000-0000-00000000000a";
+    const ID_B: &str = "00000000-0000-0000-0000-00000000000b";
+
+    /// The Teams page with the cursor on the client id row, Teams in `status`.
+    fn on_client_id(status: Status) -> App {
+        let mut a = in_section(Section::Teams);
+        a.handle_event(chatcli_core::model::Event::Status(Network::Teams, status));
+        goto(&mut a, RowId::TeamsClientId);
+        a
+    }
+
+    fn type_row(a: &mut App, text: &str) -> Out {
+        press(a, KeyCode::Enter);
+        // Clear what the edit starts from, then type.
+        for _ in 0..60 {
+            press(a, KeyCode::Backspace);
+        }
+        type_text(a, text);
+        press(a, KeyCode::Enter)
+    }
+
+    fn signed_out() -> Status {
+        Status::NeedsLogin { reason: None }
+    }
+
+    #[test]
+    fn a_bad_teams_id_is_refused_inline_and_nothing_is_saved() {
+        let mut a = on_client_id(signed_out());
+        type_row(&mut a, "not-a-guid");
+        let page = a.settings_page().unwrap();
+        assert!(page
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Application (client) ID"));
+        assert!(matches!(page.edit, Some(PageEdit::Text(_))), "stays open");
+        assert!(a.take_config_save().is_empty());
+    }
+
+    #[test]
+    fn a_first_teams_id_saves_without_asking() {
+        let mut a = on_client_id(Status::Starting);
+        let out = type_row(&mut a, ID_A);
+        assert!(out.is_empty());
+        assert!(a.prompt().is_none());
+        assert_eq!(
+            a.take_config_save(),
+            vec![(TeamsField::ClientId, Some(ID_A.to_string()))],
+            "config.json queued"
+        );
+        assert_eq!(value_of(&a, RowId::TeamsClientId), ID_A);
+    }
+
+    #[test]
+    fn replacing_an_id_while_signed_in_asks_then_signs_out() {
+        let mut a = on_client_id(Status::Starting);
+        type_row(&mut a, ID_A);
+        a.take_config_save();
+        type_row(&mut a, ID_B);
+        assert!(matches!(a.prompt(), Some(Prompt::TeamsSetup { .. })));
+        assert!(a.take_config_save().is_empty(), "nothing saved before y");
+        press(&mut a, KeyCode::Char('n'));
+        assert_eq!(
+            value_of(&a, RowId::TeamsClientId),
+            ID_A,
+            "n keeps the old id"
+        );
+        assert!(a.take_config_save().is_empty());
+
+        type_row(&mut a, ID_B);
+        let out = press(&mut a, KeyCode::Char('y'));
+        assert_eq!(out, vec![(Network::Teams, Command::Logout)]);
+        assert_eq!(
+            a.take_config_save(),
+            vec![(TeamsField::ClientId, Some(ID_B.to_string()))]
+        );
+    }
+
+    #[test]
+    fn replacing_an_id_while_signed_out_saves_without_asking() {
+        let mut a = on_client_id(Status::Starting);
+        type_row(&mut a, ID_A);
+        a.take_config_save();
+        a.handle_event(chatcli_core::model::Event::Status(
+            Network::Teams,
+            signed_out(),
+        ));
+        type_row(&mut a, ID_B);
+        assert!(a.prompt().is_none());
+        assert!(!a.take_config_save().is_empty());
+    }
+
+    #[test]
+    fn r_clears_a_teams_row_and_the_relay_url_never_asks() {
+        let mut a = on_client_id(Status::Starting);
+        goto(&mut a, RowId::RelayUrl);
+        type_row(&mut a, "https://relay.example.dev/");
+        assert_eq!(value_of(&a, RowId::RelayUrl), "https://relay.example.dev");
+        a.take_config_save();
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.prompt().is_none());
+        assert_eq!(value_of(&a, RowId::RelayUrl), "off");
+        assert_eq!(a.take_config_save(), vec![(TeamsField::RelayUrl, None)]);
+        press(&mut a, KeyCode::Right);
+        assert_eq!(
+            a.settings_page().unwrap().error.as_deref(),
+            Some("Enter types it, r clears it")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_config_refuses_teams_edits() {
+        let mut a = on_client_id(signed_out());
+        a.teams_config = None;
+        assert_eq!(value_of(&a, RowId::TeamsClientId), "config.json unreadable");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(
+            a.settings_page().unwrap().error.as_deref(),
+            Some(settings_view::MSG_CONFIG)
+        );
+        assert!(a.settings_page().unwrap().edit.is_none());
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.take_config_save().is_empty());
     }
 }

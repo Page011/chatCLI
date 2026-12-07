@@ -115,14 +115,14 @@ impl App {
     fn cond_holds(&self, c: Cond) -> bool {
         match c {
             Cond::Online(n) => matches!(
-                self.ns(n).status,
+                self.ns(n).data.status,
                 chatcli_core::model::Status::Online { .. }
             ),
             Cond::ChatLoaded => {
                 let ns = self.active();
                 ns.open
                     .as_ref()
-                    .and_then(|id| ns.messages.get(id))
+                    .and_then(|id| ns.data.messages.get(id))
                     .is_some_and(|m| !m.is_empty())
             }
         }
@@ -230,7 +230,8 @@ impl App {
         let n = self.active;
         let ns = self.ns_mut(n);
         let id = ns.open.as_ref().and_then(|open| {
-            ns.messages
+            ns.data
+                .messages
                 .get(open)?
                 .iter()
                 .rev()
@@ -270,7 +271,7 @@ mod tests {
         for _ in 0..ms / 250 {
             app.clock.now_ms += 250;
             app.fire_timers();
-            seen.push(app.active().network);
+            seen.push(app.active().data.network);
         }
         seen
     }

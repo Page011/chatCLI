@@ -168,6 +168,20 @@ The release zip holds only `chatcli.exe`. The `relay` folder is in the source: r
 
 You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up), [Bun](https://bun.sh), [Node.js](https://nodejs.org) 22.12 or newer (wrangler needs it), and the `relay` folder from the source.
 
+### From the window app
+
+`chatcli-gui` walks through the same steps in **Settings > Teams > Live updates**. A status line at the top reads NOT SET UP, URL SAVED - secrets missing, READY - restart to go live, LIVE, or NOT LIVE with the reason. Under it:
+
+1. Steps with the exact commands and a **Copy** button on each: get the `relay` folder (a button opens the GitHub page, after the usual question that names the site), install Bun and Node.js, then `cd relay`, `bun install`, `bunx wrangler login` and `bunx wrangler deploy`. wrangler prints your Worker URL.
+2. Paste the URL into the **Relay URL** box above and press **Save**.
+3. **Make secrets** does what `chatcli relay setup <url>` does (steps 3 and 4 below). It shows the two values once, each with a Copy button, next to the `bunx wrangler secret put RELAY_TOKEN` and `bunx wrangler secret put CLIENT_STATE` commands. Run both in the `relay` folder and paste each value when wrangler asks. Your clipboard history keeps what you copied: clear it afterwards. **Done** removes the values from the window. With working secrets stored it refuses, with the same sentence as the terminal. **Make new secrets** replaces them after a question: live Teams stops until both new values are in the Worker.
+4. **Check** runs the relay checks of `chatcli doctor` (the secrets are stored, `/health` answers, the Worker accepts the token) and shows one line each, with what to do for a failure.
+5. **Restart now** (there once the secrets exist and the values are closed) stops chatcli cleanly and starts the window again, which waits a few seconds for the old one to let go of `chatcli.lock`. Only do it after both `wrangler secret put` commands have run.
+
+Without a relay Teams still works: press Refresh to see new messages. The terminal commands below do the same work and stay.
+
+### From the terminal
+
 1. Install the Worker's dependencies and sign in to Cloudflare. A browser window opens for the login.
 
    ```
@@ -316,7 +330,8 @@ Message selection (`Enter` on a chat, or `Esc` from the message box). The footer
 | `H` / `M` / `L` | The first / middle / last message on screen |
 | `/` | [Search](#search) this chat: `Enter` selects the message found (`Ctrl+O` comes back) |
 | `n` / `N` | The next older / newer message in this chat that your last search matches (from `/` or `Ctrl+F`) |
-| `Ctrl+O` | Back to the message selected before the last big jump in this chat (`G`, `g`, `H`, `M`, `L`, a search hit in it); again for the one before |
+| `Enter` | On a reply: select the message it quotes, however far back (`Ctrl+O` comes back, note this only works for locally stored messages) |
+| `Ctrl+O` | Back to the message selected before the last big jump in this chat (`G`, `g`, `H`, `M`, `L`, a search hit in it, a quoted message); again for the one before |
 | `i` | To the message box |
 | `Esc`, `h` or `Left` | Back to the chat list |
 | `r` | Reply: quote this message |
@@ -459,7 +474,7 @@ Your own bindings sit in one table per context, `key = "action"`, over the built
 - A bad binding (unknown action, unreadable key, the same key twice in one table) is skipped with one notice, and the rest load. The notice suggests the closest name. Some terminals send `Ctrl+I` as `Tab`, `Ctrl+M` and `Ctrl+J` as `Enter`, `Ctrl+[` as `Esc` and `Ctrl+H` as `Backspace`: these are warned about and still applied.
 - Two-key sequences (like `gg`) are not supported in your own bindings.
 
-Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings`, and `unbound`. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
+Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `jump_to_quoted` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings`, and `unbound`. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
 
 ### Themes
 

@@ -13,9 +13,9 @@ pub(crate) mod tour;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use chatcli_core::config::{Config, TeamsField};
 use chatcli_core::model::{
-    Capabilities, ChatFlag, ChatKind, ChatMessage, ChatSummary, Command, Event, MessageState,
-    Network, PersonRef, Status,
+    ChatFlag, ChatKind, ChatMessage, Command, Event, MessageState, Network, Status,
 };
 use chatcli_core::runtime::{StartupNotice, Toast, UiCtx};
 use chatcli_core::settings::{
@@ -29,8 +29,13 @@ use crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
+use chatcli_client::history::{clean_message, upsert_message};
+use chatcli_client::reader::Reader;
+#[cfg(test)]
+use chatcli_client::reader::{READ_AFTER_MS, SETTLE_MS};
+use chatcli_client::state::NetData;
+
 use crate::burst;
-use crate::chats;
 use crate::commands::{colon_query, CmdId};
 use crate::composer::Composer;
 use crate::emoji::{self, Picker, PickerFor};
@@ -39,15 +44,13 @@ use crate::keymap::{typed_char, Action, Context, KeyChord, Keymap, Step};
 use crate::links;
 use crate::media_view::MediaState;
 use crate::notify::Fold;
-use crate::older::Older;
 use crate::palette::Palette;
 use crate::popup::{Popup, PopupItem};
 use crate::search::Search;
 use crate::settings_view::SettingsPage;
-use crate::text::{clean_line, clean_msg, clean_paste, Clock, Fmt};
+use crate::text::{clean_line, clean_paste, Clock, Fmt};
 use crate::theme::Theme;
 use crate::tour::Tour;
-use crate::typing::Typers;
 use crate::ui;
 use media::Pending;
 use msg::Target;
@@ -66,11 +69,6 @@ const WHEEL_LINES: isize = 3;
 /// A draft or paste never grows past this: every edit walks the whole draft, and a send over the
 /// network limit is refused anyway (Teams 80 KB, WhatsApp 60,000 characters).
 const DRAFT_MAX_BYTES: usize = 1 << 20;
-/// A previewed chat is requested from the backend only after the selection rests this long, so
-/// holding Down through 50 chats sends none of them (a Teams open costs a Graph call).
-pub(crate) const SETTLE_MS: i64 = 250;
-/// A chat previewed this long counts as read.
-pub(crate) const READ_AFTER_MS: i64 = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -93,34 +91,14 @@ pub struct Notice {
     pub global: bool,
 }
 
-/// What `Event::Receipts` last said about one chat: the `ts` of your newest message everyone
-/// else has read, and has received. None = unknown (no tick, no crosses).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Receipts {
-    pub read: Option<i64>,
-    pub delivered: Option<i64>,
-    /// Your messages at or before this carry no state (sent before delivery was tracked).
-    pub since: Option<i64>,
-}
-
 pub(crate) struct NetState {
-    pub network: Network,
-    pub status: Status,
-    /// Newest first.
-    pub chats: Vec<ChatSummary>,
-    /// Per chat id, oldest first.
-    pub messages: HashMap<String, Vec<ChatMessage>>,
+    /// What the network holds: chats, messages and their bookkeeping (`chatcli-client`).
+    pub data: NetData,
+    /// The settle and read timers of the previewed chat.
+    pub reader: Reader,
     pub selected: Option<String>,
     /// The chat shown in the message pane: previewed from the list or opened for replying.
     pub open: Option<String>,
-    /// `open` is only previewed: not counted as read until Enter, a send, or `READ_AFTER_MS`.
-    pub previewing: bool,
-    /// Chat to request from the backend, and when (clock ms): the settle timer.
-    pub settle: Option<(String, i64)>,
-    /// When a previewed chat counts as read (clock ms).
-    pub read_due: Option<i64>,
-    /// The chat the backend was last asked to open, so the same one is never asked twice in a row.
-    pub requested: Option<String>,
     pub focus: Focus,
     pub filter: TextInput,
     /// Unsent text and cursor per chat id, so switching chats never sends it to the wrong place.
@@ -137,45 +115,18 @@ pub(crate) struct NetState {
     /// Where the selection was before each big jump (`G`, `g`, `H`, `M`, `L`), newest last, as
     /// (chat id, message id). `jump_back` (Ctrl+O) walks back through it.
     pub(crate) jumps: Vec<(String, String)>,
-    /// Per chat id: the held message after which newer messages are left out, because a jump far
-    /// back (a search hit) loaded only a window around its message. Moving down to it reads the
-    /// next page from the store (`app/jump.rs`).
-    pub(crate) gaps: HashMap<String, (i64, String)>,
     /// A reply or an edit being composed, per chat id (shown above the message box).
     pub(crate) targets: HashMap<String, Target>,
-    /// What the backend can do now. All false until its first `Capabilities` event.
-    pub caps: Capabilities,
-    /// Group members per chat id, for `@` completion.
-    pub members: HashMap<String, Vec<PersonRef>>,
-    /// Chats whose members were asked for this session (once each: a Graph call per ask).
-    members_asked: HashSet<String>,
-    /// Profile photos by person id: present = asked this session, None = pending or no photo.
-    pub(crate) avatars: HashMap<String, Option<std::path::PathBuf>>,
     /// Downloads and previews the user asked for, per attachment.
     pub media: MediaState,
     /// A file chosen for the next message, per chat id (the chip above the message box).
     pub(crate) pending: HashMap<String, Pending>,
-    /// Upload progress (done, total bytes) per client id of a send in flight.
-    pub progress: HashMap<String, (u64, u64)>,
-    /// Loading older history, per chat id (absent = idle).
-    pub(crate) older: HashMap<String, Older>,
-    /// Where the last older-history request started, per chat id: the oldest message held when it
-    /// was asked. An answer for another start (a jump replaced the window meanwhile) is stale.
-    pub(crate) older_from: HashMap<String, (i64, String)>,
-    /// Who is typing now, per chat id (WhatsApp only).
-    pub(crate) typing: HashMap<String, Typers>,
-    /// How far everyone else has read and received your messages, per chat id (the last
-    /// `Event::Receipts`; WhatsApp only). The message pane ticks your newest read message and
-    /// crosses every sent message past `delivered`.
-    pub(crate) receipts: HashMap<String, Receipts>,
     /// When "composing" was last sent for a chat (clock ms): the 5 s throttle.
     pub(crate) typed_at: HashMap<String, i64>,
     /// Chats where "composing" went out and `paused` has not: owed when the message is sent.
     pub(crate) composing: HashSet<String>,
     /// `show_hidden`: the chats you hid are listed too.
     pub show_hidden: bool,
-    /// The clock as of the last `tick`: mutes that ended stop counting.
-    pub(crate) now_ms: i64,
     /// First chat shown in the sidebar.
     pub list_top: usize,
     /// Sidebar rows `list_top` was last fitted to: the viewport follows the selection only when
@@ -186,16 +137,10 @@ pub(crate) struct NetState {
 impl NetState {
     fn new(network: Network, now_ms: i64) -> NetState {
         NetState {
-            network,
-            status: Status::Starting,
-            chats: Vec::new(),
-            messages: HashMap::new(),
+            data: NetData::new(network, now_ms),
+            reader: Reader::default(),
             selected: None,
             open: None,
-            previewing: false,
-            settle: None,
-            read_due: None,
-            requested: None,
             focus: Focus::List,
             filter: TextInput::default(),
             drafts: HashMap::new(),
@@ -203,23 +148,12 @@ impl NetState {
             sel_msg: None,
             select_on_load: None,
             jumps: Vec::new(),
-            gaps: HashMap::new(),
             targets: HashMap::new(),
-            caps: Capabilities::default(),
-            members: HashMap::new(),
-            members_asked: HashSet::new(),
-            avatars: HashMap::new(),
             media: MediaState::default(),
             pending: HashMap::new(),
-            progress: HashMap::new(),
-            older: HashMap::new(),
-            older_from: HashMap::new(),
-            typing: HashMap::new(),
-            receipts: HashMap::new(),
             typed_at: HashMap::new(),
             composing: HashSet::new(),
             show_hidden: false,
-            now_ms,
             list_top: 0,
             rows_seen: 0,
         }
@@ -228,7 +162,8 @@ impl NetState {
     /// The open chat is a group, so `@` completion applies.
     pub fn open_is_group(&self) -> bool {
         self.open.as_ref().is_some_and(|id| {
-            self.chats
+            self.data
+                .chats
                 .iter()
                 .any(|c| &c.id == id && c.kind == ChatKind::Group)
         })
@@ -249,29 +184,12 @@ impl NetState {
         u16::from(self.target().is_some()) + u16::from(self.attachment().is_some())
     }
 
-    /// The tab's unread total: muted and hidden chats are left out.
-    pub fn unread(&self) -> u32 {
-        self.chats
-            .iter()
-            .filter(|c| chats::counts_toward_total(c, self.now_ms))
-            .map(|c| c.unread)
-            .sum()
-    }
-
-    /// The sign-in panel replaces the chat view while the network is not signed in.
-    pub fn panel(&self) -> bool {
-        matches!(
-            self.status,
-            Status::NeedsLogin { .. } | Status::LoggingIn | Status::Qr { .. }
-        )
-    }
-
     /// Indexes into `chats` that pass the filter. Hidden chats only with `show_hidden`.
     pub fn visible(&self) -> Vec<usize> {
         let query = self.filter.text();
-        (0..self.chats.len())
-            .filter(|&i| self.show_hidden || !self.chats[i].flags.hidden)
-            .filter(|&i| crate::list::matches(&self.chats[i].title, query))
+        (0..self.data.chats.len())
+            .filter(|&i| self.show_hidden || !self.data.chats[i].flags.hidden)
+            .filter(|&i| crate::list::matches(&self.data.chats[i].title, query))
             .collect()
     }
 
@@ -279,7 +197,7 @@ impl NetState {
     fn sel_pos(&self, vis: &[usize]) -> usize {
         self.selected
             .as_ref()
-            .and_then(|id| vis.iter().position(|&i| &self.chats[i].id == id))
+            .and_then(|id| vis.iter().position(|&i| &self.data.chats[i].id == id))
             .unwrap_or(0)
     }
 
@@ -294,15 +212,7 @@ impl NetState {
 
     /// Zeroes the badge and tells the backend.
     fn mark_read(&mut self, chat_id: &str, out: &mut Out) {
-        if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            c.unread = 0;
-        }
-        out.push((
-            self.network,
-            Command::MarkRead {
-                chat_id: chat_id.to_string(),
-            },
-        ));
+        out.push((self.data.network, self.data.mark_read(chat_id)));
     }
 
     fn composer_mut(&mut self) -> Option<&mut Composer> {
@@ -399,6 +309,12 @@ pub struct App {
     file_problems: Vec<String>,
     /// `settings.toml` edits the run loop has not saved yet.
     setting_edits: Vec<SettingEdit>,
+    /// The Teams ids and relay URL from `config.json`, shown on the Teams settings page. None
+    /// when the file could not be read: the page then refuses to edit them, so a save never
+    /// replaces a file the user has to fix by hand.
+    teams_config: Option<Config>,
+    /// Teams setup changes waiting for the run loop to write.
+    config_save: Vec<(TeamsField, Option<String>)>,
     /// The guided tour, while it plays or shows its last step.
     tour: Option<Tour>,
 }
@@ -418,6 +334,11 @@ pub(crate) enum Prompt {
     SignOut(Network),
     /// `Reset every key to its default? y/n` (the keys page).
     ResetKeys,
+    /// `Saving signs you out of Teams. Continue? y/n`: a Teams id replaced while signed in.
+    TeamsSetup {
+        field: TeamsField,
+        value: Option<String>,
+    },
     /// Before a file goes out: an executable type (any network) and a Teams document (it goes
     /// to the sender's OneDrive and the chat may not have access).
     SendFile {
@@ -464,68 +385,6 @@ fn idx(n: Network) -> usize {
         Network::Teams => 0,
         Network::WhatsApp => 1,
     }
-}
-
-fn clean_chat(c: &mut ChatSummary) {
-    c.title = clean_line(&c.title);
-    c.last_preview = clean_line(&c.last_preview);
-}
-
-fn clean_message(m: &mut ChatMessage) {
-    m.sender = clean_line(&m.sender);
-    m.text = clean_msg(&m.text);
-    if let MessageState::Failed(reason) = &m.state {
-        m.state = MessageState::Failed(clean_line(reason));
-    }
-    if let Some(q) = m.reply_to.as_mut() {
-        q.sender = clean_line(&q.sender);
-        q.preview = clean_line(&q.preview);
-    }
-    for r in &mut m.reactions {
-        r.emoji = clean_line(&r.emoji);
-    }
-    for p in &mut m.mentions {
-        p.name = clean_line(&p.name);
-    }
-    // A file name is the sender's text: one clean line, whatever it holds.
-    for a in &mut m.attachments {
-        a.name = a.name.as_deref().map(clean_line);
-        a.mime = a.mime.as_deref().map(clean_line);
-    }
-}
-
-/// History from the backend replaces what the TUI holds from its oldest message onward (an
-/// empty batch replaces nothing). Kept: older messages (loaded through `OlderMessages`), and local sends the backend has not
-/// answered yet (Pending, or Failed with no copy in the batch), so reopening a chat never
-/// drops a message or its NOT SENT reason.
-fn merge_history(held: Vec<ChatMessage>, batch: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let oldest = batch.first().map(|m| (m.ts, m.id.clone()));
-    let in_batch: std::collections::HashSet<String> = batch.iter().map(|m| m.id.clone()).collect();
-    let mut out: Vec<ChatMessage> = held
-        .into_iter()
-        .filter(|m| {
-            if in_batch.contains(&m.id) {
-                return false;
-            }
-            let unresolved = crate::older::unconfirmed(m);
-            let older = oldest
-                .as_ref()
-                .is_none_or(|(ts, id)| (m.ts, m.id.as_str()) < (*ts, id.as_str()));
-            unresolved || older
-        })
-        .collect();
-    out.extend(batch);
-    crate::older::sort_messages(&mut out);
-    out
-}
-
-/// Insert or replace by id, keeping the list ordered by time.
-fn upsert_message(list: &mut Vec<ChatMessage>, m: ChatMessage) {
-    match list.iter_mut().find(|x| x.id == m.id) {
-        Some(slot) => *slot = m,
-        None => list.push(m),
-    }
-    crate::older::sort_messages(list);
 }
 
 impl App {
@@ -596,6 +455,8 @@ impl App {
             ],
             file_problems: Vec::new(),
             setting_edits: Vec::new(),
+            teams_config: Some(Config::default()),
+            config_save: Vec::new(),
             tour: None,
         }
     }
@@ -648,6 +509,12 @@ impl App {
             app.apply_view(&ctx.settings);
         }
         app.about = about_lines(ctx);
+        // The demo never reads or writes the real config.json.
+        if !ctx.demo {
+            app.teams_config = chatcli_core::config::load()
+                .map_err(|e| log::error("tui", &format!("config.json: {e}")))
+                .ok();
+        }
         app.file_problems = lines.iter().map(|l| l.text.clone()).collect();
         app.recents = ctx
             .store
@@ -767,7 +634,7 @@ impl App {
             return Context::Popup;
         }
         let ns = self.active();
-        if ns.panel() {
+        if ns.data.panel() {
             return Context::Panel;
         }
         match ns.focus {
@@ -812,7 +679,7 @@ impl App {
         let mut order = Network::ALL.to_vec();
         order.sort_by_key(|n| {
             matches!(
-                self.ns(*n).status,
+                self.ns(*n).data.status,
                 Status::NeedsLogin { .. } | Status::LoggingIn | Status::Qr { .. }
             )
         });
@@ -825,7 +692,7 @@ impl App {
     /// holds, because WhatsApp turns a read into read receipts the sender sees.
     pub(crate) fn convo_visible(&self, n: Network) -> bool {
         n == self.active
-            && !self.ns(n).panel()
+            && !self.ns(n).data.panel()
             && (self.size.width >= NARROW || self.wants_convo(n))
     }
 
@@ -837,14 +704,7 @@ impl App {
             let visible = self.convo_visible(n);
             self.auto_kick |= visible;
             let ns = self.ns_mut(n);
-            if !ns.previewing || ns.open.is_none() {
-                continue;
-            }
-            if !visible {
-                ns.read_due = None;
-            } else if ns.read_due.is_none() {
-                ns.read_due = Some(now + READ_AFTER_MS);
-            }
+            ns.reader.sync(now, ns.open.as_deref(), visible);
         }
     }
 
@@ -854,7 +714,7 @@ impl App {
         let notice_before = self.current_notice().map(|n| n.at_ms);
         self.clock.now_ms = now_ms;
         for ns in &mut self.nets {
-            ns.now_ms = now_ms;
+            ns.data.now_ms = now_ms;
         }
         // "is typing" ends on this tick, no timer of its own.
         let typing_ended = self.prune_typing();
@@ -870,8 +730,7 @@ impl App {
     pub fn next_deadline(&self) -> Option<i64> {
         self.nets
             .iter()
-            .flat_map(|ns| [ns.settle.as_ref().map(|s| s.1), ns.read_due])
-            .flatten()
+            .filter_map(|ns| ns.reader.next_deadline())
             .chain(self.toast_deadline())
             .chain(self.tour_deadline())
             .min()
@@ -891,24 +750,12 @@ impl App {
         let visible = Network::ALL.map(|n| self.convo_visible(n));
         let mut counted = Vec::new();
         for (ns, visible) in self.nets.iter_mut().zip(visible) {
-            if ns.settle.as_ref().is_some_and(|s| now >= s.1) {
-                if let Some((id, _)) = ns.settle.take() {
-                    ns.requested = Some(id.clone());
-                    out.push((ns.network, Command::OpenChat { chat_id: id }));
-                }
-            }
-            if ns.read_due.is_some_and(|d| now >= d) {
-                ns.read_due = None;
-                // Not on screen (other tab, narrow list): never read. The timer restarts when
-                // the pane is shown again (`sync_read_timers`).
-                if let Some(id) = ns.open.clone().filter(|_| ns.previewing && visible) {
-                    ns.previewing = false;
-                    counted.push(ns.network);
-                    // Only when the chat has something unread: browsing read chats costs no call.
-                    if ns.chats.iter().any(|c| c.id == id && c.unread > 0) {
-                        ns.mark_read(&id, &mut out);
-                    }
-                }
+            let fired = ns
+                .reader
+                .fire(now, ns.open.as_deref(), visible, &mut ns.data);
+            out.extend(fired.commands.into_iter().map(|c| (ns.data.network, c)));
+            if fired.counted {
+                counted.push(ns.data.network);
             }
         }
         for n in counted {
@@ -961,7 +808,7 @@ impl App {
         if self.clock.now_ms - n.at_ms >= NOTICE_TTL_MS {
             return None;
         }
-        let said = match &self.ns(n.network).status {
+        let said = match &self.ns(n.network).data.status {
             Status::Error { message } => Some(message),
             Status::NeedsLogin { reason } => reason.as_ref(),
             _ => None,
@@ -1135,9 +982,9 @@ impl App {
         let valid = ns
             .selected
             .as_ref()
-            .is_some_and(|id| vis.iter().any(|&i| &ns.chats[i].id == id));
+            .is_some_and(|id| vis.iter().any(|&i| &ns.data.chats[i].id == id));
         if !valid {
-            ns.selected = vis.first().map(|&i| ns.chats[i].id.clone());
+            ns.selected = vis.first().map(|&i| ns.data.chats[i].id.clone());
         }
         if follow || !valid {
             self.ensure_visible(n);
@@ -1151,60 +998,30 @@ impl App {
     pub fn handle_event(&mut self, ev: Event) -> Out {
         let mut out = Vec::new();
         match ev {
-            Event::Status(n, mut status) => {
-                match &mut status {
-                    Status::NeedsLogin { reason: Some(r) } => *r = clean_line(r),
-                    Status::Online {
-                        detail: Some(d), ..
-                    } => *d = clean_line(d),
-                    Status::Error { message } => *message = clean_line(message),
-                    _ => {}
-                }
+            Event::Status(n, status) => {
                 let ns = self.ns_mut(n);
-                // Back online (first connect or after a drop): the next Enter asks the backend
-                // for the chat again, which is the catch-up for anything missed meanwhile.
-                if matches!(status, Status::Online { .. }) {
-                    ns.requested = None;
-                    // A request sent before the drop may never be answered: allow a new scroll
-                    // to ask again.
-                    ns.older.retain(|_, o| *o != Older::Loading);
+                if ns.data.apply_status(status) {
+                    ns.reader.on_online();
                 }
-                // Signed out: the next sign-in may be another account, so photos are asked afresh
-                // and no receipt state carries over (the backend sends it again per chat).
-                if matches!(status, Status::NeedsLogin { .. }) {
-                    ns.avatars.clear();
-                    ns.receipts.clear();
-                }
-                ns.status = status;
                 // A sign-in panel appearing or going away changes what is on screen.
                 self.sync_read_timers();
             }
-            Event::Chats(n, mut chats) => {
-                chats.iter_mut().for_each(clean_chat);
-                chats::sort_chats(&mut chats);
-                self.ns_mut(n).chats = chats;
+            Event::Chats(n, chats) => {
+                self.ns_mut(n).data.apply_chats(chats);
                 self.read_open_chat(n, &mut out);
                 self.fix_selection(n, false);
             }
-            Event::ChatUpdated(mut chat) => {
-                clean_chat(&mut chat);
+            Event::ChatUpdated(chat) => {
                 let n = chat.network;
-                let ns = self.ns_mut(n);
-                match ns.chats.iter_mut().find(|c| c.id == chat.id) {
-                    Some(slot) => *slot = chat,
-                    None => ns.chats.push(chat),
-                }
-                chats::sort_chats(&mut ns.chats);
+                self.ns_mut(n).data.apply_chat_updated(chat);
                 self.read_open_chat(n, &mut out);
                 self.fix_selection(n, false);
             }
             Event::Messages {
                 network,
                 chat_id,
-                mut messages,
+                messages,
             } => {
-                messages.iter_mut().for_each(clean_message);
-                crate::older::sort_messages(&mut messages);
                 let follow = self.selecting_newest(network, &chat_id);
                 // An older message highlighted: newer messages in the batch (a catch-up) must not
                 // push it up the screen. Older history above does not move it.
@@ -1212,18 +1029,7 @@ impl App {
                 let below = (is_open && !follow)
                     .then(|| self.lines_below_selection(network))
                     .flatten();
-                let ns = self.ns_mut(network);
-                // A batch that starts at or before a gap fills it: the gap is gone.
-                let covered = messages.first().is_some_and(|first| {
-                    ns.gaps
-                        .get(&chat_id)
-                        .is_some_and(|(ts, id)| (first.ts, first.id.as_str()) <= (*ts, id.as_str()))
-                });
-                if covered {
-                    ns.gaps.remove(&chat_id);
-                }
-                let held = ns.messages.entry(chat_id.clone()).or_default();
-                *held = merge_history(std::mem::take(held), messages);
+                self.ns_mut(network).data.apply_messages(&chat_id, messages);
                 if is_open {
                     out.extend(self.auto_images(network));
                 }
@@ -1246,7 +1052,7 @@ impl App {
                 let from_me = m.from_me;
                 self.notify_arrival(&m);
                 if !from_me {
-                    self.typing_stops(n, &chat_id, &m.sender);
+                    self.ns_mut(n).data.typing_stops(&chat_id, &m.sender);
                 }
                 let is_open = self.ns(n).open.as_ref() == Some(&chat_id);
                 let visible = self.convo_visible(n);
@@ -1259,12 +1065,8 @@ impl App {
                 let before = (is_open && anchored).then(|| self.convo_lines(n));
                 // A message timed before what is held, or inside a jump's gap (an offline
                 // redelivery), stays in the store until its stretch loads (`takes_live`).
-                if self.holds(n, &chat_id, &m.id) || self.takes_live(n, &m) {
-                    upsert_message(
-                        self.ns_mut(n).messages.entry(chat_id.clone()).or_default(),
-                        m,
-                    );
-                }
+                let ns = &mut self.nets[idx(n)];
+                ns.data.apply_message(m, self.store.as_ref());
                 if let Some(before) = before {
                     let added = self.convo_lines(n).saturating_sub(before);
                     self.ns_mut(n).scroll += added;
@@ -1276,30 +1078,17 @@ impl App {
                 if is_open && !from_me {
                     out.extend(self.auto_images(n));
                 }
-                if is_open && !from_me && !self.ns(n).previewing {
+                if is_open && !from_me {
                     let ns = self.ns_mut(n);
-                    if !visible {
-                        // The pane is not on screen (other tab, narrow list): nothing was read.
-                        // Treat it as a preview, so it counts as read 2 s after it shows again.
-                        ns.previewing = true;
-                    } else if let Some(chat_id) = ns.open.clone() {
-                        ns.mark_read(&chat_id, &mut out);
+                    if let Some(cmd) = ns.reader.read_arrival(&chat_id, visible, &mut ns.data) {
+                        out.push((n, cmd));
                     }
                 }
             }
-            Event::MessageConfirmed {
-                client_id,
-                mut message,
-            } => {
-                clean_message(&mut message);
-                self.send_over(message.network, &client_id);
-                let list = self
-                    .ns_mut(message.network)
-                    .messages
-                    .entry(message.chat_id.clone())
-                    .or_default();
-                list.retain(|m| m.id != client_id);
-                upsert_message(list, message);
+            Event::MessageConfirmed { client_id, message } => {
+                let n = message.network;
+                self.release_send(&client_id);
+                self.ns_mut(n).data.apply_confirmed(&client_id, message);
             }
             Event::MessageFailed {
                 network,
@@ -1307,16 +1096,10 @@ impl App {
                 client_id,
                 error,
             } => {
-                let reason = clean_line(&error);
-                self.send_over(network, &client_id);
-                let found = self
-                    .ns_mut(network)
-                    .messages
-                    .get_mut(&chat_id)
-                    .and_then(|l| l.iter_mut().find(|m| m.id == client_id));
-                if let Some(m) = found {
-                    m.state = MessageState::Failed(reason);
-                }
+                self.release_send(&client_id);
+                self.ns_mut(network)
+                    .data
+                    .apply_failed(&chat_id, &client_id, &error);
             }
             Event::Notice {
                 network,
@@ -1326,30 +1109,21 @@ impl App {
             // An edit, a delete or a reaction: replaces the held copy by id, never raises a
             // notification or a read. A chat that was never loaded is skipped: opening it
             // brings the whole history, and a lone message here would hide that load.
-            Event::MessageChanged(mut m) => {
-                clean_message(&mut m);
+            Event::MessageChanged(m) => {
                 let (n, chat_id) = (m.network, m.chat_id.clone());
-                // A held message is replaced. One not held goes in when it fits (a redelivery
-                // of a stored message newer than what is held), not above what is loaded or in
-                // a jump's gap, where the gap and older history would take it for an edge
-                // (`takes_live`): it shows when its stretch loads.
-                let fits = self.holds(n, &chat_id, &m.id) || self.takes_live(n, &m);
-                if let Some(list) = self.ns_mut(n).messages.get_mut(&chat_id).filter(|_| fits) {
-                    upsert_message(list, m);
+                let ns = &mut self.nets[idx(n)];
+                if ns.data.apply_changed(m, self.store.as_ref()) {
                     self.keep_selection(n, &chat_id);
                 }
             }
-            Event::Capabilities { network, caps } => self.ns_mut(network).caps = caps,
+            Event::Capabilities { network, caps } => {
+                self.ns_mut(network).data.apply_capabilities(caps)
+            }
             Event::Avatar {
                 network,
                 person_id,
                 path,
-            } => {
-                // Only an answer to a pending ask: a late one after sign-out is dropped.
-                if let Some(slot) = self.ns_mut(network).avatars.get_mut(&person_id) {
-                    *slot = path;
-                }
-            }
+            } => self.ns_mut(network).data.apply_avatar(&person_id, path),
             Event::Members {
                 network,
                 chat_id,
@@ -1391,7 +1165,10 @@ impl App {
                 client_id,
                 done,
                 total,
-            } => self.send_progress(network, &chat_id, client_id, done, total),
+            } => self
+                .ns_mut(network)
+                .data
+                .send_progress(&chat_id, client_id, done, total),
             ev @ (Event::OlderMessages { .. }
             | Event::OlderFailed { .. }
             | Event::Receipts { .. }
@@ -1408,16 +1185,11 @@ impl App {
     fn read_open_chat(&mut self, n: Network, out: &mut Out) {
         let visible = self.convo_visible(n);
         let ns = self.ns_mut(n);
-        let Some(open) = ns.open.clone() else { return };
-        // A previewed chat is read by Enter or the read timer, not by merely being on screen.
-        if ns.previewing || !ns.chats.iter().any(|c| c.id == open && c.unread > 0) {
-            return;
-        }
-        if visible {
-            ns.mark_read(&open, out);
-        } else {
-            // Not on screen: back to a preview, read 2 s after the pane shows again.
-            ns.previewing = true;
+        if let Some(cmd) = ns
+            .reader
+            .read_open_chat(ns.open.as_deref(), visible, &mut ns.data)
+        {
+            out.push((n, cmd));
         }
     }
 
@@ -1573,7 +1345,7 @@ impl App {
     /// pressed (a user bound `send` in the list, say) does nothing.
     fn run_action(&mut self, action: Action, ctx: Context) -> Out {
         let n = self.active;
-        let panel = self.ns(n).panel();
+        let panel = self.ns(n).data.panel();
         let focus = self.ns(n).focus;
         match action {
             Action::Quit => self.quit = true,
@@ -1649,6 +1421,7 @@ impl App {
             Action::OpenMedia if ctx == Context::Select => return self.open_media(n),
             Action::Copy if ctx == Context::Select => self.copy_selected(n),
             Action::JumpBack if ctx == Context::Select => self.jump_back(n),
+            Action::JumpToQuoted if ctx == Context::Select => self.jump_to_quoted(n),
             Action::ViewImage if ctx == Context::Select => return self.view_image(n),
             Action::SelectMessages if !panel => return self.enter_select(n),
             Action::Search => self.open_search(),
@@ -1708,6 +1481,12 @@ impl App {
                 self.prompt = None;
                 return self.reset_all_keys();
             }
+            Action::ConfirmYes if matches!(self.prompt, Some(Prompt::TeamsSetup { .. })) => {
+                if let Some(Prompt::TeamsSetup { field, value }) = self.prompt.take() {
+                    self.save_teams_field(field, value);
+                    return vec![(Network::Teams, Command::Logout)];
+                }
+            }
             Action::ConfirmNo => self.prompt = None,
             Action::FilterStart if !panel => self.ns_mut(n).focus = Focus::Filter,
             Action::Refresh if !panel => return self.refresh(n),
@@ -1757,7 +1536,7 @@ impl App {
             },
             Context::Confirm if action == Back => self.prompt = None,
             Context::Panel if action == Accept => {
-                if matches!(self.ns(n).status, Status::NeedsLogin { .. }) {
+                if matches!(self.ns(n).data.status, Status::NeedsLogin { .. }) {
                     return vec![(n, Command::Login)];
                 }
             }
@@ -1862,7 +1641,7 @@ impl App {
     fn refresh_popup(&mut self) -> Out {
         let n = self.active;
         let ns = self.ns(n);
-        let eligible = ns.focus == Focus::Composer && !ns.panel() && !self.overlay_open();
+        let eligible = ns.focus == Focus::Composer && !ns.data.panel() && !self.overlay_open();
         let texts = ns.composer().filter(|_| eligible).map(|c| {
             let before = c.before_cursor().to_string();
             let rest = c.text()[before.len()..].trim().is_empty();
@@ -2078,7 +1857,7 @@ impl App {
                 message_id,
             } => {
                 // Choosing the emoji you already reacted with takes it back.
-                let remove = self.ns(n).messages.get(&chat_id).is_some_and(|l| {
+                let remove = self.ns(n).data.messages.get(&chat_id).is_some_and(|l| {
                     l.iter().any(|m| {
                         m.id == message_id
                             && m.reactions.iter().any(|r| r.mine && r.emoji == chosen)
@@ -2116,7 +1895,7 @@ impl App {
         let urls = ns
             .open
             .as_ref()
-            .and_then(|id| ns.messages.get(id))
+            .and_then(|id| ns.data.messages.get(id))
             .and_then(|list| {
                 list.iter()
                     .rev()
@@ -2150,7 +1929,7 @@ impl App {
     pub(crate) fn back_to_list(&mut self, n: Network) {
         let ns = self.ns_mut(n);
         ns.focus = Focus::List;
-        ns.requested = None;
+        ns.reader.requested = None;
     }
 
     /// Back on the chat list with no filter: the message pane is emptied. Moving through the
@@ -2158,10 +1937,7 @@ impl App {
     fn close_chat(&mut self, n: Network) {
         let ns = self.ns_mut(n);
         ns.open = None;
-        ns.previewing = false;
-        ns.settle = None;
-        ns.read_due = None;
-        ns.requested = None;
+        ns.reader.close();
         ns.scroll = 0;
     }
 
@@ -2204,13 +1980,13 @@ impl App {
         let Some(&i) = vis.get(ns.sel_pos(&vis)) else {
             return Vec::new();
         };
-        let id = ns.chats[i].id.clone();
+        let id = ns.data.chats[i].id.clone();
         self.show(n, id);
         self.commit(n)
     }
 
     fn refresh(&mut self, n: Network) -> Out {
-        self.ns_mut(n).requested = None;
+        self.ns_mut(n).reader.requested = None;
         vec![(n, Command::Refresh)]
     }
 
@@ -2229,7 +2005,7 @@ impl App {
         const REASON: &str = "Backend stopped: restart chatcli.";
         // An older-history request that never left: the chat must not stay "loading older...".
         if let Command::LoadOlder { chat_id, .. } = cmd {
-            self.ns_mut(net).older.remove(chat_id);
+            self.ns_mut(net).data.older.remove(chat_id);
         }
         if let Command::Send {
             chat_id, client_id, ..
@@ -2356,7 +2132,7 @@ impl App {
         let pos = (ns.sel_pos(&vis) as isize)
             .saturating_add(delta)
             .clamp(0, vis.len() as isize - 1) as usize;
-        let id = ns.chats[vis[pos]].id.clone();
+        let id = ns.data.chats[vis[pos]].id.clone();
         ns.selected = Some(id.clone());
         self.show(n, id);
         self.ensure_visible(n);
@@ -2372,12 +2148,8 @@ impl App {
             return;
         }
         ns.open = Some(id.clone());
-        ns.previewing = true;
         ns.scroll = 0;
-        // No timer while the pane is hidden: a narrow terminal shows only the list, and
-        // Enter (which marks read) is what brings the conversation up.
-        ns.read_due = visible.then_some(now + READ_AFTER_MS);
-        ns.settle = (ns.requested.as_ref() != Some(&id)).then(|| (id, now + SETTLE_MS));
+        ns.reader.show(&id, now, visible);
     }
 
     /// Enter or a click in the composer: the chat in the pane becomes the one being replied
@@ -2390,22 +2162,11 @@ impl App {
         let mut out = Vec::new();
         ns.focus = Focus::Composer;
         ns.scroll = 0;
-        ns.settle = None;
-        ns.read_due = None;
-        if ns.requested.as_ref() != Some(&id) {
-            ns.requested = Some(id.clone());
-            out.push((
-                n,
-                Command::OpenChat {
-                    chat_id: id.clone(),
-                },
-            ));
-        }
+        out.extend(ns.reader.commit(&id).map(|c| (n, c)));
         // Only when something is unread: Enter on a read chat costs no Graph call.
-        if ns.chats.iter().any(|c| c.id == id && c.unread > 0) {
+        if ns.data.has_unread(&id) {
             ns.mark_read(&id, &mut out);
         }
-        ns.previewing = false;
         self.ensure_visible(n);
         out.extend(self.auto_images(n));
         out
@@ -2462,7 +2223,7 @@ impl App {
         ns.drafts.remove(&chat_id);
         ns.targets.remove(&chat_id);
         ns.scroll = 0;
-        upsert_message(ns.messages.entry(chat_id.clone()).or_default(), msg);
+        upsert_message(ns.data.messages.entry(chat_id.clone()).or_default(), msg);
         vec![(
             n,
             Command::Send {
@@ -2586,13 +2347,13 @@ impl App {
                     if let Some(t) = hit {
                         self.set_active(t.net);
                     }
-                } else if !self.ns(n).panel() && lay.list.contains(pos) {
+                } else if !self.ns(n).data.panel() && lay.list.contains(pos) {
                     let ns = self.ns(n);
                     let row = ns.list_top + (pos.y - lay.list.y) as usize / self.row_h() as usize;
                     if let Some(&i) = ns.visible().get(row) {
                         // A click previews like a cursor move; a click on the chat already
                         // shown opens it, as Enter does.
-                        let id = ns.chats[i].id.clone();
+                        let id = ns.data.chats[i].id.clone();
                         if ns.selected.as_ref() == Some(&id) && ns.open.as_ref() == Some(&id) {
                             return self.open_selected(n);
                         }
@@ -2602,18 +2363,18 @@ impl App {
                         self.show(n, id);
                         self.ensure_visible(n);
                     }
-                } else if !self.ns(n).panel()
+                } else if !self.ns(n).data.panel()
                     && lay.composer.contains(pos)
                     && self.ns(n).open.is_some()
                 {
                     return self.click_composer(n, &lay, pos);
-                } else if !self.ns(n).panel() && lay.messages.contains(pos) {
+                } else if !self.ns(n).data.panel() && lay.messages.contains(pos) {
                     if let Some((id, kind)) = ui::convo_hit(self, &lay, pos) {
                         return self.click_message(n, id, kind);
                     }
                 }
             }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !self.ns(n).panel() => {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !self.ns(n).data.panel() => {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if lay.list.contains(pos) {
                     let rows = self.list_rows(n);
@@ -2643,7 +2404,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::commands::{self, COMMANDS_TITLE};
-    use chatcli_core::model::ChatKind;
+    use chatcli_core::model::{ChatKind, ChatSummary};
     use crossterm::event::KeyEventState;
 
     fn clock() -> Clock {
@@ -2725,7 +2486,7 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(app.active().unread(), 0);
+        assert_eq!(app.active().data.unread(), 0);
         assert_eq!(app.active().focus, Focus::Composer);
     }
 
@@ -2750,7 +2511,7 @@ mod tests {
                 }
             )]
         );
-        let list = &app.ns(Network::Teams).messages["a"];
+        let list = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(list[0].state, MessageState::Pending);
         assert_eq!(app.active().draft(), "");
 
@@ -2761,7 +2522,7 @@ mod tests {
             client_id: first_id,
             message: real,
         });
-        let list = &app.ns(Network::Teams).messages["a"];
+        let list = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(
             (list.len(), list[0].id.as_str(), &list[0].state),
             (1, "real-1", &MessageState::Sent)
@@ -2775,7 +2536,7 @@ mod tests {
             client_id: second_id,
             error: "boom".into(),
         });
-        let list = &app.ns(Network::Teams).messages["a"];
+        let list = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(list[1].state, MessageState::Failed("boom".into()));
     }
 
@@ -2948,7 +2709,9 @@ mod tests {
             Network::Teams,
             vec![chat(Network::Teams, "a", "Evil\u{1b}[2JName", 1, 0)],
         ));
-        assert!(!app.ns(Network::Teams).chats[0].title.contains('\u{1b}'));
+        assert!(!app.ns(Network::Teams).data.chats[0]
+            .title
+            .contains('\u{1b}'));
     }
 
     #[test]
@@ -2971,7 +2734,7 @@ mod tests {
             5000,
             1,
         )));
-        assert_eq!(app.active().chats[0].id, "b");
+        assert_eq!(app.active().data.chats[0].id, "b");
         assert_eq!(app.active().selected.as_deref(), Some("b"));
     }
 
@@ -3083,12 +2846,16 @@ mod tests {
     fn read_timer_marks_read_after_two_seconds_and_clears_the_badge() {
         let mut app = online_app();
         app.handle_key(key(KeyCode::Up)); // preview "a", which has 2 unread
-        assert_eq!(app.active().unread(), 2, "previewing alone keeps the badge");
+        assert_eq!(
+            app.active().data.unread(),
+            2,
+            "previewing alone keeps the badge"
+        );
         let out = advance(&mut app, READ_AFTER_MS - 1);
         assert!(!out.contains(&mark_read_cmd("a")));
         let out = advance(&mut app, 1);
         assert!(out.contains(&mark_read_cmd("a")), "{out:?}");
-        assert_eq!(app.active().unread(), 0);
+        assert_eq!(app.active().data.unread(), 0);
         assert!(!advance(&mut app, 5_000).contains(&mark_read_cmd("a")));
         assert_eq!(app.next_deadline(), None, "no timer left, no wakeups");
     }
@@ -3101,7 +2868,7 @@ mod tests {
         app.handle_key(key(KeyCode::Down)); // b; the read timer restarts for b
         let out = advance(&mut app, READ_AFTER_MS - 1);
         assert!(!out.contains(&mark_read_cmd("a")));
-        assert_eq!(app.active().chats[0].unread, 2);
+        assert_eq!(app.active().data.chats[0].unread, 2);
     }
 
     #[test]
@@ -3121,7 +2888,7 @@ mod tests {
         };
         let out = app.handle_event(Event::Message(m));
         assert!(out.is_empty(), "{out:?}");
-        assert_eq!(app.active().unread(), 2);
+        assert_eq!(app.active().data.unread(), 2);
     }
 
     #[test]
@@ -3131,7 +2898,7 @@ mod tests {
         let out = app.handle_key(key(KeyCode::Enter));
         assert_eq!(out, vec![open_chat_cmd("c1"), mark_read_cmd("c1")]);
         assert_eq!(app.active().focus, Focus::Composer);
-        assert_eq!(app.active().unread(), 2, "c0 and c2 stay unread");
+        assert_eq!(app.active().data.unread(), 2, "c0 and c2 stay unread");
         // The pending timers died with the commit.
         assert!(advance(&mut app, 10_000).is_empty());
         // Esc leaves the chat; Enter on it again asks the backend again (the manual catch-up
@@ -3150,10 +2917,14 @@ mod tests {
         let mut app = online_app();
         app.resize(50, 20);
         app.handle_key(key(KeyCode::Up)); // preview "a", 2 unread
-        assert_eq!(app.active().read_due, None, "no timer for a hidden pane");
+        assert_eq!(
+            app.active().reader.read_due,
+            None,
+            "no timer for a hidden pane"
+        );
         let out = advance(&mut app, 10_000);
         assert!(!out.contains(&mark_read_cmd("a")), "{out:?}");
-        assert_eq!(app.active().unread(), 2);
+        assert_eq!(app.active().data.unread(), 2);
         // Enter brings the conversation up and reads it.
         let out = app.handle_key(key(KeyCode::Enter));
         assert!(out.contains(&mark_read_cmd("a")), "{out:?}");
@@ -3164,13 +2935,16 @@ mod tests {
     fn resize_stops_and_restarts_the_read_timer() {
         let mut app = online_app();
         app.handle_key(key(KeyCode::Up));
-        assert!(app.active().read_due.is_some());
+        assert!(app.active().reader.read_due.is_some());
         advance(&mut app, 1_500);
         app.resize(50, 20);
-        assert_eq!(app.active().read_due, None);
+        assert_eq!(app.active().reader.read_due, None);
         assert!(!advance(&mut app, 10_000).contains(&mark_read_cmd("a")));
         app.resize(100, 30);
-        assert!(app.active().read_due.is_some(), "restarted from zero");
+        assert!(
+            app.active().reader.read_due.is_some(),
+            "restarted from zero"
+        );
         assert!(!advance(&mut app, READ_AFTER_MS - 1).contains(&mark_read_cmd("a")));
         assert!(advance(&mut app, 1).contains(&mark_read_cmd("a")));
     }
@@ -3184,7 +2958,7 @@ mod tests {
         app.handle_key(key(KeyCode::Tab)); // WhatsApp
         let out = advance(&mut app, 10_000);
         assert!(!out.contains(&mark_read_cmd("a")), "{out:?}");
-        assert_eq!(app.ns(Network::Teams).unread(), 2);
+        assert_eq!(app.ns(Network::Teams).data.unread(), 2);
         assert_eq!(app.next_deadline(), None, "no timer left running hidden");
         // Back on the tab the pane is shown again: the 2 s start over, then it is read.
         app.handle_key(key(KeyCode::BackTab));
@@ -3260,8 +3034,8 @@ mod tests {
         type_text(&mut app, "hi");
         let out = app.handle_key(key(KeyCode::Enter));
         assert!(matches!(out[0].1, Command::Send { .. }));
-        assert!(!app.active().previewing);
-        assert_eq!(app.active().chats[1].unread, 0);
+        assert!(!app.active().reader.previewing);
+        assert_eq!(app.active().data.chats[1].unread, 0);
     }
 
     #[test]
@@ -3350,7 +3124,7 @@ mod tests {
         // A message arriving while scrolled up must not move the view.
         app.handle_mouse(wheel(MouseEventKind::ScrollUp));
         let before = app.active().scroll;
-        let mut late = app.ns(Network::Teams).messages["a"][0].clone();
+        let mut late = app.ns(Network::Teams).data.messages["a"][0].clone();
         late.id = "new".into();
         late.ts = 99_999;
         app.handle_event(Event::Message(late));
@@ -3750,7 +3524,7 @@ mod tests {
             chat_id: "a".into(),
             messages: vec![history("h1", 1000), history("h2", 2000)],
         });
-        let list = &app.ns(Network::Teams).messages["a"];
+        let list = &app.ns(Network::Teams).data.messages["a"];
         let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -3766,7 +3540,7 @@ mod tests {
             error: "boom".into(),
         });
         assert_eq!(
-            app.ns(Network::Teams).messages["a"][2].state,
+            app.ns(Network::Teams).data.messages["a"][2].state,
             MessageState::Failed("boom".into())
         );
         // History again: the failed local message and its reason survive.
@@ -3776,7 +3550,7 @@ mod tests {
             messages: vec![history("h1", 1000), history("h2", 2000)],
         });
         assert_eq!(
-            app.ns(Network::Teams).messages["a"][2].state,
+            app.ns(Network::Teams).data.messages["a"][2].state,
             MessageState::Failed("boom".into())
         );
     }
@@ -3819,7 +3593,7 @@ mod tests {
                 msg("m4", 4000, "four"),
             ],
         );
-        let list = &app.ns(Network::Teams).messages["a"];
+        let list = &app.ns(Network::Teams).data.messages["a"];
         let seen: Vec<(&str, &str)> = list
             .iter()
             .map(|m| (m.id.as_str(), m.text.as_str()))
@@ -3835,7 +3609,7 @@ mod tests {
         );
         // An empty batch for a chat with nothing newer keeps what is held.
         send(&mut app, vec![]);
-        assert_eq!(app.ns(Network::Teams).messages["a"].len(), 4);
+        assert_eq!(app.ns(Network::Teams).data.messages["a"].len(), 4);
     }
 
     /// Open Teams chat, switch to WhatsApp: a Teams message must not be read behind the user's
@@ -3868,7 +3642,7 @@ mod tests {
             out.is_empty(),
             "chat-list update must not read it either: {out:?}"
         );
-        assert_eq!(app.ns(Network::Teams).unread(), 1);
+        assert_eq!(app.ns(Network::Teams).data.unread(), 1);
         assert!(
             !advance(&mut app, 10_000).contains(&mark_read_cmd("a")),
             "hidden tab: no timer"
@@ -3877,7 +3651,7 @@ mod tests {
         app.handle_key(key(KeyCode::BackTab));
         assert!(!advance(&mut app, READ_AFTER_MS - 1).contains(&mark_read_cmd("a")));
         assert!(advance(&mut app, 1).contains(&mark_read_cmd("a")));
-        assert_eq!(app.ns(Network::Teams).unread(), 0);
+        assert_eq!(app.ns(Network::Teams).data.unread(), 0);
     }
 
     /// Narrow terminal: `open` is retained but the list hides the pane, so it is not read.
@@ -3907,7 +3681,7 @@ mod tests {
         )));
         assert!(out.is_empty(), "{out:?}");
         assert!(!advance(&mut app, 10_000).contains(&mark_read_cmd("a")));
-        assert_eq!(app.ns(Network::Teams).unread(), 1);
+        assert_eq!(app.ns(Network::Teams).data.unread(), 1);
         // Enter shows it and reads it.
         let out = app.handle_key(key(KeyCode::Enter));
         assert!(out.contains(&mark_read_cmd("a")), "{out:?}");
@@ -4000,12 +3774,12 @@ mod tests {
         let out = app.handle_key(key(KeyCode::Enter));
         let (net, cmd) = out.into_iter().next().unwrap();
         assert_eq!(
-            app.ns(Network::Teams).messages["a"][0].state,
+            app.ns(Network::Teams).data.messages["a"][0].state,
             MessageState::Pending
         );
         app.command_undelivered(net, &cmd);
         assert_eq!(
-            app.ns(Network::Teams).messages["a"][0].state,
+            app.ns(Network::Teams).data.messages["a"][0].state,
             MessageState::Failed("Backend stopped: restart chatcli.".into())
         );
         let n = app.current_notice().unwrap();
@@ -4176,7 +3950,7 @@ mod tests {
         let out = app.handle_key_burst(keys_of("one\ntwo\nthree"));
         assert!(out.is_empty(), "no command went out: {out:?}");
         assert_eq!(app.active().draft(), "one\ntwo\nthree");
-        assert!(!app.ns(Network::Teams).messages.contains_key("a"));
+        assert!(!app.ns(Network::Teams).data.messages.contains_key("a"));
         // Enter on its own still sends.
         let out = app.handle_key_burst(vec![key(KeyCode::Enter)]);
         assert!(out.iter().any(|(_, c)| matches!(c, Command::Send { .. })));
@@ -4232,7 +4006,7 @@ mod tests {
         assert_eq!(app.active().draft(), "aone\ntwo\nthreeb");
         assert_eq!(cursor_of(&app), 14);
         assert!(
-            !app.ns(Network::Teams).messages.contains_key("a"),
+            !app.ns(Network::Teams).data.messages.contains_key("a"),
             "nothing was sent or even queued"
         );
     }
@@ -4304,7 +4078,7 @@ mod tests {
             limits::TEAMS_TEXT_MAX_BYTES + 1,
             "draft kept"
         );
-        assert!(!app.ns(Network::Teams).messages.contains_key("a"));
+        assert!(!app.ns(Network::Teams).data.messages.contains_key("a"));
         // Exactly at the limit still sends.
         let mut app = typing_app();
         app.handle_paste(&"a".repeat(limits::TEAMS_TEXT_MAX_BYTES));
@@ -5037,7 +4811,7 @@ mod tests {
     #[test]
     fn deleted_messages_offer_no_links() {
         let mut app = chat_with_text(&["https://docs.example/a"]);
-        let mut m = app.ns(Network::Teams).messages["a"][0].clone();
+        let mut m = app.ns(Network::Teams).data.messages["a"][0].clone();
         m.state = MessageState::Deleted;
         app.handle_event(Event::Messages {
             network: Network::Teams,

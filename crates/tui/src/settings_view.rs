@@ -2,6 +2,7 @@
 //! files. `change` returns the new settings plus the `settings.toml` edits that go with them;
 //! `App` applies the settings at once and queues the edits for the run loop to save.
 
+use chatcli_core::config::{Config, TeamsField};
 use chatcli_core::settings::{
     Avatars, DateOrder, Density, ImageProtocol, NotifyPreview, PickerPlace, SettingEdit,
     SettingValue, Settings, SidebarWidth, TimeFormat, AVATARS, DATE_ORDERS, DENSITIES,
@@ -204,6 +205,10 @@ pub(crate) enum RowId {
     MaxFileMb,
     InlineImages,
     ImageProtocol,
+    /// `config.json`, not `settings.toml`: the app runs these through `TeamsField`.
+    TeamsClientId,
+    TeamsTenant,
+    RelayUrl,
     FilesRead,
     FilesWrite,
     TeamsPhotos,
@@ -221,6 +226,21 @@ pub(crate) enum RowId {
     /// Keys page: the last row, asks before removing every key you set.
     ResetAllKeys,
 }
+
+impl RowId {
+    /// The `config.json` value behind a Teams setup row.
+    pub fn teams_field(self) -> Option<TeamsField> {
+        match self {
+            RowId::TeamsClientId => Some(TeamsField::ClientId),
+            RowId::TeamsTenant => Some(TeamsField::Tenant),
+            RowId::RelayUrl => Some(TeamsField::RelayUrl),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) const MSG_CONFIG: &str =
+    "CONFIG.JSON UNREADABLE - fix or delete it in the data folder, then restart";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -372,7 +392,10 @@ fn row(id: RowId, label: &str, value: String, hint: &'static str, custom: bool) 
             | RowId::SidebarWidth
             | RowId::CacheMaxMb
             | RowId::RetentionDays
-            | RowId::MaxFileMb => Kind::Edit,
+            | RowId::MaxFileMb
+            | RowId::TeamsClientId
+            | RowId::TeamsTenant
+            | RowId::RelayUrl => Kind::Edit,
             _ => Kind::Cycle,
         },
     }
@@ -538,13 +561,14 @@ pub(crate) fn filter_key_rows(rows: Vec<Row>, query: &str) -> Vec<Row> {
 }
 
 /// The rows of `section`. `keys` is the live keymap (the Keys page). `about` and `problems` feed the About page and the header above every
-/// other page.
+/// other page. `config` is `config.json` for the Teams page (None: it could not be read).
 pub(crate) fn rows(
     section: Section,
     s: &Settings,
     keys: &Keymap,
     about: &[(&'static str, String)],
     problems: &[String],
+    config: Option<&Config>,
 ) -> Vec<Row> {
     let d = Settings::default();
     let mut out = Vec::new();
@@ -748,6 +772,39 @@ pub(crate) fn rows(
             ));
         }
         Section::Teams => {
+            for (id, label, unset, hint) in [
+                (
+                    RowId::TeamsClientId,
+                    "App (client) ID",
+                    "not set",
+                    "your Entra app: replacing it signs you out",
+                ),
+                (
+                    RowId::TeamsTenant,
+                    "Tenant",
+                    "not set",
+                    "ID or domain: replacing it signs you out",
+                ),
+                (
+                    RowId::RelayUrl,
+                    "Relay URL",
+                    "off",
+                    "NEXT START: live updates, after chatcli relay setup",
+                ),
+            ] {
+                let field = id.teams_field().expect("a Teams setup row");
+                let value = match config {
+                    Some(c) => field.get(c),
+                    None => Some("config.json unreadable"),
+                };
+                out.push(row(
+                    id,
+                    label,
+                    value.unwrap_or(unset).to_string(),
+                    hint,
+                    config.is_some_and(|c| field.get(c).is_some()),
+                ));
+            }
             out.push(row(
                 RowId::FilesRead,
                 "File downloads",
@@ -913,6 +970,10 @@ pub(crate) fn change(s: &Settings, id: RowId, c: Change) -> Done {
             Err("this line is read-only".to_string())
         }
         RowId::KeyAction(..) => Err("Enter replaces a key, a adds one, d deletes one".to_string()),
+        // Typed and cleared by the app (they live in config.json); stepping means nothing.
+        RowId::TeamsClientId | RowId::TeamsTenant | RowId::RelayUrl => {
+            Err("Enter types it, r clears it".to_string())
+        }
         RowId::ResetAllKeys => Err("press Enter to reset every key".to_string()),
         RowId::ThemeName => {
             let name = match &c {
@@ -1312,9 +1373,13 @@ mod tests {
         let s = Settings::default();
         let mut ids = Vec::new();
         for sec in Section::ALL {
-            for r in rows(sec, &s, &Keymap::default(), &[], &[]) {
-                // Key rows change by capture, not by `change`: their own tests below.
-                if r.selectable() && !matches!(r.id, RowId::KeyAction(..) | RowId::ResetAllKeys) {
+            for r in rows(sec, &s, &Keymap::default(), &[], &[], None) {
+                // Key rows change by capture, not by `change`: their own tests below. Teams setup
+                // rows are config.json, changed by the app (app/settings.rs tests).
+                if r.selectable()
+                    && !matches!(r.id, RowId::KeyAction(..) | RowId::ResetAllKeys)
+                    && r.id.teams_field().is_none()
+                {
                     ids.push(r.id);
                 }
             }
@@ -1526,7 +1591,7 @@ mod tests {
                 SettingValue::str(" ")
             )]
         );
-        let shown = rows(Section::Appearance, &n, &Keymap::default(), &[], &[])
+        let shown = rows(Section::Appearance, &n, &Keymap::default(), &[], &[], None)
             .into_iter()
             .find(|r| r.id == id)
             .unwrap();
@@ -1608,7 +1673,7 @@ mod tests {
     fn rows_say_what_applies_later() {
         let s = Settings::default();
         let hint = |sec, id| {
-            rows(sec, &s, &Keymap::default(), &[], &[])
+            rows(sec, &s, &Keymap::default(), &[], &[], None)
                 .into_iter()
                 .find(|r| r.id == id)
                 .unwrap()
@@ -1624,7 +1689,7 @@ mod tests {
     fn custom_marks_values_the_file_overrides() {
         let mut s = Settings::default();
         s.layout.density = Density::Compact;
-        let r = rows(Section::Layout, &s, &Keymap::default(), &[], &[]);
+        let r = rows(Section::Layout, &s, &Keymap::default(), &[], &[], None);
         let custom: Vec<_> = r.iter().filter(|r| r.custom).map(|r| r.id).collect();
         assert_eq!(custom, vec![RowId::Density]);
     }
@@ -1633,16 +1698,16 @@ mod tests {
     fn problems_header_tops_every_page_but_about_lists_them() {
         let s = Settings::default();
         let p = vec!["one".to_string(), "two".to_string()];
-        let r = rows(Section::Layout, &s, &Keymap::default(), &[], &p);
+        let r = rows(Section::Layout, &s, &Keymap::default(), &[], &p, None);
         assert_eq!(r[0].value, "SETTINGS FILE PROBLEMS: 2 - see About");
         assert!(r[0].is_error() && !r[0].selectable());
         let about = [("Version", "chatcli 0".to_string())];
-        let r = rows(Section::About, &s, &Keymap::default(), &about, &p);
+        let r = rows(Section::About, &s, &Keymap::default(), &about, &p, None);
         assert_eq!(r.len(), 3);
         assert_eq!(r[1].value, "one");
         assert!(r[1].is_error());
         assert!(
-            rows(Section::Layout, &s, &Keymap::default(), &[], &[])[0].id
+            rows(Section::Layout, &s, &Keymap::default(), &[], &[], None)[0].id
                 != RowId::Info("problems")
         );
     }
@@ -1671,7 +1736,7 @@ mod tests {
         t.insert("f5".into(), "refresh".into());
         t.insert("p".into(), "unbound".into());
         let keys = Keymap::build(&s.keys).0;
-        let r = rows(Section::Keys, &s, &keys, &[], &[]);
+        let r = rows(Section::Keys, &s, &keys, &[], &[], None);
         let find = |a: Action| {
             r.iter()
                 .find(|r| r.id == RowId::KeyAction(Context::List, a))
