@@ -552,13 +552,12 @@ name = "chatcli"
 version = "0.1.0"
 dependencies = [
  "chatcli-core",
+ "chatcli-launch",
  "chatcli-teams",
  "chatcli-tui",
  "chatcli-whatsapp",
  "chrono",
- "dbus",
  "tokio",
- "windows",
 ]
 
 [[package]]
@@ -587,6 +586,20 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "chatcli-launch"
+version = "0.1.0"
+dependencies = [
+ "chatcli-client",
+ "chatcli-core",
+ "chatcli-teams",
+ "chatcli-whatsapp",
+ "chrono",
+ "dbus",
+ "tokio",
+ "windows",
 ]
 
 [[package]]

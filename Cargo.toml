@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/client", "crates/teams", "crates/whatsapp", "crates/tui", "crates/app"]
+members = ["crates/core", "crates/client", "crates/teams", "crates/whatsapp", "crates/tui", "crates/launch", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ chatcli-client = { path = "crates/client" }
 chatcli-teams = { path = "crates/teams" }
 chatcli-whatsapp = { path = "crates/whatsapp" }
 chatcli-tui = { path = "crates/tui" }
+chatcli-launch = { path = "crates/launch" }
 
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
