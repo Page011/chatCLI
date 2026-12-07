@@ -453,6 +453,7 @@ impl App {
         };
         let held_ts = self
             .ns(n)
+            .data
             .messages
             .get(&open)
             .and_then(|l| l.iter().find(|m| m.id == id))
