@@ -4,13 +4,14 @@
 
 use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::app::{CardItem, TeamsView};
+use crate::app::{CardItem, RelayView, TeamsView};
 use crate::markup;
 use crate::pics::{NetMedia, Picture};
 use crate::prefs;
+use crate::relay::Line;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, MemberRow, MenuRow, MsgRow,
-    NetTab, PopupRow, PrefRow, Reaction, SwitchRow, TeamsForm,
+    NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
 };
 use crate::view::{
     ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
@@ -169,6 +170,31 @@ pub fn teams_form(t: &TeamsView) -> TeamsForm {
     }
 }
 
+/// The Live updates part of the Teams page.
+pub fn relay_info(v: &RelayView) -> RelayInfo {
+    RelayInfo {
+        status: v.status.as_str().into(),
+        tone: v.tone.into(),
+        can_make: v.can_make,
+        has_secrets: v.has_secrets,
+        can_restart: v.can_restart,
+        checking: v.checking,
+        note: v.note.as_str().into(),
+        note_error: v.note_error,
+        secrets_shown: v.secrets_shown,
+        token: v.token.as_str().into(),
+        client_state: v.client_state.as_str().into(),
+        copied: v.copied.as_str().into(),
+    }
+}
+
+pub fn relay_line(l: &Line) -> RelayLine {
+    RelayLine {
+        text: l.text.as_str().into(),
+        tone: l.tone.into(),
+    }
+}
+
 /// A file waiting in the message box.
 pub fn attachment(c: &CardItem) -> Attachment {
     Attachment {
@@ -229,6 +255,7 @@ pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
         tint: color(m.tint),
         time: m.time.as_str().into(),
         has_text: m.body.is_some(),
+        fresh: m.fresh,
         body: m.body.clone().unwrap_or_default(),
         mine: m.mine,
         reply_sender: m.reply_sender.as_str().into(),

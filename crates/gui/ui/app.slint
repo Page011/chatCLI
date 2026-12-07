@@ -1,12 +1,12 @@
 import { Theme } from "theme.slint";
-import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine, PopupRow, MemberRow, FindRow } from "data.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay } from "conversation.slint";
 import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, MembersPanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine, PopupRow, MemberRow, FindRow }
+export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -97,6 +97,8 @@ export component MainWindow inherits Window {
     in property <TeamsForm> teams;
     in property <string> teams-status;
     in property <string> teams-tone: "neutral";
+    in property <RelayInfo> relay;
+    in property <[RelayLine]> relay-lines;
     in property <[AboutLine]> about;
 
     in property <bool> switcher-open;
@@ -182,6 +184,12 @@ export component MainWindow inherits Window {
     callback pref-changed(string, string);
     callback teams-edited(int, string);
     callback teams-save();
+    callback relay-copy(string);
+    callback relay-make();
+    callback relay-rotate();
+    callback relay-check();
+    callback relay-restart();
+    callback relay-done();
 
     callback switcher-toggle();
     callback switcher-query(string);
@@ -268,11 +276,20 @@ export component MainWindow inherits Window {
                 teams: root.teams;
                 teams-status: root.teams-status;
                 teams-tone: root.teams-tone;
+                relay: root.relay;
+                relay-lines: root.relay-lines;
                 about: root.about;
                 page-picked(p) => { root.settings-page-picked(p); }
                 pref-changed(id, v) => { root.pref-changed(id, v); }
                 teams-edited(i, t) => { root.teams-edited(i, t); }
                 teams-save => { root.teams-save(); }
+                relay-copy(k) => { root.relay-copy(k); }
+                relay-link(u) => { root.link(u); }
+                relay-make => { root.relay-make(); }
+                relay-rotate => { root.relay-rotate(); }
+                relay-check => { root.relay-check(); }
+                relay-restart => { root.relay-restart(); }
+                relay-done => { root.relay-done(); }
             }
             if !root.settings-open: Sidebar {
                 net: root.net;
@@ -394,7 +411,7 @@ export component MainWindow inherits Window {
                 height: 20px;
                 background: Theme.main;
                 opacity: root.notice-visible ? 1 : 0;
-                animate opacity { duration: 400ms; }
+                animate opacity { duration: Theme.normal; easing: ease-out; }
                 accessible-role: text;
                 accessible-label: root.notice;
                 Text {

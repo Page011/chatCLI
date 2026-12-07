@@ -383,6 +383,13 @@ impl GuiApp {
                 yes: "Save",
                 danger: false,
             },
+            Prompt::RelayRotate => PromptView {
+                title: "Live Teams stops until both new secrets are put in the Worker. Continue?"
+                    .to_string(),
+                body: String::new(),
+                yes: "Make new secrets",
+                danger: false,
+            },
         })
     }
 
@@ -412,6 +419,10 @@ impl GuiApp {
                 ..
             } => self.deliver_cards(network, &chat_id, &caption),
             Prompt::SignOut(n) => vec![(n, Command::Logout)],
+            Prompt::RelayRotate => {
+                self.relay_rotate_yes();
+                Vec::new()
+            }
             Prompt::TeamsSetup { changes } => {
                 // Signed out only when the new IDs are really saved: otherwise the old sign-in
                 // still matches the file.

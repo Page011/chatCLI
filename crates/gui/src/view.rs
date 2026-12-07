@@ -379,6 +379,9 @@ pub enum Kind {
     Start,
     /// Messages between the ones above and below are not loaded yet.
     Gap,
+    /// A little room under the newest message, so it is not flush with the message box. The
+    /// shell adds it after the rows are built.
+    Pad,
 }
 
 impl Kind {
@@ -391,6 +394,7 @@ impl Kind {
             Kind::Loading => "loading",
             Kind::Start => "start",
             Kind::Gap => "gap",
+            Kind::Pad => "pad",
         }
     }
 }
@@ -536,6 +540,8 @@ pub struct MsgItem {
     /// Whose profile photo the avatar can show, and whether it is loaded.
     pub person: String,
     pub photo: bool,
+    /// Arrived a moment ago (live, or sent by you): the row fades in. Set by the shell.
+    pub fresh: bool,
 }
 
 fn row(kind: Kind, label: &str) -> MsgItem {
@@ -715,6 +721,7 @@ fn message_item(
         },
         person: m.sender_id.clone(),
         photo: !m.sender_id.is_empty() && look.media.photos.get(&m.sender_id).is_some(),
+        fresh: false,
     }
 }
 

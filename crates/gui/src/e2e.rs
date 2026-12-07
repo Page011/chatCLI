@@ -6,8 +6,10 @@
 //! says it cannot go), Enter sends the good one after the OneDrive question, with its upload progress, and the message's
 //! "more" menu copies its text. Last, a group: the members panel, an `@` pick that is sent as a
 //! mention, a `:sm` pick, the emoji button, and Ctrl+F finding a word in a chat of the other
-//! network that was never opened, which the jump then reads from the store and selects. The
-//! timers are real, so this takes a few seconds.
+//! network that was never opened, which the jump then reads from the store and selects. Last,
+//! the Teams page's Live updates: save a relay URL, make the secrets (fake ones, shown once, one
+//! copied), Done drops them, Check shows its lines, new secrets ask first, and Restart now goes
+//! as far as the demo goes. The timers are real, so this takes a few seconds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,7 +23,8 @@ use slint::{ComponentHandle, Model, Timer, TimerMode};
 use crate::app::GuiApp;
 use crate::clip::{Clipboard, Rgba};
 use crate::driver::Shell;
-use crate::ui::{FileCard, MainWindow, MsgRow};
+use crate::prefs::Page;
+use crate::ui::{FileCard, MainWindow, MsgRow, Theme};
 use crate::winstate::Drag;
 
 const CHAT: &str = "demo-teams-0";
@@ -29,6 +32,8 @@ const CHAT: &str = "demo-teams-0";
 const GROUP: &str = "demo-teams-1";
 const WA_CHAT: &str = "demo-whatsapp-0";
 const TADA: &str = "\u{1F389}";
+/// The relay URL the setup steps save. Nothing is made at it: the demo's relay is a fake.
+const RELAY_URL: &str = "https://relay.example.dev";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
@@ -90,6 +95,19 @@ enum Phase {
     FindResults,
     FindJumped,
     FindSettled,
+    // The relay setup on the Teams page.
+    RelayOpen,
+    RelaySaved,
+    RelayMade,
+    RelayCopied,
+    RelayDropped,
+    RelayChecked,
+    RelayAsked,
+    RelayRotated,
+    RelayYes,
+    RelayRestarted,
+    /// The loop was asked to end; the timer may still fire once more.
+    Finished,
 }
 
 /// A clipboard that keeps what is copied to it, so the run never touches the real one.
@@ -344,7 +362,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     }
                 }
                 Phase::WaitPending => {
-                    match rows().pop() {
+                    match rows().into_iter().rfind(|r| r.kind == "msg") {
                         Some(r) if r.mine && r.state == "pending" => go(Phase::WaitSent),
                         other => fail(format!(
                             "the sent message is not pending: {:?}",
@@ -556,6 +574,8 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if !win.get_settings_open() || shell.app().visible(Network::Teams) {
                         return fail("F2 did not open the settings".into());
                     }
+                    // Motion off (the demo's own copy of the settings) ends every animation.
+                    win.invoke_pref_changed("gui.motion".into(), "Off".into());
                     key(&win, Key::Escape);
                     go(Phase::Back);
                 }
@@ -565,6 +585,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     }
                     if win.get_settings_open() || !shell.app().visible(Network::Teams) {
                         return fail("Esc did not close the settings".into());
+                    }
+                    let theme = win.global::<Theme>();
+                    if (theme.get_fast(), theme.get_normal()) != (0, 0) {
+                        return fail("motion off left an animation running".into());
+                    }
+                    // On again for the rest of the run: the same durations as the real window.
+                    win.invoke_pref_changed("gui.motion".into(), "On".into());
+                    if (theme.get_fast(), theme.get_normal()) != (100, 150) {
+                        return fail("motion on did not bring the durations back".into());
                     }
                     // A plain k types into the message box and opens nothing.
                     type_text(&win, "k");
@@ -1135,8 +1164,182 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         return fail("the hit's row is not marked".into());
                     }
                     win.window().take_snapshot().expect("the chat draws");
+                    go(Phase::RelayOpen);
+                }
+                Phase::RelayOpen => {
+                    // The Teams page, as a click on its list would open it.
+                    shell.act(|app| {
+                        app.set_page(Page::Teams);
+                        app.set_settings_open(true);
+                        Vec::new()
+                    });
+                    if win.get_relay().status != "NOT SET UP" {
+                        return fail(format!(
+                            "a new demo is not set up: {}",
+                            win.get_relay().status
+                        ));
+                    }
+                    if win.get_relay().can_make {
+                        return fail("Make secrets was open with no URL saved".into());
+                    }
+                    // The URL typed and saved, as the box and Ctrl+S do.
+                    win.invoke_teams_edited(2, RELAY_URL.into());
+                    win.invoke_teams_save();
+                    go(Phase::RelaySaved);
+                }
+                Phase::RelaySaved => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let r = win.get_relay();
+                    if r.status != "URL SAVED - secrets missing" || !r.can_make {
+                        return fail(format!(
+                            "after Save: {:?} can_make {}",
+                            r.status, r.can_make
+                        ));
+                    }
+                    win.invoke_relay_make();
+                    go(Phase::RelayMade);
+                }
+                Phase::RelayMade => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let r = win.get_relay();
+                    if !r.secrets_shown
+                        || !r.token.starts_with("demo-token")
+                        || r.client_state.is_empty()
+                    {
+                        return fail("the two values were not shown".into());
+                    }
+                    if r.status != "READY - restart to go live" {
+                        return fail(format!("after Make secrets: {:?}", r.status));
+                    }
+                    // Nothing was written for real: the demo has no config path and no store.
+                    if shell.app().teams_view().draft[2] != RELAY_URL {
+                        return fail("the saved URL left the box".into());
+                    }
+                    copied.borrow_mut().clear();
+                    win.invoke_relay_copy("token".into());
+                    go(Phase::RelayCopied);
+                }
+                Phase::RelayCopied => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let r = win.get_relay();
+                    let last = copied.borrow().last().cloned().unwrap_or_default();
+                    if !last.starts_with("demo-token") || r.copied != "token" {
+                        return fail(format!("the copy: clipboard {last:?}, mark {:?}", r.copied));
+                    }
+                    win.invoke_relay_done();
+                    go(Phase::RelayDropped);
+                }
+                Phase::RelayDropped => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let r = win.get_relay();
+                    if r.secrets_shown || !r.token.is_empty() || !r.client_state.is_empty() {
+                        return fail("Done left the values in the window".into());
+                    }
+                    if !r.has_secrets || !r.can_restart {
+                        return fail(
+                            "the secrets are stored, so Restart now should be there".into(),
+                        );
+                    }
+                    win.invoke_relay_check();
+                    go(Phase::RelayChecked);
+                }
+                Phase::RelayChecked => {
+                    // The demo's check takes a moment and answers on the window's thread.
+                    if win.get_relay_lines().row_count() < 3 {
+                        if timed_out(6) {
+                            fail("the check never answered".into());
+                        }
+                        return;
+                    }
+                    let lines: Vec<_> = win.get_relay_lines().iter().collect();
+                    if lines
+                        .iter()
+                        .any(|l| l.tone != "ok" || !l.text.starts_with("OK - "))
+                    {
+                        return fail(format!(
+                            "the demo's check lines: {:?}",
+                            lines.iter().map(|l| l.text.to_string()).collect::<Vec<_>>()
+                        ));
+                    }
+                    if win.get_relay().checking {
+                        return fail("Checking... stayed after the answer".into());
+                    }
+                    win.invoke_relay_rotate();
+                    go(Phase::RelayAsked);
+                }
+                Phase::RelayAsked => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_prompt_open()
+                        || !win.get_prompt_title().contains("Live Teams stops")
+                    {
+                        return fail("Make new secrets did not ask first".into());
+                    }
+                    // Esc says no: nothing is made.
+                    key(&win, Key::Escape);
+                    go(Phase::RelayRotated);
+                }
+                Phase::RelayRotated => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_prompt_open() || win.get_relay().secrets_shown {
+                        return fail("Esc on the question made secrets".into());
+                    }
+                    // Yes: new ones, shown again, then dropped; then Restart now.
+                    win.invoke_relay_rotate();
+                    go(Phase::RelayYes);
+                }
+                Phase::RelayYes => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_prompt_open() {
+                        return fail("the second Make new secrets did not ask".into());
+                    }
+                    key(&win, Key::Return);
+                    go(Phase::RelayRestarted);
+                }
+                Phase::RelayRestarted => {
+                    if !waited(300) {
+                        return;
+                    }
+                    if !win.get_relay().secrets_shown {
+                        return fail("the question's Enter did not make new secrets".into());
+                    }
+                    win.window()
+                        .take_snapshot()
+                        .expect("the secrets panel draws");
+                    win.invoke_relay_done();
+                    win.invoke_relay_restart();
+                    // The demo does not restart: it says so and reads as it would after.
+                    if shell.app().is_demo()
+                        && win.get_relay().note != "Demo: a real run restarts here."
+                    {
+                        return fail(format!(
+                            "the demo's restart note: {:?}",
+                            win.get_relay().note
+                        ));
+                    }
+                    if win.get_relay().status != "LIVE" {
+                        return fail(format!(
+                            "after the pretended restart: {:?}",
+                            win.get_relay().status
+                        ));
+                    }
+                    go(Phase::Finished);
                     let _ = slint::quit_event_loop();
                 }
+                Phase::Finished => {}
             }
         });
     }
@@ -1145,5 +1348,5 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
     rt.block_on(stop.run());
     let _ = std::fs::remove_dir_all(&files);
     assert!(failures.borrow().is_empty(), "{:?}", failures.borrow());
-    assert_eq!(phase.get(), Phase::FindSettled);
+    assert_eq!(phase.get(), Phase::Finished);
 }

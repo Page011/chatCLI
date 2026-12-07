@@ -71,6 +71,7 @@ export struct MsgRow {
     tint: color,
     time: string,
     has-text: bool,     // false for a message that is only files
+    fresh: bool,        // arrived a moment ago (live or sent by you): fades in
     body: styled-text,
     mine: bool,
     reply-sender: string,
@@ -136,6 +137,28 @@ export struct TeamsForm {
     relay-error: string,
     can-save: bool,
     unreadable: bool,   // config.json could not be read: nothing can be saved
+}
+
+// The Live updates part of the Teams page.
+export struct RelayInfo {
+    status: string,         // "NOT SET UP", "LIVE", "NOT LIVE - <why>", ...
+    tone: string,           // neutral, ok, warn, danger
+    can-make: bool,         // the URL is saved and valid
+    has-secrets: bool,      // both secrets are stored
+    can-restart: bool,
+    checking: bool,
+    note: string,           // what the last press did, or why it did not
+    note-error: bool,
+    secrets-shown: bool,    // the panel with the two values, shown once
+    token: string,
+    client-state: string,
+    copied: string,         // the key of the Copy button that reads "Copied"
+}
+
+// One result of the Check button.
+export struct RelayLine {
+    text: string,
+    tone: string,           // ok, warn, danger
 }
 
 export struct AboutLine {

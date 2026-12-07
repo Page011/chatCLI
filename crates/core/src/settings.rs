@@ -45,7 +45,7 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 2] = ["theme", "radius"];
+const GUI_KEYS: [&str; 3] = ["theme", "radius", "motion"];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
 /// read these, so a name can never be written that would not load.
@@ -77,6 +77,11 @@ pub const GUI_THEMES: [(&str, GuiTheme); 3] = [
     ("system", GuiTheme::System),
     ("dark", GuiTheme::Dark),
     ("light", GuiTheme::Light),
+];
+pub const GUI_MOTIONS: [(&str, GuiMotion); 3] = [
+    ("system", GuiMotion::System),
+    ("on", GuiMotion::On),
+    ("off", GuiMotion::Off),
 ];
 /// Corner radius of the window app, in pixels.
 pub const GUI_RADIUS_MAX: u8 = 10;
@@ -312,11 +317,22 @@ pub enum GuiTheme {
     Light,
 }
 
+/// Whether the window app animates (fades, slides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuiMotion {
+    /// Animates unless the operating system's "animation effects" setting is off.
+    #[default]
+    System,
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuiSettings {
     pub theme: GuiTheme,
     /// 0..=`GUI_RADIUS_MAX` pixels: every corner in the window.
     pub radius: u8,
+    pub motion: GuiMotion,
 }
 
 impl Default for GuiSettings {
@@ -324,6 +340,7 @@ impl Default for GuiSettings {
         GuiSettings {
             theme: GuiTheme::default(),
             radius: 2,
+            motion: GuiMotion::default(),
         }
     }
 }
@@ -793,6 +810,7 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             0,
             u64::from(GUI_RADIUS_MAX),
         )? as u8,
+        motion: choice(t, "motion", d.motion, &GUI_MOTIONS)?,
     })
 }
 
@@ -1012,6 +1030,12 @@ impl NotifyPreview {
 impl GuiTheme {
     pub fn to_setting(self) -> SettingValue {
         SettingValue::str(spelling(&GUI_THEMES, self))
+    }
+}
+
+impl GuiMotion {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&GUI_MOTIONS, self))
     }
 }
 
@@ -1417,8 +1441,23 @@ download_images = false
     }
 
     #[test]
+    fn gui_motion_follows_the_system_unless_told_and_round_trips() {
+        assert_eq!(Settings::default().gui.motion, GuiMotion::System);
+        for (name, motion) in GUI_MOTIONS {
+            let r = load(&format!("[gui]\nmotion = \"{name}\"\n"));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.settings.gui.motion, motion);
+            assert_eq!(motion.to_setting(), SettingValue::str(name));
+        }
+        let out = edited("", &[set("gui", "motion", GuiMotion::Off.to_setting())]);
+        assert_eq!(load(&out).settings.gui.motion, GuiMotion::Off);
+    }
+
+    #[test]
     fn a_bad_gui_value_is_one_error_and_the_defaults_with_other_sections_kept() {
         for bad in [
+            "motion = \"fast\"",
+            "motion = false",
             "theme = \"auto\"",
             "theme = true",
             "radius = 11",
