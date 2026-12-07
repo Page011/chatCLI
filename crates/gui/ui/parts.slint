@@ -1,0 +1,504 @@
+import { Theme } from "theme.slint";
+
+// Says when a thing has been on screen for a moment, so what holds it can fade or grow in: it
+// starts at its first value for the first frame, then moves to its last, and the property's
+// `animate` does the rest. The timer stops after one tick: nothing runs while the screen rests.
+// Without a frame at the first value there would be nothing to animate from.
+export component Entrance inherits Rectangle {
+    // False keeps it at the first value and the timer off (a row that is not new).
+    in property <bool> active: true;
+    out property <bool> shown: false;
+    width: 0px;
+    height: 0px;
+    Timer {
+        interval: 20ms;
+        running: root.active && !root.shown;
+        triggered => { root.shown = true; }
+    }
+}
+
+// Monochrome line icons on a 24-unit grid, drawn as paths so no image files or SVG support
+// are needed. Stroke follows the text colour it sits in.
+export component Icon inherits Path {
+    in property <string> kind;
+    in property <color> tint: Theme.text-dim;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: tint;
+    stroke-width: 1.5px;
+    // The dots of "more" are filled; every other icon is a line drawing.
+    fill: kind == "more" ? tint : transparent;
+    animate stroke, fill { duration: Theme.fast; easing: ease-out; }
+    commands: kind == "search" ? "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20.5 20.5 L 16 16"
+        : kind == "reply" ? "M 9 16 L 4 11 L 9 6 M 4 11 L 15 11 A 5 5 0 0 1 20 16 L 20 19"
+        : kind == "smile" ? "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 8.5 14.5 C 9.5 16 10.6 16.6 12 16.6 C 13.4 16.6 14.5 16 15.5 14.5 M 9 8.75 L 9 10.5 M 15 8.75 L 15 10.5"
+        : kind == "edit" ? "M 16.5 3.5 L 20.5 7.5 L 8 20 L 3.5 20.5 L 4 16 Z M 14 6 L 18 10"
+        : kind == "trash" ? "M 4 6.5 L 20 6.5 M 18 6.5 L 17.2 19 A 2 2 0 0 1 15.2 21 L 8.8 21 A 2 2 0 0 1 6.8 19 L 6 6.5 M 9 6.5 L 9 4.5 A 1.5 1.5 0 0 1 10.5 3 L 13.5 3 A 1.5 1.5 0 0 1 15 4.5 L 15 6.5"
+        : kind == "plus" ? "M 12 5 L 12 19 M 5 12 L 19 12"
+        : kind == "send" ? "M 21 3 L 10.5 13.5 M 21 3 L 14.5 21 L 10.5 13.5 L 3 9.5 Z"
+        : kind == "sliders" ? "M 4 20 L 4 14 M 4 10 L 4 4 M 12 20 L 12 12 M 12 8 L 12 4 M 20 20 L 20 16 M 20 12 L 20 4 M 1.5 14 L 6.5 14 M 9.5 8 L 14.5 8 M 17.5 16 L 22.5 16"
+        : kind == "users" ? "M 15.5 20 L 15.5 18.5 A 3.5 3.5 0 0 0 12 15 L 6 15 A 3.5 3.5 0 0 0 2.5 18.5 L 2.5 20 M 12.5 8 A 3.5 3.5 0 1 1 5.5 8 A 3.5 3.5 0 1 1 12.5 8 M 21.5 20 L 21.5 18.5 A 3.5 3.5 0 0 0 18.5 15.1 M 15.5 4.6 A 3.5 3.5 0 0 1 15.5 11.4"
+        : kind == "more" ? "M 6.5 12 A 1.5 1.5 0 1 1 3.5 12 A 1.5 1.5 0 1 1 6.5 12 M 13.5 12 A 1.5 1.5 0 1 1 10.5 12 A 1.5 1.5 0 1 1 13.5 12 M 20.5 12 A 1.5 1.5 0 1 1 17.5 12 A 1.5 1.5 0 1 1 20.5 12"
+        : kind == "pin" ? "M 12 16 L 12 21 M 8 3 L 16 3 M 9 3 L 9 9 L 6 13 L 18 13 L 15 9 L 15 3"
+        : kind == "mute" ? "M 11 5 L 6 9 L 3 9 L 3 15 L 6 15 L 11 19 Z M 16 9 L 21 15 M 21 9 L 16 15"
+        : kind == "down" ? "M 6 9 L 12 15 L 18 9"
+        : kind == "check" ? "M 5 12.5 L 10 17.5 L 19 7"
+        : kind == "clock" ? "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 12 7 L 12 12 L 15.5 14"
+        : kind == "alert" ? "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 12 7.5 L 12 13 M 12 15.75 L 12 17.25"
+        : kind == "close" ? "M 6 6 L 18 18 M 18 6 L 6 18"
+        : kind == "retry" ? "M 20 12 A 8 8 0 1 1 17.7 6.3 M 20 4 L 20 8.5 L 15.5 8.5"
+        : kind == "file" ? "M 14 3 L 6 3 L 6 21 L 18 21 L 18 7 Z M 14 3 L 14 7 L 18 7"
+        : kind == "image" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 4 16 L 9 11 L 14 16 L 17 13 L 20 16 M 15.5 9.5 A 1 1 0 1 1 13.5 9.5 A 1 1 0 1 1 15.5 9.5"
+        : kind == "lock" ? "M 6 11 L 18 11 L 18 21 L 6 21 Z M 8.5 11 L 8.5 7.5 A 3.5 3.5 0 0 1 15.5 7.5 L 15.5 11"
+        : "";
+}
+
+// Initials on a solid square in the person's colour (white text >= 4.5:1 on every colour in
+// the palette), or their photo when it is loaded. The same corner radius as everything else.
+export component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <color> tint: Theme.accent-solid;
+    in property <length> size: 32px;
+    in property <image> photo;
+    in property <bool> has-photo;
+    width: size;
+    height: size;
+    border-radius: min(Theme.radius, size / 2);
+    background: tint;
+    clip: has-photo;
+    accessible-role: none;
+    if !has-photo: Text {
+        text: initials;
+        color: #ffffff;
+        font-size: size * 0.4;
+        font-weight: 600;
+    }
+    if has-photo: Image {
+        source: photo;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+}
+
+// The unread count: a quiet grey box with bold digits. Muted chats get an outlined count.
+// Red only ever means an error.
+export component CountBadge inherits Rectangle {
+    in property <int> count;
+    in property <bool> quiet;
+    visible: count > 0;
+    height: 16px;
+    width: max(16px, label.preferred-width + 8px);
+    border-radius: min(Theme.radius, 8px);
+    background: quiet ? transparent : Theme.badge-fill;
+    border-width: quiet ? 1px : 0px;
+    border-color: Theme.border-strong;
+    label := Text {
+        text: count > 99 ? "99+" : count;
+        color: quiet ? Theme.text-dim : Theme.badge-text;
+        font-size: Theme.fs-xs;
+        font-weight: 600;
+    }
+}
+
+// You were mentioned: an @ on amber.
+export component MentionBadge inherits Rectangle {
+    width: 16px;
+    height: 16px;
+    border-radius: min(Theme.radius, 8px);
+    background: Theme.mention-fill;
+    accessible-role: text;
+    accessible-label: "mentioned";
+    Text { text: "@"; color: Theme.mention-text; font-size: Theme.fs-xs; font-weight: 700; }
+}
+
+// A short status word with a dot: LIVE, RECONNECTING, SIGN-IN NEEDED. The word carries the
+// meaning; the dot only repeats it.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <string> tone: "neutral"; // neutral, ok, warn, danger
+    property <color> mark: tone == "ok" ? Theme.ok : tone == "warn" ? Theme.warn : tone == "danger" ? Theme.danger : Theme.text-faint;
+    height: 20px;
+    width: row.preferred-width + 14px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-role: text;
+    accessible-label: label;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: min(Theme.radius, 3px);
+            background: root.mark;
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.fs-xs;
+            font-weight: 600;
+            letter-spacing: 0.3px;
+            color: root.tone == "warn" || root.tone == "danger" ? root.mark : Theme.text-dim;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The name and key of an action, shown while its button is hovered (keyboard first).
+export component Tooltip inherits Rectangle {
+    in property <string> label;
+    in property <string> keys;
+    height: 24px;
+    width: tr.preferred-width + 16px;
+    border-radius: Theme.radius;
+    background: Theme.tooltip-bg;
+    tr := HorizontalLayout {
+        spacing: 8px;
+        alignment: center;
+        Text { text: root.label; font-size: Theme.fs-sm; font-weight: 500; color: Theme.tooltip-text; vertical-alignment: center; }
+        if root.keys != "": Text { text: root.keys; font-size: Theme.fs-sm; color: Theme.tooltip-keys; vertical-alignment: center; }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: 28px;
+    in property <bool> forced-hover;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: Theme.radius;
+    background: ta.has-hover || forced-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    Icon {
+        kind: icon;
+        tint: ta.has-hover || forced-hover ? Theme.text : Theme.text-dim;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The key that does an action, shown in hints and menus (keyboard first).
+export component Kbd inherits Rectangle {
+    in property <string> keys;
+    in property <bool> dim;
+    height: 18px;
+    width: k.preferred-width + 10px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.hover;
+    k := Text {
+        text: keys;
+        font-size: Theme.fs-xs;
+        font-weight: 500;
+        color: root.dim ? Theme.text-faint : Theme.text-dim;
+    }
+}
+
+// Keyboard focus: a 2 px ring just outside whatever it is placed in. The caller sets the size
+// to the parent's plus 6 px.
+export component FocusRing inherits Rectangle {
+    x: -3px;
+    y: -3px;
+    border-radius: Theme.radius == 0 ? 0 : Theme.radius + 3px;
+    border-width: 2px;
+    border-color: Theme.focus;
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <string> keys;
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    callback clicked();
+    height: 32px;
+    width: t.preferred-width + 28px;
+    border-radius: Theme.radius;
+    background: !enabled ? Theme.hover
+        : ta.pressed ? Theme.accent-solid.darker(0.15)
+        : ta.has-hover ? Theme.accent-solid.brighter(0.08)
+        : Theme.accent-solid;
+    border-width: enabled ? 0px : 1px;
+    border-color: Theme.border;
+    animate background { duration: Theme.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    t := HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        Text { text: root.label; color: root.enabled ? Theme.on-accent : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; vertical-alignment: center; }
+        if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.95); font-size: Theme.fs-sm; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    if focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
+}
+
+export component SecondaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 32px;
+    width: t.preferred-width + 24px;
+    border-radius: Theme.radius;
+    background: root.enabled && ta.has-hover ? Theme.hover : Theme.raised;
+    border-width: 1px;
+    border-color: root.enabled ? Theme.border-strong : Theme.border;
+    animate background, border-color { duration: Theme.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    t := Text { text: root.label; color: root.enabled ? Theme.text : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// One-line text box. An error turns the edge red and shows the reason under it.
+export component TextField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> placeholder;
+    in property <string> help;
+    in property <string> error;
+    in property <bool> focused;
+    callback edited(string);
+    callback accepted();
+    spacing: 6px;
+    Text { text: root.label; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
+    Rectangle {
+        height: 32px;
+        border-radius: Theme.radius;
+        background: Theme.field;
+        border-width: 1px;
+        border-color: root.error != "" ? Theme.danger : root.focused ? Theme.focus : Theme.border-strong;
+        animate border-color { duration: Theme.fast; easing: ease-out; }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            TextInput {
+                text <=> root.value;
+                font-size: Theme.fs-md;
+                color: Theme.text;
+                vertical-alignment: center;
+                min-width: 0px;
+                accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(); }
+            }
+        }
+        if root.value == "": Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.placeholder;
+            font-size: Theme.fs-md;
+            color: Theme.text-faint;
+            overflow: elide;
+        }
+        if root.focused && root.error == "": FocusRing { width: parent.width + 6px; height: parent.height + 6px; border-color: Theme.focus.with-alpha(0.45); }
+    }
+    if root.error != "": HorizontalLayout {
+        spacing: 6px;
+        Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
+        Text { text: root.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+    if root.error == "" && root.help != "": Text { text: root.help; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
+}
+
+// On/off switch with the word beside it: the state never rests on colour.
+export component Toggle inherits HorizontalLayout {
+    in-out property <bool> on;
+    in property <string> label;
+    callback toggled(bool);
+    spacing: Theme.s2;
+    Text {
+        text: root.on ? "On" : "Off";
+        font-size: Theme.fs-sm;
+        color: Theme.text-dim;
+        vertical-alignment: center;
+        width: 24px;
+        horizontal-alignment: right;
+    }
+    Rectangle {
+        width: 32px;
+        height: 18px;
+        border-radius: min(Theme.radius, 9px);
+        background: root.on ? Theme.accent-solid : Theme.field;
+        border-width: root.on ? 0px : 1px;
+        border-color: Theme.border-strong;
+        animate background { duration: Theme.fast; easing: ease-out; }
+        accessible-role: switch;
+        accessible-label: root.label;
+        accessible-checked: root.on;
+        Rectangle {
+            x: root.on ? parent.width - 16px : 2px;
+            y: 2px;
+            width: 14px;
+            height: 14px;
+            border-radius: min(max(Theme.radius - 1px, 0px), 7px);
+            background: root.on ? Theme.on-accent : Theme.text-dim;
+            animate x, background { duration: Theme.fast; easing: ease-out; }
+        }
+        TouchArea { clicked => { root.on = !root.on; root.toggled(root.on); } }
+    }
+}
+
+// A value picked on a track: drag, click, or Left/Right when focused. Shows the value as text.
+export component Slider inherits HorizontalLayout {
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 10;
+    in property <string> label;
+    in property <string> unit: "";
+    in property <bool> focused;
+    callback edited(float);
+    spacing: Theme.s3;
+    track := Rectangle {
+        height: 20px;
+        width: 200px;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-value: root.value + root.unit;
+        accessible-value-minimum: root.minimum;
+        accessible-value-maximum: root.maximum;
+        accessible-value-step: 1;
+        property <float> frac: (root.value - root.minimum) / (root.maximum - root.minimum);
+        // Rail, then the filled part up to the thumb.
+        Rectangle { y: 9px; height: 2px; background: Theme.border-strong; }
+        Rectangle { x: 0; y: 9px; height: 2px; width: parent.frac * (parent.width - 14px) + 7px; background: Theme.accent; }
+        thumb := Rectangle {
+            x: parent.frac * (parent.width - self.width);
+            y: 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: min(Theme.radius, 7px);
+            background: Theme.text;
+            border-width: 1px;
+            border-color: Theme.main;
+            if root.focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
+        }
+        function set-from(x: length) {
+            root.value = round(clamp((x - 7px) / (self.width - 14px), 0, 1) * (root.maximum - root.minimum) + root.minimum);
+            root.edited(root.value);
+        }
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { fs.focus(); }
+            }
+            clicked => { track.set-from(self.mouse-x); }
+            moved => { if (self.pressed) { track.set-from(self.mouse-x); } }
+        }
+        fs := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.LeftArrow && root.value > root.minimum) { root.value -= 1; root.edited(root.value); return accept; }
+                if (e.text == Key.RightArrow && root.value < root.maximum) { root.value += 1; root.edited(root.value); return accept; }
+                reject
+            }
+        }
+    }
+    Text {
+        text: root.value + root.unit;
+        font-size: Theme.fs-md;
+        font-weight: 500;
+        color: Theme.text;
+        vertical-alignment: center;
+        width: 40px;
+    }
+}
+
+// Pick one of a few: boxes side by side as wide as their words, the chosen one tinted with a full
+// border. The chosen box is one rectangle that slides to the option picked.
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in-out property <string> current;
+    in property <string> label;
+    callback picked(string);
+    // Where the chosen option is, in the row of options.
+    property <length> mark-x: 2px;
+    property <length> mark-w: 0px;
+    height: 30px;
+    width: max(row.preferred-width, options.length * 60px);
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: Theme.field;
+    accessible-role: tab-list;
+    accessible-label: label;
+    if root.mark-w > 0px: Rectangle {
+        // A border is drawn inside the box, it moves nothing.
+        x: root.mark-x;
+        y: 2px;
+        width: root.mark-w;
+        height: root.height - 4px;
+        border-radius: max(Theme.radius - 1px, 0px);
+        background: Theme.selected;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        animate x, width { duration: Theme.normal; easing: ease-out; }
+    }
+    row := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for o in root.options: Rectangle {
+            min-width: label-text.preferred-width + 24px;
+            preferred-width: label-text.preferred-width + 24px;
+            border-radius: max(Theme.radius - 1px, 0px);
+            accessible-role: tab;
+            accessible-label: o;
+            property <bool> chosen: o == root.current;
+            function mark() { if (self.chosen) { root.mark-x = self.x; root.mark-w = self.width; } }
+            init => { self.mark(); }
+            changed chosen => { self.mark(); }
+            changed x => { self.mark(); }
+            changed width => { self.mark(); }
+            label-text := Text {
+                text: o;
+                font-size: Theme.fs-md;
+                font-weight: 500;
+                color: o == root.current ? Theme.text : Theme.text-dim;
+                animate color { duration: Theme.fast; easing: ease-out; }
+            }
+            TouchArea { clicked => { root.current = o; root.picked(o); } }
+        }
+    }
+}
+
+// A whole number typed in a small box: Enter, or leaving the box, applies it.
+export component NumberField inherits Rectangle {
+    in-out property <string> value;
+    in property <string> label;
+    in property <bool> invalid;
+    callback committed(string);
+    width: 120px;
+    height: 32px;
+    border-radius: Theme.radius;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger : input.has-focus ? Theme.focus : Theme.border-strong;
+    animate border-color { duration: Theme.fast; easing: ease-out; }
+    function commit() { root.committed(input.text); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        input := TextInput {
+            text <=> root.value;
+            font-size: Theme.fs-md;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            input-type: number;
+            accessible-label: root.label;
+            accepted => { root.commit(); }
+            changed has-focus => { if (!self.has-focus) { root.commit(); } }
+        }
+    }
+}

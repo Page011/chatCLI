@@ -15,6 +15,7 @@ arboard = { version = "3.7", features = ["wayland-data-control"] }
 # OSC 52: `y` copies through the terminal over SSH, where no local clipboard can be reached.
 base64.workspace = true
 chatcli-core.workspace = true
+chatcli-client.workspace = true
 chrono.workspace = true
 crossterm.workspace = true
 emojis = "0.9.1"

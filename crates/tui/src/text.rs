@@ -13,53 +13,14 @@
 use chatcli_core::settings::{DateOrder, TimeFormat};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
-/// The grapheme clusters of `s`, in order.
-pub fn graphemes(s: &str) -> unicode_segmentation::Graphemes<'_> {
-    s.graphemes(true)
-}
-
-/// Columns one cluster takes, measured on the whole cluster (emoji presentation counts as 2).
-pub fn cluster_width(g: &str) -> usize {
-    UnicodeWidthStr::width(g)
-}
-
-/// Display width of a string in terminal columns: the sum of its clusters' widths.
-pub fn display_width(s: &str) -> usize {
-    // Printable ASCII is one column a byte: skips the cluster walk for most message text.
-    if s.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-        return s.len();
-    }
-    graphemes(s).map(cluster_width).sum()
-}
+pub use chatcli_client::text::{
+    clean_line, clean_msg, cluster_width, display_width, graphemes, is_bidi_control, truncate,
+};
 
 /// Short name for `display_width`, used all over the drawing code.
 pub fn sw(s: &str) -> usize {
     display_width(s)
-}
-
-/// Cuts `s` to at most `max` columns, ending in an ellipsis when something was removed. Never
-/// cuts inside a cluster.
-pub fn truncate(s: &str, max: usize) -> String {
-    if sw(s) <= max {
-        return s.to_string();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for g in graphemes(s) {
-        let w = cluster_width(g);
-        if used + w + 1 > max {
-            break;
-        }
-        out.push_str(g);
-        used += w;
-    }
-    out.push('\u{2026}');
-    out
 }
 
 pub fn pad(s: &str, width: usize) -> String {
@@ -73,29 +34,6 @@ pub fn pad(s: &str, width: usize) -> String {
 /// Truncate then pad: exactly `width` columns (or one column less when a wide char did not fit).
 pub fn fit(s: &str, width: usize) -> String {
     pad(&truncate(s, width), width)
-}
-
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// One-line text from the network: control characters become spaces (a message must never
-/// be able to send terminal escape codes) and bidi overrides are dropped (they reorder
-/// the screen).
-pub fn clean_line(s: &str) -> String {
-    s.chars()
-        .filter(|c| !is_bidi_control(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
-/// Message text: like `clean_line` but keeps newlines, normalising CRLF.
-pub fn clean_msg(s: &str) -> String {
-    s.replace("\r\n", "\n")
-        .chars()
-        .filter(|c| !is_bidi_control(*c))
-        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
-        .collect()
 }
 
 /// Pasted text for the composer: line breaks (CRLF, lone CR) become `\n`, tabs become four

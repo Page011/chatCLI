@@ -1,0 +1,15 @@
+[package]
+name = "chatcli-client"
+description = "Chat state shared by the chatcli front ends: chats, history, notifications, typing, the demo backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chatcli-core.workspace = true
+# The demo backend draws its sample pictures (same spec as core, built once).
+image.workspace = true
+tokio.workspace = true
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
