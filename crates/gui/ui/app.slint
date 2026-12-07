@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
-import { Conversation } from "conversation.slint";
+import { Conversation, DropOverlay } from "conversation.slint";
 import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
@@ -80,6 +80,14 @@ export component MainWindow inherits Window {
     in property <bool> notice-error;
     in property <bool> notice-visible;
 
+    // Files waiting in the message box, and a file being dragged over the window: where it would
+    // go, or why it cannot ("" when it can).
+    in property <[Attachment]> attachments;
+    in property <bool> dropping;
+    in property <string> drop-block;
+    // The system's file picker exists (the + button and Ctrl+O).
+    in property <bool> can-pick;
+
     in property <bool> settings-open;
     in property <string> settings-page: "Appearance";
     in property <[PrefRow]> pref-rows;
@@ -101,6 +109,7 @@ export component MainWindow inherits Window {
     in property <[MenuRow]> menu-rows;
     in property <length> menu-x;
     in property <length> menu-y;
+    in property <string> menu-label: "Chat actions";
 
     in property <bool> prompt-open;
     in property <string> prompt-title;
@@ -116,6 +125,12 @@ export component MainWindow inherits Window {
     callback link(string);
     callback message-action(string, string);
     callback message-react(string, string);
+    callback message-menu-requested(string, length, length);
+    callback file-clicked(string, int);
+    callback file-browser(string, int);
+    callback attach-pick();
+    callback attach-remove(int);
+    callback paste-requested();
     callback select-up();
     callback select-move(int);
     callback select-exit();
@@ -168,6 +183,10 @@ export component MainWindow inherits Window {
             }
             if (e.text == "k" && e.modifiers.control && root.screen != "signin" && !root.settings-open && !root.prompt-open) {
                 root.switcher-toggle();
+                return accept;
+            }
+            if (e.text == "o" && e.modifiers.control && root.can-pick && root.screen == "chat" && !root.settings-open && !root.prompt-open) {
+                root.attach-pick();
                 return accept;
             }
             if (e.text == "s" && e.modifiers.control && root.settings-open && root.settings-page == "Teams") {
@@ -242,6 +261,10 @@ export component MainWindow inherits Window {
                         select-dir: root.select-dir;
                         focus-token: root.focus-token;
                         draft <=> root.draft;
+                        attachments: root.attachments;
+                        dropping: root.dropping;
+                        drop-block: root.drop-block;
+                        can-pick: root.can-pick;
                         pin-token: root.pin-token;
                         anchoring <=> root.anchoring;
                         link(u) => { root.link(u); }
@@ -250,6 +273,12 @@ export component MainWindow inherits Window {
                         older => { root.older(); }
                         action(id, word) => { root.message-action(id, word); }
                         react(id, emoji) => { root.message-react(id, emoji); }
+                        file-clicked(id, i) => { root.file-clicked(id, i); }
+                        file-browser(id, i) => { root.file-browser(id, i); }
+                        more(id, x, y) => { root.message-menu-requested(id, x, y); }
+                        attach-pick => { root.attach-pick(); }
+                        attach-remove(i) => { root.attach-remove(i); }
+                        paste => { root.paste-requested(); }
                         select-up => { root.select-up(); }
                         select-move(d) => { root.select-move(d); }
                         select-exit => { root.select-exit(); }
@@ -294,7 +323,12 @@ export component MainWindow inherits Window {
             }
         }
     }
+    // A file dragged where no conversation is on screen: says why it cannot land.
+    if root.dropping && (root.screen != "chat" || root.settings-open): DropOverlay {
+        block: root.drop-block;
+    }
     if root.menu-open: ChatMenu {
+        label: root.menu-label;
         rows: root.menu-rows;
         at-x: root.menu-x;
         at-y: root.menu-y;

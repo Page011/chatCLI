@@ -337,3 +337,209 @@ fn a_selected_message_above_the_view_is_scrolled_into_it() {
     let y = y_of(&h, &format!("m{want:03}")).expect("the selected row is drawn");
     assert!(y >= 40.0, "below the header, in view: {y}");
 }
+
+type Handle = i_slint_backend_testing::ElementHandle;
+
+/// The element with this accessible label and role.
+fn find(h: &Harness, role: i_slint_backend_testing::AccessibleRole, label: &str) -> Option<Handle> {
+    ElementQuery::from_root(h)
+        .match_accessible_role(role)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_label().is_some_and(|l| l == label))
+}
+
+/// A left click in the middle of the element.
+fn click(h: &Harness, e: &Handle) {
+    let (p, s) = (e.absolute_position(), e.size());
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    h.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    h.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    h.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    settle(h);
+}
+
+fn card(name: &str, size: &str, error: &str) -> Attachment {
+    Attachment {
+        name: name.into(),
+        size: size.into(),
+        error: error.into(),
+    }
+}
+
+#[test]
+fn a_card_that_cannot_go_says_why_and_its_x_removes_it() {
+    use i_slint_backend_testing::AccessibleRole::{Button, ListItem};
+    let h = start(Rc::new(VecModel::default()));
+    h.set_attachments(ModelRc::new(VecModel::from(vec![
+        card("a.pdf", "10 KB", ""),
+        card("folder", "", "NOT A FILE - folders cannot be sent"),
+    ])));
+    settle(&h);
+    assert!(find(&h, ListItem, "a.pdf, 10 KB").is_some());
+    assert!(
+        find(&h, ListItem, "folder, NOT A FILE - folders cannot be sent").is_some(),
+        "the reason is part of the card's own label"
+    );
+    let removed: Rc<RefCell<Vec<i32>>> = Rc::default();
+    let r = removed.clone();
+    h.on_attach_remove(move |i| r.borrow_mut().push(i));
+    let x = find(&h, Button, "Remove folder").expect("an x on every card");
+    click(&h, &x);
+    assert_eq!(removed.borrow().as_slice(), [1]);
+}
+
+#[test]
+fn the_plus_button_exists_only_where_a_picker_does() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let h = start(Rc::new(VecModel::default()));
+    assert!(find(&h, Button, "Attach files (Ctrl+O)").is_none());
+    h.set_can_pick(true);
+    settle(&h);
+    let picks = Rc::new(Cell::new(0));
+    let p = picks.clone();
+    h.on_attach_pick(move || p.set(p.get() + 1));
+    let plus = find(&h, Button, "Attach files (Ctrl+O)").expect("the + button");
+    click(&h, &plus);
+    assert_eq!(picks.get(), 1);
+}
+
+#[test]
+fn the_drop_overlay_says_where_the_file_goes_or_why_it_cannot() {
+    use i_slint_backend_testing::AccessibleRole::Text;
+    let h = start(Rc::new(VecModel::default()));
+    assert!(
+        find(&h, Text, "Drop to attach to Chat").is_none(),
+        "hidden until a drag"
+    );
+    h.set_dropping(true);
+    settle(&h);
+    assert!(find(&h, Text, "Drop to attach to Chat").is_some());
+    h.set_drop_block("NO CHAT OPEN - open a chat first".into());
+    settle(&h);
+    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_some());
+    assert!(find(&h, Text, "Drop to attach to Chat").is_none());
+    h.set_dropping(false);
+    settle(&h);
+    assert!(find(&h, Text, "NO CHAT OPEN - open a chat first").is_none());
+}
+
+fn file_row(state: &str, note: &str, browser: bool) -> MsgRow {
+    let mut r = row("m050");
+    r.files = ModelRc::new(VecModel::from(vec![FileCard {
+        name: "sunset.png".into(),
+        meta: "PNG  2 KB".into(),
+        picture: true,
+        state: state.into(),
+        note: note.into(),
+        browser,
+        ..Default::default()
+    }]));
+    r
+}
+
+#[test]
+fn a_file_under_a_message_reports_a_click_and_a_failed_one_offers_the_browser() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let model = Rc::new(VecModel::from(vec![file_row(
+        "idle",
+        "Click to load",
+        false,
+    )]));
+    let h = start(model.clone());
+    let clicks: Rc<RefCell<Vec<String>>> = Rc::default();
+    let c = clicks.clone();
+    h.on_file_clicked(move |id, i| c.borrow_mut().push(format!("{id}:{i}")));
+    let b = clicks.clone();
+    h.on_file_browser(move |id, i| b.borrow_mut().push(format!("browser {id}:{i}")));
+    let card = find(&h, Button, "sunset.png, PNG  2 KB  -  Click to load").expect("the card");
+    click(&h, &card);
+    assert_eq!(clicks.borrow().as_slice(), ["m050:0"]);
+
+    // A web address instead of a download adds a button.
+    model.set_row_data(0, file_row("browser", "FILE: open in browser", true));
+    settle(&h);
+    assert!(find(&h, Button, "sunset.png, FILE: open in browser").is_some());
+    let open = find(&h, Button, "Open sunset.png in the browser").expect("Open in browser");
+    click(&h, &open);
+    assert_eq!(
+        clicks.borrow().last().map(String::as_str),
+        Some("browser m050:0")
+    );
+    // A failure reads in words, in its label too, with no browser button.
+    model.set_row_data(0, file_row("failed", "FAILED - MEDIA EXPIRED", false));
+    settle(&h);
+    assert!(find(&h, Button, "sunset.png, FAILED - MEDIA EXPIRED").is_some());
+    assert!(find(&h, Button, "Open sunset.png in the browser").is_none());
+}
+
+#[test]
+fn ctrl_v_in_the_box_tells_the_window_to_look_for_a_picture() {
+    let h = start(Rc::new(VecModel::default()));
+    let pastes = Rc::new(Cell::new(0));
+    let p = pastes.clone();
+    h.on_paste(move || p.set(p.get() + 1));
+    h.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(&h, "v");
+    h.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(pastes.get(), 1);
+    type_text(&h, "v");
+    assert_eq!(pastes.get(), 1, "a plain v is just a letter");
+    assert_eq!(h.get_draft(), "v");
+}
+
+#[test]
+fn the_more_button_reports_which_message_it_opens_a_menu_for() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    // The toolbar shows on the message the keyboard is on: the app marks the row and the window.
+    let model = Rc::new(VecModel::from(rows(0..2)));
+    let h = start(model.clone());
+    let mut r = model.row_data(1).unwrap();
+    r.selected = true;
+    model.set_row_data(1, r);
+    h.set_selected("m001".into());
+    settle(&h);
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let s = seen.clone();
+    h.on_more(move |id, _, _| s.borrow_mut().push(id.to_string()));
+    let more = find(&h, Button, "More (copy)").expect("a more button on the selected message");
+    click(&h, &more);
+    assert_eq!(seen.borrow().as_slice(), ["m001"]);
+}
+
+#[test]
+fn a_picture_that_loads_in_the_newest_message_keeps_the_view_at_the_bottom() {
+    let mut list = rows(0..40);
+    list.push(file_row("idle", "Click to load", false));
+    let model = Rc::new(VecModel::from(list));
+    let h = start(model.clone());
+    h.set_pin_token(1);
+    settle(&h);
+    assert!(h.get_at_bottom());
+    let mut loaded = file_row("thumb", "", false);
+    if let Some(f) = loaded.files.row_data(0) {
+        loaded.files = ModelRc::new(VecModel::from(vec![FileCard {
+            thumb_w: 360,
+            thumb_h: 280,
+            ..f
+        }]));
+    }
+    model.set_row_data(40, loaded);
+    settle(&h);
+    settle(&h);
+    assert!(
+        h.get_at_bottom(),
+        "the picture grew the last row: the newest message must stay in view"
+    );
+}

@@ -1,6 +1,6 @@
 // The message pane alone in a window, with what the tests need to read from it.
 import { Conversation } from "../ui/conversation.slint";
-import { MsgRow } from "../ui/data.slint";
+import { MsgRow, Attachment } from "../ui/data.slint";
 
 export component Harness inherits Window {
     width: 600px;
@@ -12,6 +12,10 @@ export component Harness inherits Window {
     in property <string> selected;
     in property <int> select-dir;
     in property <int> focus-token;
+    in property <[Attachment]> attachments;
+    in property <bool> dropping;
+    in property <string> drop-block;
+    in property <bool> can-pick;
     out property <bool> at-bottom: conv.at-bottom;
     out property <string> hovered-id: conv.hovered-id;
     callback send(string);
@@ -23,6 +27,12 @@ export component Harness inherits Window {
     callback select-move(int);
     callback select-exit();
     callback cancel-target();
+    callback file-clicked(string, int);
+    callback file-browser(string, int);
+    callback more(string, length, length);
+    callback attach-pick();
+    callback attach-remove(int);
+    callback paste();
     in-out property <bool> anchoring <=> conv.anchoring;
     conv := Conversation {
         title: "Chat";
@@ -34,6 +44,16 @@ export component Harness inherits Window {
         selected: root.selected;
         select-dir: root.select-dir;
         focus-token: root.focus-token;
+        attachments: root.attachments;
+        dropping: root.dropping;
+        drop-block: root.drop-block;
+        can-pick: root.can-pick;
+        file-clicked(id, i) => { root.file-clicked(id, i); }
+        file-browser(id, i) => { root.file-browser(id, i); }
+        more(id, x, y) => { root.more(id, x, y); }
+        attach-pick => { root.attach-pick(); }
+        attach-remove(i) => { root.attach-remove(i); }
+        paste => { root.paste(); }
         send(t) => { root.send(t); }
         older => { root.older(); }
         draft-edited(t) => { root.draft-edited(t); }

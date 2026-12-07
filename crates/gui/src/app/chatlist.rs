@@ -35,11 +35,13 @@ impl ChatAction {
     }
 }
 
-/// The chat menu while it is open: which chat, and where the pointer was.
+/// The menu while it is open: which chat (and which message of it, for a message's "more"
+/// button), and where the pointer was.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ChatMenu {
     pub network: Network,
     pub chat_id: String,
+    pub message: Option<String>,
     pub x: f32,
     pub y: f32,
 }
@@ -68,6 +70,7 @@ impl GuiApp {
             self.menu = Some(ChatMenu {
                 network: n,
                 chat_id: chat_id.to_string(),
+                message: None,
                 x,
                 y,
             });
@@ -83,6 +86,9 @@ impl GuiApp {
     /// messages). Labels flip with the chat's state: Pin / Unpin, Mute / Unmute, Hide / Unhide.
     pub fn menu_view(&self) -> Option<(f32, f32, MenuRows)> {
         let m = self.menu.as_ref()?;
+        if let Some(id) = &m.message {
+            return Some((m.x, m.y, self.message_menu_rows(m.network, id)));
+        }
         let c = self.chat(m.network, &m.chat_id)?;
         let caps = self.ns(m.network).data.caps;
         let muted = chats::is_muted(c, self.now_ms);
@@ -336,6 +342,9 @@ impl GuiApp {
         let Some(m) = self.menu.clone() else {
             return Vec::new();
         };
+        if let Some(id) = &m.message {
+            return self.message_menu_pick(m.network, id, word);
+        }
         match ChatAction::from_word(word) {
             Some(a) => self.chat_action(m.network, &m.chat_id, a),
             None => Vec::new(),

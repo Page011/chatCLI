@@ -345,6 +345,22 @@ impl GuiApp {
                 yes: "Open",
                 danger: false,
             },
+            Prompt::SendFiles {
+                first,
+                count,
+                executables,
+                onedrive,
+                ..
+            } => {
+                let (title, body, yes) =
+                    GuiApp::send_question(first, *count, *executables, *onedrive);
+                PromptView {
+                    title,
+                    body,
+                    yes,
+                    danger: *executables > 0,
+                }
+            }
             Prompt::SignOut(n) => PromptView {
                 title: format!("Sign out of {}?", n.label()),
                 body: String::new(),
@@ -379,6 +395,12 @@ impl GuiApp {
                 }
                 Vec::new()
             }
+            Prompt::SendFiles {
+                network,
+                chat_id,
+                caption,
+                ..
+            } => self.deliver_cards(network, &chat_id, &caption),
             Prompt::SignOut(n) => vec![(n, Command::Logout)],
             Prompt::TeamsSetup { changes } => {
                 self.save_teams(&changes);

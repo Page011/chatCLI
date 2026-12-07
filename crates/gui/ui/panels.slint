@@ -654,6 +654,7 @@ export component PromptDialog inherits Rectangle {
 // The chat menu at the place it was asked for, kept inside the window. Up/Down and Enter work
 // too; Esc or a click outside closes it.
 export component ChatMenu inherits Rectangle {
+    in property <string> label: "Chat actions";
     in property <[MenuRow]> rows;
     in property <length> at-x;
     in property <length> at-y;
@@ -680,7 +681,7 @@ export component ChatMenu inherits Rectangle {
         drop-shadow-color: #00000066;
         drop-shadow-offset-y: 4px;
         accessible-role: groupbox;
-        accessible-label: "Chat actions";
+        accessible-label: root.label;
         TouchArea {}
         FocusScope {
             init => { self.focus(); }

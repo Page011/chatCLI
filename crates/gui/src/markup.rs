@@ -314,6 +314,11 @@ pub fn file_name(a: &Attachment) -> String {
     }
 }
 
+/// The web links of `text`, in order, each checked as the link question checks them.
+pub fn urls(text: &str) -> Vec<String> {
+    find_links(text).into_iter().map(|l| l.url).collect()
+}
+
 /// What a file card shows under the name: the file type and the size, `PDF  184 KB`.
 pub fn file_meta(a: &Attachment) -> String {
     let kind = a

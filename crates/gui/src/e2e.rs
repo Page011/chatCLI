@@ -1,7 +1,10 @@
 //! The whole client on the demo backends, in a window with no screen: sign in, open a chat,
 //! read it only once the window has focus, send a message, then reply to it, react (and take
 //! the reaction back), edit and delete it (after the question), open and close the settings, and
-//! use the quick switcher. The timers are real, so this takes a few seconds.
+//! use the quick switcher. Then pictures and files: a picture loads and shows as a thumbnail,
+//! a failed one and an executable say so, files dropped on the window become cards (a folder
+//! says it cannot go), Enter sends the good one after the OneDrive question, with its upload progress, and the message's
+//! "more" menu copies its text. The timers are real, so this takes a few seconds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,8 +16,10 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 
 use crate::app::GuiApp;
+use crate::clip::{Clipboard, Rgba};
 use crate::driver::Shell;
-use crate::ui::{MainWindow, MsgRow};
+use crate::ui::{FileCard, MainWindow, MsgRow};
+use crate::winstate::Drag;
 
 const CHAT: &str = "demo-teams-0";
 const TADA: &str = "\u{1F389}";
@@ -49,7 +54,53 @@ enum Phase {
     SwitcherFound,
     SwitcherPicked,
     SwitcherEsc,
+    // Pictures and files.
+    PicOpen,
+    PicIdle,
+    Blocked,
+    Expired,
+    ExpiredWait,
+    Hovering,
+    DroppedFile,
+    DroppedFolder,
+    Refused,
+    Removed,
+    Question,
+    Uploading,
+    Uploaded,
+    MenuOpen,
     Done,
+}
+
+/// A clipboard that keeps what is copied to it, so the run never touches the real one.
+struct FakeClipboard(Rc<RefCell<Vec<String>>>);
+
+impl Clipboard for FakeClipboard {
+    fn text(&mut self) -> Option<String> {
+        None
+    }
+
+    fn image(&mut self) -> Option<Rgba> {
+        None
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.0.borrow_mut().push(text.to_string());
+        Ok(())
+    }
+}
+
+/// The file card `name` of the message that has one, with the message id.
+fn file_of(win: &MainWindow, name: &str) -> Option<(String, FileCard)> {
+    win.get_messages()
+        .iter()
+        .filter(|r| r.kind == "msg")
+        .find_map(|r| {
+            r.files
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| (r.id.to_string(), f))
+        })
 }
 
 fn key(win: &MainWindow, key: Key) {
@@ -146,8 +197,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
         GuiApp::from_ctx(&ctx, chatcli_core::model::now_ms()),
         commands,
     );
+    let copied: Rc<RefCell<Vec<String>>> = Rc::default();
+    shell.set_clipboard(Box::new(FakeClipboard(copied.clone())));
     shell.start(&window, events);
     window.show().expect("shown");
+    // Files for the drop steps, in a folder of their own.
+    let files = std::env::temp_dir().join(format!("chatcli-gui-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&files);
+    std::fs::create_dir_all(files.join("folder")).expect("a temp folder");
+    std::fs::write(files.join("hello.txt"), b"hello from the e2e run").expect("a temp file");
 
     let failures: Rc<RefCell<Vec<String>>> = Rc::default();
     let phase = Rc::new(Cell::new(Phase::SignIn));
@@ -157,13 +215,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
     let mine: Rc<RefCell<String>> = Rc::default();
     let timer = Timer::default();
     {
-        let (shell, window, failures, phase, since, mine) = (
+        let (shell, window, failures, phase, since, mine, copied, files) = (
             shell.clone(),
             window.as_weak(),
             failures.clone(),
             phase.clone(),
             since.clone(),
             mine.clone(),
+            copied.clone(),
+            files.clone(),
         );
         timer.start(TimerMode::Repeated, Duration::from_millis(25), move || {
             let Some(win) = window.upgrade() else { return };
@@ -179,7 +239,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
             // A step that needs the screen to settle first.
             let waited = |ms: u64| since.get().elapsed() >= Duration::from_millis(ms);
             let timed_out = |s: u64| since.get().elapsed() > Duration::from_secs(s);
-            if began.elapsed() > Duration::from_secs(60) {
+            if began.elapsed() > Duration::from_secs(90) {
                 fail(format!("stuck in {:?}", phase.get()));
                 return;
             }
@@ -555,16 +615,241 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         key(&win, Key::Escape);
                         return;
                     }
+                    shell.pick_chat(CHAT);
+                    go(Phase::PicOpen);
+                }
+                Phase::PicOpen => {
+                    // The demo's first chat holds a picture, a text file, an executable and a
+                    // picture whose link has expired.
+                    let ready = file_of(&win, "sunset.png")
+                        .is_some_and(|(_, f)| f.picture && f.state == "idle");
+                    if !ready {
+                        if timed_out(6) {
+                            fail("the demo picture never showed as a card".into());
+                        }
+                        return;
+                    }
+                    let Some((id, f)) = file_of(&win, "sunset.png") else {
+                        return;
+                    };
+                    if f.note != "Click to load" {
+                        return fail(format!("an unloaded picture says {:?}", f.note));
+                    }
+                    win.invoke_file_clicked(id.as_str().into(), 0);
+                    go(Phase::PicIdle);
+                }
+                Phase::PicIdle => {
+                    let Some((_, f)) = file_of(&win, "sunset.png") else {
+                        return fail("the picture's message went away".into());
+                    };
+                    if f.state == "thumb" {
+                        // 192 x 120 is smaller than the 360 x 280 box: drawn as it is.
+                        if (f.thumb_w, f.thumb_h) != (192, 120)
+                            || (f.thumb.size().width, f.thumb.size().height) != (192, 120)
+                        {
+                            return fail(format!(
+                                "the thumbnail is {}x{} / {:?}",
+                                f.thumb_w,
+                                f.thumb_h,
+                                f.thumb.size()
+                            ));
+                        }
+                        win.window().take_snapshot().expect("the picture draws");
+                        go(Phase::Blocked);
+                    } else if timed_out(8) {
+                        fail(format!("the picture never loaded: {}", f.state));
+                    }
+                }
+                Phase::Blocked => {
+                    let Some((id, f)) = file_of(&win, "setup.exe") else {
+                        return fail("no executable card".into());
+                    };
+                    if f.state != "blocked" {
+                        return fail(format!("an executable reads {:?}", f.state));
+                    }
+                    win.invoke_file_clicked(id.as_str().into(), 0);
+                    go(Phase::Expired);
+                }
+                Phase::Expired => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_notice() != "BLOCKED: executable" || !win.get_notice_error() {
+                        return fail(format!(
+                            "clicking the executable says {:?}",
+                            win.get_notice()
+                        ));
+                    }
+                    let Some((id, f)) = file_of(&win, "old-photo.jpg") else {
+                        return fail("no expired picture card".into());
+                    };
+                    if f.state != "idle" {
+                        return fail(format!("an unloaded picture reads {:?}", f.state));
+                    }
+                    win.invoke_file_clicked(id.as_str().into(), 0);
+                    go(Phase::ExpiredWait);
+                }
+                Phase::ExpiredWait => {
+                    let Some((_, f)) = file_of(&win, "old-photo.jpg") else {
+                        return fail("no expired picture card".into());
+                    };
+                    if f.state == "failed" {
+                        if f.note != "FAILED - MEDIA EXPIRED" {
+                            return fail(format!("the expired picture says {:?}", f.note));
+                        }
+                        // Something is dragged over the window.
+                        shell.dragged(Drag::Over(files.join("hello.txt")));
+                        go(Phase::Hovering);
+                    } else if timed_out(6) {
+                        fail(format!("the expired picture reads {:?}", f.state));
+                    }
+                }
+                Phase::Hovering => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_dropping() || !win.get_drop_block().is_empty() {
+                        return fail(format!(
+                            "a drag shows the overlay: {} {:?}",
+                            win.get_dropping(),
+                            win.get_drop_block()
+                        ));
+                    }
+                    win.window().take_snapshot().expect("the overlay draws");
+                    shell.dragged(Drag::Dropped(files.join("hello.txt")));
+                    go(Phase::DroppedFile);
+                }
+                Phase::DroppedFile => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let cards = win.get_attachments();
+                    if win.get_dropping() || cards.row_count() != 1 {
+                        return fail(format!("a drop makes one card, not {}", cards.row_count()));
+                    }
+                    if cards
+                        .row_data(0)
+                        .is_none_or(|c| c.name != "hello.txt" || !c.error.is_empty())
+                    {
+                        return fail("the dropped file's card is wrong".into());
+                    }
+                    shell.dragged(Drag::Dropped(files.join("folder")));
+                    go(Phase::DroppedFolder);
+                }
+                Phase::DroppedFolder => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let cards = win.get_attachments();
+                    let bad = cards.row_data(1).map(|c| c.error.to_string());
+                    if bad.as_deref() != Some("NOT A FILE - folders cannot be sent") {
+                        return fail(format!("the folder's card says {bad:?}"));
+                    }
+                    win.window().take_snapshot().expect("the cards draw");
+                    // Enter is blocked while a card is red.
+                    win.invoke_send("with file".into());
+                    go(Phase::Refused);
+                }
+                Phase::Refused => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let sent = win
+                        .get_messages()
+                        .iter()
+                        .any(|r| r.mine && r.files.iter().any(|f| f.name == "hello.txt"));
+                    if sent || win.get_attachments().row_count() != 2 || !win.get_notice_error() {
+                        return fail("Enter went ahead with a red card".into());
+                    }
+                    win.invoke_attach_remove(1);
+                    go(Phase::Removed);
+                }
+                Phase::Removed => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_attachments().row_count() != 1 {
+                        return fail("the x did not remove the card".into());
+                    }
+                    win.invoke_send("with file".into());
+                    go(Phase::Question);
+                }
+                Phase::Question => {
+                    // A Teams file goes to your OneDrive: asked first.
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_prompt_title() != "Upload hello.txt to your OneDrive?" {
+                        return fail(format!("the question says {:?}", win.get_prompt_title()));
+                    }
+                    if win.get_attachments().row_count() != 1 {
+                        return fail("the card went before the question was answered".into());
+                    }
+                    win.invoke_prompt_accepted();
+                    go(Phase::Uploading);
+                }
+                Phase::Uploading => {
+                    // The file is a message of its own, going out, with its progress.
+                    let row = win
+                        .get_messages()
+                        .iter()
+                        .find(|r| r.mine && r.files.iter().any(|f| f.name == "hello.txt"));
+                    match row {
+                        Some(r) if r.state == "pending" && r.progress.starts_with("Uploading") => {
+                            if win.get_attachments().row_count() != 0 {
+                                return fail("the card stayed after Enter".into());
+                            }
+                            go(Phase::Uploaded);
+                        }
+                        _ if timed_out(5) => fail("no upload progress showed".into()),
+                        _ => {}
+                    }
+                }
+                Phase::Uploaded => {
+                    let row = win
+                        .get_messages()
+                        .iter()
+                        .find(|r| r.mine && r.files.iter().any(|f| f.name == "hello.txt"));
+                    match row {
+                        Some(r) if r.state.is_empty() => {
+                            // Its "more" button copies the text.
+                            *mine.borrow_mut() = r.id.to_string();
+                            win.invoke_message_menu_requested(r.id.clone(), 5.0, 5.0);
+                            go(Phase::MenuOpen);
+                        }
+                        _ if timed_out(6) => fail("the upload never finished".into()),
+                        _ => {}
+                    }
+                }
+                Phase::MenuOpen => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_menu_open() || win.get_menu_label() != "Message actions" {
+                        return fail("the more button opened no message menu".into());
+                    }
+                    win.invoke_menu_picked("copy".into());
                     go(Phase::Done);
+                }
+                Phase::Done => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if copied.borrow().as_slice() != ["with file"] {
+                        return fail(format!("copied {:?}", copied.borrow()));
+                    }
+                    if win.get_notice() != "Copied." {
+                        return fail(format!("the copy says {:?}", win.get_notice()));
+                    }
                     let _ = slint::quit_event_loop();
                 }
-                Phase::Done => {}
             }
         });
     }
     slint::run_event_loop().expect("the loop runs");
     drop(timer);
     rt.block_on(stop.run());
+    let _ = std::fs::remove_dir_all(&files);
     assert!(failures.borrow().is_empty(), "{:?}", failures.borrow());
     assert_eq!(phase.get(), Phase::Done);
 }

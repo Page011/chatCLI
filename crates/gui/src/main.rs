@@ -4,14 +4,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod attach;
 mod away;
 mod bind;
+mod clip;
 mod clock;
+mod dialog;
 mod driver;
 #[cfg(test)]
 mod e2e;
 mod emoji;
 mod markup;
+mod pics;
 mod prefs;
 mod qr;
 mod shot;

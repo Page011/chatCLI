@@ -8,11 +8,17 @@ use std::hash::{Hash, Hasher};
 use chatcli_client::chats;
 use chatcli_client::older::Older;
 use chatcli_client::state::{NetData, Receipts};
-use chatcli_core::model::{Capabilities, ChatMessage, ChatSummary, MessageState, Network, Status};
+use chatcli_core::media::is_blocked;
+use chatcli_core::model::{
+    Attachment, Capabilities, ChatKind, ChatMessage, ChatSummary, MediaKind, MessageState, Network,
+    Status,
+};
 use slint::StyledText;
 
+use crate::attach;
 use crate::clock::{Clock, Fmt};
 use crate::markup;
+use crate::pics::{Fetch, MediaKey, NetMedia, View};
 
 /// An sRGB colour.
 pub type Rgb = (u8, u8, u8);
@@ -150,10 +156,27 @@ pub struct ChatItem {
     pub hidden: bool,
     /// A heading row when not empty; every other field is then empty.
     pub section: &'static str,
+    /// Whose profile photo the row can show: a one-to-one WhatsApp chat is its person's id.
+    pub person: String,
+    /// The photo is loaded: it covers the initials.
+    pub photo: bool,
 }
 
-fn chat_item(c: &ChatSummary, clock: &Clock, fmt: Fmt) -> ChatItem {
+fn chat_item(
+    c: &ChatSummary,
+    clock: &Clock,
+    fmt: Fmt,
+    media: &NetMedia,
+    network: Network,
+) -> ChatItem {
+    let person = if network == Network::WhatsApp && c.kind == ChatKind::Direct {
+        c.id.clone()
+    } else {
+        String::new()
+    };
     ChatItem {
+        photo: !person.is_empty() && media.photos.get(&person).is_some(),
+        person,
         id: c.id.clone(),
         title: c.title.clone(),
         preview: c.last_preview.clone(),
@@ -166,7 +189,7 @@ fn chat_item(c: &ChatSummary, clock: &Clock, fmt: Fmt) -> ChatItem {
         mention: c.mentions > 0,
         muted: chats::is_muted(c, clock.now_ms),
         pinned: c.flags.pinned,
-        group: c.kind == chatcli_core::model::ChatKind::Group,
+        group: c.kind == ChatKind::Group,
         hidden: c.flags.hidden,
         section: "",
     }
@@ -174,7 +197,13 @@ fn chat_item(c: &ChatSummary, clock: &Clock, fmt: Fmt) -> ChatItem {
 
 /// The chat list: pinned chats under their own heading when there are any, hidden chats left
 /// out unless `show_hidden`. The data is already in order (`chats::sort_chats`).
-pub fn chat_items(data: &NetData, clock: &Clock, fmt: Fmt, show_hidden: bool) -> Vec<ChatItem> {
+pub fn chat_items(
+    data: &NetData,
+    clock: &Clock,
+    fmt: Fmt,
+    show_hidden: bool,
+    media: &NetMedia,
+) -> Vec<ChatItem> {
     let shown: Vec<&ChatSummary> = data
         .chats
         .iter()
@@ -193,7 +222,7 @@ pub fn chat_items(data: &NetData, clock: &Clock, fmt: Fmt, show_hidden: bool) ->
         if pinned > 0 && i == pinned {
             out.push(heading("Chats"));
         }
-        out.push(chat_item(c, clock, fmt));
+        out.push(chat_item(c, clock, fmt, media, data.network));
     }
     out
 }
@@ -258,10 +287,81 @@ impl Kind {
     }
 }
 
+/// One file or picture under a message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileView {
     pub name: String,
     pub meta: String,
+    /// A picture drawn in the message (a placeholder until it is loaded), not a plain file card.
+    pub picture: bool,
+    /// "idle", "downloading", "loading", "failed", "browser", "blocked", "ready" or "thumb".
+    pub state: &'static str,
+    /// The words under the name for that state.
+    pub note: String,
+    /// The loaded thumbnail and the size it is drawn at.
+    pub thumb: Option<(MediaKey, u32, u32)>,
+    /// A web address stands in for the download: "Open in browser" is offered.
+    pub browser: bool,
+}
+
+/// What the message rows are drawn against besides the messages: the clock and layout, and the
+/// downloads, pictures and photos held for the network.
+pub struct Look<'a> {
+    pub clock: &'a Clock,
+    pub fmt: Fmt,
+    pub media: &'a NetMedia,
+    /// `[media] inline_images`: off draws every picture as a plain file card.
+    pub inline: bool,
+}
+
+/// The card or picture for attachment `idx` of message `msg`.
+fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> FileView {
+    let key = MediaKey {
+        chat: chat.to_string(),
+        msg: msg.to_string(),
+        idx: u32::try_from(idx).unwrap_or(u32::MAX),
+    };
+    let item = look.media.get(&key);
+    let picture = a.kind == MediaKind::Image && look.inline;
+    let downloadable = !a.fetch_ref.is_empty() || a.open_url.is_some();
+    let thumb = look
+        .media
+        .thumbs
+        .get(&key)
+        .filter(|_| item.is_some_and(|i| i.view == View::Shown))
+        .map(|p| (key.clone(), p.w, p.h));
+    let (state, note, browser) = match item {
+        Some(i) => match (&i.fetch, &i.view) {
+            (Fetch::Downloading(_), _) => ("downloading", "Downloading...".to_string(), false),
+            (Fetch::Failed { reason, fallback }, _) if fallback.is_some() => {
+                ("browser", reason.clone(), true)
+            }
+            (Fetch::Failed { reason, .. }, _) => ("failed", format!("FAILED - {reason}"), false),
+            (_, View::Failed(reason)) => ("failed", reason.clone(), false),
+            (_, View::Decoding) => ("loading", "Loading preview...".to_string(), false),
+            (_, View::Shown) if thumb.is_some() => ("thumb", String::new(), false),
+            (Fetch::Ready(_), _) if i.opened => ("ready", "Opened".to_string(), false),
+            (Fetch::Ready(_), _) => ("ready", "Downloaded".to_string(), false),
+            _ => ("idle", String::new(), false),
+        },
+        None => ("idle", String::new(), false),
+    };
+    let (state, note) = if state == "idle" && is_blocked(a.name.as_deref(), a.mime.as_deref()) {
+        ("blocked", "BLOCKED - executable".to_string())
+    } else if state == "idle" && picture && downloadable {
+        ("idle", "Click to load".to_string())
+    } else {
+        (state, note)
+    };
+    FileView {
+        name: markup::file_name(a),
+        meta: markup::file_meta(a),
+        picture,
+        state,
+        note,
+        thumb,
+        browser,
+    }
 }
 
 /// One row of the conversation: a message, or a day line, the NEW line, or the top-of-list row.
@@ -294,7 +394,12 @@ pub struct MsgItem {
     /// "", "pending", "failed", "sent", "delivered" or "read".
     pub state: &'static str,
     pub fail_reason: String,
+    /// "Uploading 45%" while one of your files is on its way.
+    pub progress: String,
     pub files: Vec<FileView>,
+    /// Whose profile photo the avatar can show, and whether it is loaded.
+    pub person: String,
+    pub photo: bool,
 }
 
 fn row(kind: Kind, label: &str) -> MsgItem {
@@ -403,6 +508,7 @@ fn message_item(
     caps: Capabilities,
     selected: bool,
     cache: &mut BodyCache,
+    look: &Look,
 ) -> MsgItem {
     let deleted = matches!(m.state, MessageState::Deleted);
     let text = if deleted {
@@ -461,17 +567,18 @@ fn message_item(
             MessageState::Failed(reason) => reason.clone(),
             _ => String::new(),
         },
+        progress: String::new(),
         files: if deleted {
             Vec::new()
         } else {
             m.attachments
                 .iter()
-                .map(|a| FileView {
-                    name: markup::file_name(a),
-                    meta: markup::file_meta(a),
-                })
+                .enumerate()
+                .map(|(i, a)| file_view(a, &m.chat_id, &m.id, i, look))
                 .collect()
         },
+        person: m.sender_id.clone(),
+        photo: !m.sender_id.is_empty() && look.media.photos.get(&m.sender_id).is_some(),
     }
 }
 
@@ -483,10 +590,10 @@ pub fn message_items(
     chat_id: &str,
     new_from: Option<&str>,
     selected: Option<&str>,
-    clock: &Clock,
-    fmt: Fmt,
     cache: &mut BodyCache,
+    look: &Look,
 ) -> Vec<MsgItem> {
+    let (clock, fmt) = (look.clock, look.fmt);
     let Some(msgs) = data.messages.get(chat_id) else {
         return Vec::new();
     };
@@ -528,8 +635,15 @@ pub fn message_items(
             data.caps,
             selected == Some(m.id.as_str()),
             cache,
+            look,
         );
         item.time = clock.hm(m.ts, fmt);
+        // How far one of your files is on its way.
+        if item.state == "pending" {
+            if let Some(&(done, total)) = data.progress.get(&m.id) {
+                item.progress = attach::progress_text(done, total);
+            }
+        }
         out.push(item);
         prev = Some(m);
     }
@@ -614,16 +728,20 @@ mod tests {
         }
     }
 
+    /// The rows of chat `c` against a clock, the default layout and no downloads.
+    fn rows_with(d: &NetData, new_from: Option<&str>, media: &NetMedia) -> Vec<MsgItem> {
+        let c = clock();
+        let look = Look {
+            clock: &c,
+            fmt: Fmt::default(),
+            media,
+            inline: true,
+        };
+        message_items(d, "c", new_from, None, &mut BodyCache::default(), &look)
+    }
+
     fn rows(d: &NetData) -> Vec<MsgItem> {
-        message_items(
-            d,
-            "c",
-            None,
-            None,
-            &clock(),
-            Fmt::default(),
-            &mut BodyCache::default(),
-        )
+        rows_with(d, None, &NetMedia::default())
     }
 
     fn kinds(rows: &[MsgItem]) -> Vec<Kind> {
@@ -745,7 +863,7 @@ mod tests {
         let mut hidden = chat("h", 9);
         hidden.flags.hidden = true;
         d.chats = vec![pinned, chat("a", 5), hidden, chat("b", 4)];
-        let items = chat_items(&d, &clock(), Fmt::default(), false);
+        let items = chat_items(&d, &clock(), Fmt::default(), false, &NetMedia::default());
         let ids: Vec<(&str, &str)> = items.iter().map(|c| (c.section, c.id.as_str())).collect();
         assert_eq!(
             ids,
@@ -758,7 +876,7 @@ mod tests {
             ]
         );
         d.chats.remove(0);
-        let items = chat_items(&d, &clock(), Fmt::default(), false);
+        let items = chat_items(&d, &clock(), Fmt::default(), false, &NetMedia::default());
         assert!(items.iter().all(|c| c.section.is_empty()) && items.len() == 2);
     }
 
@@ -771,7 +889,7 @@ mod tests {
         c.kind = ChatKind::Group;
         c.flags.muted_until = Some(MUTE_FOREVER);
         d.chats = vec![c];
-        let item = &chat_items(&d, &clock(), Fmt::default(), false)[0];
+        let item = &chat_items(&d, &clock(), Fmt::default(), false, &NetMedia::default())[0];
         assert_eq!(
             (item.unread, item.mention, item.muted, item.group),
             (4, true, true, true)
@@ -824,15 +942,7 @@ mod tests {
                 msg("4", "Alex", T0 + 2000),
             ],
         );
-        let r = message_items(
-            &d,
-            "c",
-            Some("4"),
-            None,
-            &clock(),
-            Fmt::default(),
-            &mut BodyCache::default(),
-        );
+        let r = rows_with(&d, Some("4"), &NetMedia::default());
         assert_eq!(
             kinds(&r),
             [
@@ -996,7 +1106,15 @@ mod tests {
     }
 
     fn items_with(d: &NetData, selected: Option<&str>, cache: &mut BodyCache) -> Vec<MsgItem> {
-        message_items(d, "c", None, selected, &clock(), Fmt::default(), cache)
+        let c = clock();
+        let media = NetMedia::default();
+        let look = Look {
+            clock: &c,
+            fmt: Fmt::default(),
+            media: &media,
+            inline: true,
+        };
+        message_items(d, "c", None, selected, cache, &look)
             .into_iter()
             .filter(|x| x.kind == Kind::Msg)
             .collect()
@@ -1108,7 +1226,7 @@ mod tests {
         hidden.flags.hidden = true;
         d.chats = vec![hidden, chat("a", 5)];
         let ids = |show| {
-            chat_items(&d, &clock(), Fmt::default(), show)
+            chat_items(&d, &clock(), Fmt::default(), show, &NetMedia::default())
                 .into_iter()
                 .map(|c| (c.id, c.hidden))
                 .collect::<Vec<_>>()
@@ -1118,5 +1236,191 @@ mod tests {
             ids(true),
             [("h".to_string(), true), ("a".to_string(), false)]
         );
+    }
+
+    fn att(kind: MediaKind, name: &str, fetch: &str) -> Attachment {
+        Attachment {
+            kind,
+            name: Some(name.into()),
+            mime: None,
+            size: Some(2048),
+            fetch_ref: chatcli_core::model::FetchRef::new(fetch),
+            open_url: None,
+        }
+    }
+
+    fn card(a: &Attachment, media: &NetMedia, inline: bool) -> FileView {
+        let c = clock();
+        let look = Look {
+            clock: &c,
+            fmt: Fmt::default(),
+            media,
+            inline,
+        };
+        file_view(a, "c", "m", 0, &look)
+    }
+
+    fn key() -> MediaKey {
+        MediaKey {
+            chat: "c".into(),
+            msg: "m".into(),
+            idx: 0,
+        }
+    }
+
+    fn picture(w: u32, h: u32) -> crate::pics::Picture {
+        crate::pics::Picture {
+            w,
+            h,
+            px: slint::SharedPixelBuffer::new(w, h),
+        }
+    }
+
+    #[test]
+    fn a_picture_card_follows_its_download_and_preview() {
+        let img = att(MediaKind::Image, "sunset.png", "r");
+        let mut media = NetMedia::default();
+        let v = card(&img, &media, true);
+        assert_eq!(
+            (v.picture, v.state, v.note.as_str()),
+            (true, "idle", "Click to load")
+        );
+        assert_eq!(v.meta, "PNG  2 KB");
+
+        media.entry(key()).fetch = Fetch::Downloading(crate::pics::Then::View);
+        let v = card(&img, &media, true);
+        assert_eq!(
+            (v.state, v.note.as_str()),
+            ("downloading", "Downloading...")
+        );
+
+        media.entry(key()).fetch = Fetch::Ready("C:/cache/x.png".into());
+        media.entry(key()).view = View::Decoding;
+        let v = card(&img, &media, true);
+        assert_eq!(
+            (v.state, v.note.as_str()),
+            ("loading", "Loading preview...")
+        );
+
+        media.thumbs.insert(key(), picture(360, 203));
+        media.entry(key()).view = View::Shown;
+        let v = card(&img, &media, true);
+        assert_eq!(v.state, "thumb");
+        assert_eq!(v.thumb.as_ref().map(|t| (t.1, t.2)), Some((360, 203)));
+
+        // A picture that was pushed out of the cache is never drawn as a blank.
+        let mut gone = NetMedia::default();
+        gone.entry(key()).fetch = Fetch::Ready("C:/cache/x.png".into());
+        gone.entry(key()).view = View::Shown;
+        let v = card(&img, &gone, true);
+        assert!(v.thumb.is_none() && v.state != "thumb", "{:?}", v.state);
+
+        media.entry(key()).view = View::Failed("IMAGE TOO LARGE".into());
+        let v = card(&img, &media, true);
+        assert_eq!((v.state, v.note.as_str()), ("failed", "IMAGE TOO LARGE"));
+    }
+
+    #[test]
+    fn a_failed_download_says_why_and_a_web_address_offers_the_browser() {
+        let file = att(MediaKind::Document, "report.docx", "r");
+        let mut media = NetMedia::default();
+        media.entry(key()).fetch = Fetch::Failed {
+            reason: "MEDIA EXPIRED".into(),
+            fallback: None,
+        };
+        let v = card(&file, &media, true);
+        assert_eq!(
+            (v.state, v.note.as_str(), v.browser),
+            ("failed", "FAILED - MEDIA EXPIRED", false)
+        );
+        media.entry(key()).fetch = Fetch::Failed {
+            reason: "FILE: open in browser".into(),
+            fallback: Some("https://files.example.invalid/r".into()),
+        };
+        let v = card(&file, &media, true);
+        assert_eq!(
+            (v.state, v.note.as_str(), v.browser),
+            ("browser", "FILE: open in browser", true)
+        );
+    }
+
+    #[test]
+    fn a_downloaded_file_reads_opened_and_an_executable_reads_blocked() {
+        let file = att(MediaKind::Document, "notes.txt", "r");
+        let mut media = NetMedia::default();
+        let v = card(&file, &media, true);
+        assert_eq!((v.picture, v.state, v.note.as_str()), (false, "idle", ""));
+        media.entry(key()).fetch = Fetch::Ready("C:/cache/n.txt".into());
+        assert_eq!(card(&file, &media, true).note, "Downloaded");
+        media.entry(key()).opened = true;
+        assert_eq!(card(&file, &media, true).note, "Opened");
+        let exe = att(MediaKind::Document, "setup.exe", "r");
+        let v = card(&exe, &NetMedia::default(), true);
+        assert_eq!(
+            (v.state, v.note.as_str()),
+            ("blocked", "BLOCKED - executable")
+        );
+    }
+
+    #[test]
+    fn inline_pictures_off_draws_a_picture_as_a_plain_file_card() {
+        let img = att(MediaKind::Image, "sunset.png", "r");
+        let v = card(&img, &NetMedia::default(), false);
+        assert_eq!((v.picture, v.note.as_str()), (false, ""));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_downloaded_does_not_invite_a_click() {
+        // Your own file still going out has nothing to fetch yet.
+        let img = att(MediaKind::Image, "mine.png", "");
+        let v = card(&img, &NetMedia::default(), true);
+        assert_eq!(v.note, "");
+    }
+
+    #[test]
+    fn a_message_going_out_shows_its_upload_progress() {
+        let mut d = data();
+        let mut m = msg("p", "You", T0);
+        m.state = MessageState::Pending;
+        m.attachments = vec![att(MediaKind::Document, "a.pdf", "")];
+        d.messages.insert("c".into(), vec![m]);
+        d.progress.insert("p".into(), (45, 100));
+        let items = |d: &NetData| {
+            rows(d)
+                .into_iter()
+                .filter(|r| r.kind == Kind::Msg)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(items(&d)[0].progress, "Uploading 45%");
+        // Before the first progress event, and once the send is confirmed, there is none.
+        d.progress.clear();
+        assert_eq!(items(&d)[0].progress, "");
+        d.progress.insert("p".into(), (45, 100));
+        d.messages.get_mut("c").unwrap()[0].state = MessageState::Sent;
+        assert_eq!(items(&d)[0].progress, "");
+    }
+
+    #[test]
+    fn a_loaded_photo_marks_its_sender_and_a_direct_whatsapp_chat() {
+        let mut d = data();
+        d.messages.insert("c".into(), vec![msg("1", "Alex", T0)]);
+        d.chats = vec![chat("alex@s.whatsapp.net", T0)];
+        let mut media = NetMedia::default();
+        let r = &rows_with(&d, None, &media)[2];
+        assert_eq!((r.person.as_str(), r.photo), ("alex", false));
+        media.photos.insert("alex".into(), picture(96, 96));
+        media
+            .photos
+            .insert("alex@s.whatsapp.net".into(), picture(96, 96));
+        assert!(rows_with(&d, None, &media)[2].photo);
+        let items = chat_items(&d, &clock(), Fmt::default(), false, &media);
+        assert_eq!(
+            (items[0].person.as_str(), items[0].photo),
+            ("alex@s.whatsapp.net", true)
+        );
+        // A group has no person to show; Teams ids are not people.
+        d.chats[0].kind = ChatKind::Group;
+        let items = chat_items(&d, &clock(), Fmt::default(), false, &media);
+        assert_eq!((items[0].person.as_str(), items[0].photo), ("", false));
     }
 }

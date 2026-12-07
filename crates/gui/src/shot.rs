@@ -1,17 +1,18 @@
 //! `CHATCLI_GUI_SHOT=<prefix>` with `--demo`: signs the demo's Teams in, opens its first chat,
 //! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
-//! for each scene (the chat, the Teams settings, Appearance, the emoji picker, the switcher),
+//! for each scene (the chat, its pictures and files, files waiting in the message box, a file
+//! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher),
 //! then quits. For looking at the window without a screen grab.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chatcli_core::model::{MessageState, Network};
 use slint::{ComponentHandle, Timer, TimerMode};
 
-use crate::app::{GuiApp, MsgAction};
+use crate::app::{GuiApp, MsgAction, Out};
 use crate::driver::Shell;
 use crate::prefs::Page;
 use crate::ui::{MainWindow, Theme};
@@ -24,7 +25,20 @@ const SETTLE: Duration = Duration::from_millis(1_200);
 const DRAW: Duration = Duration::from_millis(700);
 const GIVE_UP: Duration = Duration::from_secs(60);
 
-const SCENES: [&str; 5] = ["chat", "teams", "appearance", "picker", "switcher"];
+const SCENES: [&str; 8] = [
+    "chat",
+    "files",
+    "cards",
+    "drop",
+    "teams",
+    "appearance",
+    "picker",
+    "switcher",
+];
+
+/// The scenes that wait for a download first (the demo answers after 0.7 s).
+const SLOW: [&str; 1] = ["files"];
+const SLOW_DRAW: Duration = Duration::from_millis(2_200);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -56,16 +70,63 @@ fn save(window: &MainWindow, path: PathBuf) {
 
 /// Closes whatever a scene opened.
 fn clear(app: &mut GuiApp) {
+    app.hover_end();
+    while !app.cards_view().is_empty() {
+        app.remove_card(0);
+    }
     app.picker_close();
     app.switcher_close();
     app.menu_close();
     app.set_settings_open(false);
 }
 
+/// The message of the demo chat that has a file called `name`.
+fn message_with(app: &GuiApp, name: &str) -> Option<String> {
+    app.ns(Network::Teams)
+        .data
+        .messages
+        .get(CHAT)?
+        .iter()
+        .find(|m| {
+            m.attachments
+                .iter()
+                .any(|a| a.name.as_deref() == Some(name))
+        })
+        .map(|m| m.id.clone())
+}
+
+/// Three files for the message box: a good one, one over the network's limit and a folder.
+fn make_files(dir: &Path) -> Vec<PathBuf> {
+    let _ = std::fs::create_dir_all(dir.join("Site photos"));
+    let report = dir.join("Quarterly report.pdf");
+    let video = dir.join("Factory walkthrough.mov");
+    let made = std::fs::write(&report, vec![b'x'; 184 * 1024])
+        .and_then(|()| std::fs::File::create(&video).and_then(|f| f.set_len(150 * 1024 * 1024)));
+    if let Err(e) = made {
+        eprintln!("could not make the sample files: {e}");
+    }
+    vec![report, video, dir.join("Site photos")]
+}
+
 /// Opens scene `name` in the app.
-fn setup(app: &mut GuiApp, name: &str) {
+fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
     clear(app);
+    let mut out = Out::new();
     match name {
+        "files" => {
+            // The picture loads, the expired one fails, the text file is downloaded and opened,
+            // the OneDrive file offers the browser, and the executable stays refused.
+            for file in ["sunset.png", "old-photo.jpg", "notes.txt", "report.docx"] {
+                if let Some(id) = message_with(app, file) {
+                    out.extend(app.file_clicked(Network::Teams, &id, 0));
+                }
+            }
+        }
+        "cards" => app.attach_paths(make_files(files)),
+        "drop" => {
+            let good = files.join("Quarterly report.pdf");
+            app.hover_file(good);
+        }
         "teams" => {
             app.set_page(Page::Teams);
             app.set_settings_open(true);
@@ -97,6 +158,7 @@ fn setup(app: &mut GuiApp, name: &str) {
         }
         _ => {}
     }
+    out
 }
 
 pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
@@ -107,6 +169,7 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
     let began = Instant::now();
     let timer = Rc::new(Timer::default());
     let keep = timer.clone();
+    let files = std::env::temp_dir().join(format!("chatcli-gui-shot-{}", std::process::id()));
     timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
         let _keep = &keep;
         let Some(win) = window.upgrade() else { return };
@@ -150,14 +213,16 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
             Step::Setup => {
                 let which = SCENES[scene.get()];
                 theme.set_mode("dark".into());
-                shell.act(|app| {
-                    setup(app, which);
-                    Vec::new()
-                });
+                shell.act(|app| setup(app, which, &files));
                 next(Step::Dark);
             }
             Step::Dark => {
-                if since.get().elapsed() > DRAW {
+                let wait = if SLOW.contains(&SCENES[scene.get()]) {
+                    SLOW_DRAW
+                } else {
+                    DRAW
+                };
+                if since.get().elapsed() > wait {
                     save(&win, name(&format!("-{}-dark.png", SCENES[scene.get()])));
                     theme.set_mode("light".into());
                     next(Step::Light);
@@ -168,6 +233,7 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                     save(&win, name(&format!("-{}-light.png", SCENES[scene.get()])));
                     scene.set(scene.get() + 1);
                     if scene.get() == SCENES.len() {
+                        let _ = std::fs::remove_dir_all(&files);
                         let _ = slint::quit_event_loop();
                     } else {
                         next(Step::Setup);

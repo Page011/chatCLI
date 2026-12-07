@@ -9,6 +9,7 @@
 //! sign-in panel or settings) is on screen.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chatcli_core::config::{Config, TeamsField};
@@ -25,15 +26,19 @@ use chatcli_core::settings::Settings;
 use chatcli_core::store::Store;
 use chatcli_core::{limits, log};
 
+use crate::attach::Card;
 use crate::clock::{Clock, Fmt};
 use crate::emoji;
+use crate::pics::NetMedia;
 use crate::prefs::{Id, Page};
 use crate::view;
 
 mod chatlist;
+mod media;
 mod message;
 mod settings;
 
+pub use media::{CardItem, Decode, DecodeJob, OpenJob};
 pub use message::MsgAction;
 pub use settings::{Files, TeamsView};
 
@@ -97,6 +102,19 @@ enum Prompt {
         url: String,
     },
     SignOut(Network),
+    /// Files about to go out that need a word first: an executable, or Teams files that
+    /// are uploaded to your OneDrive.
+    SendFiles {
+        network: Network,
+        chat_id: String,
+        /// The first file the question is about.
+        first: String,
+        count: usize,
+        executables: usize,
+        onedrive: bool,
+        /// What was in the box when Enter was pressed: the first file's caption.
+        caption: String,
+    },
     /// Teams setup values that replace an ID: saving signs Teams out.
     TeamsSetup {
         changes: Vec<(TeamsField, Option<String>)>,
@@ -121,6 +139,10 @@ pub struct NetState {
     sel_dir: i32,
     /// A reply or an edit waiting in a chat's message box.
     targets: HashMap<String, Target>,
+    /// Files chosen for a chat's next message.
+    cards: HashMap<String, Vec<Card>>,
+    /// Downloads, pictures and profile photos.
+    pub media: NetMedia,
     /// Moves when something the message rows show changes (a message, the selection, what the
     /// network can do, the layout settings): the window rebuilds the rows only then.
     pub msgs_rev: u64,
@@ -140,6 +162,8 @@ impl NetState {
             sel_msg: None,
             sel_dir: 0,
             targets: HashMap::new(),
+            cards: HashMap::new(),
+            media: NetMedia::default(),
             msgs_rev: 0,
         }
     }
@@ -214,6 +238,19 @@ pub struct GuiApp {
     config: Option<Config>,
     teams_form: TeamsForm,
     demo: bool,
+    /// The media cache folder: a path an event gives that is not inside it is refused.
+    media_root: Option<PathBuf>,
+    /// Files being dragged over the window.
+    hovered: Vec<PathBuf>,
+    /// Pictures to decode, files to open, text to copy and clipboard pictures to delete: queued
+    /// for the driver, which does them and answers.
+    decodes: Vec<DecodeJob>,
+    open_files: Vec<OpenJob>,
+    copy: Option<(Network, String)>,
+    trash: Vec<PathBuf>,
+    /// Client id of a send -> the clipboard picture it carries, deleted when the send is over.
+    temp_for: HashMap<String, PathBuf>,
+    media_sig: Option<media::MediaSig>,
     /// Bumped when the message box should take the keyboard focus back.
     pub focus_epoch: u64,
     /// Bumped when the message box must take its text from the app (a chat was opened, a
@@ -265,6 +302,14 @@ impl GuiApp {
             config: Some(Config::default()),
             teams_form: TeamsForm::default(),
             demo: false,
+            media_root: None,
+            hovered: Vec::new(),
+            decodes: Vec::new(),
+            open_files: Vec::new(),
+            copy: None,
+            trash: Vec::new(),
+            temp_for: HashMap::new(),
+            media_sig: None,
             focus_epoch: 0,
             draft_epoch: 0,
             pin_epoch: 0,
@@ -289,6 +334,7 @@ impl GuiApp {
             config,
         );
         app.demo = ctx.demo;
+        app.media_root = Some(ctx.media.root().to_path_buf());
         app.recents = ctx
             .store
             .recent_emoji(emoji::RECENT_MAX as u32)
@@ -592,6 +638,12 @@ impl GuiApp {
             }
             | Event::SendProgress {
                 network, chat_id, ..
+            }
+            | Event::MediaReady {
+                network, chat_id, ..
+            }
+            | Event::MediaFailed {
+                network, chat_id, ..
             } => Some((*network, Some(chat_id.clone()))),
             Event::Message(m) | Event::MessageChanged(m) => {
                 Some((m.network, Some(m.chat_id.clone())))
@@ -599,9 +651,9 @@ impl GuiApp {
             Event::MessageConfirmed { message, .. } => {
                 Some((message.network, Some(message.chat_id.clone())))
             }
-            Event::Capabilities { network, .. } | Event::Status(network, _) => {
-                Some((*network, None))
-            }
+            Event::Capabilities { network, .. }
+            | Event::Status(network, _)
+            | Event::Avatar { network, .. } => Some((*network, None)),
             _ => None,
         };
         match ev {
@@ -658,6 +710,7 @@ impl GuiApp {
             }
             Event::MessageConfirmed { client_id, message } => {
                 let n = message.network;
+                self.release_send(&client_id);
                 self.ns_mut(n).data.apply_confirmed(&client_id, message);
             }
             Event::MessageFailed {
@@ -666,6 +719,7 @@ impl GuiApp {
                 client_id,
                 error,
             } => {
+                self.release_send(&client_id);
                 self.ns_mut(network)
                     .data
                     .apply_failed(&chat_id, &client_id, &error);
@@ -731,11 +785,28 @@ impl GuiApp {
                 .ns_mut(network)
                 .data
                 .apply_receipts(chat_id, read, delivered, since),
-            // Photos, group members and downloaded files have no place in the window yet.
-            Event::Avatar { .. }
-            | Event::Members { .. }
-            | Event::MediaReady { .. }
-            | Event::MediaFailed { .. } => {}
+            Event::Avatar {
+                network,
+                person_id,
+                path,
+            } => self.avatar_answer(network, person_id, path),
+            Event::MediaReady {
+                network,
+                chat_id,
+                message_id,
+                index,
+                path,
+            } => self.media_ready(network, chat_id, message_id, index, path),
+            Event::MediaFailed {
+                network,
+                chat_id,
+                message_id,
+                index,
+                reason,
+                fallback_url,
+            } => self.media_failed(network, chat_id, message_id, index, reason, fallback_url),
+            // Group members have no place in the window yet.
+            Event::Members { .. } => {}
         }
         if let Some((n, chat)) = touched {
             self.ns_mut(n).msgs_rev += 1;
@@ -822,6 +893,15 @@ impl GuiApp {
         // While editing, Enter saves the edit instead of sending a new message.
         if matches!(self.ns(n).targets.get(&chat_id), Some(Target::Edit { .. })) {
             return self.send_edit(n, chat_id, text);
+        }
+        // Files waiting in the box go out with the text as their caption.
+        if self
+            .ns(n)
+            .cards
+            .get(&chat_id)
+            .is_some_and(|c| !c.is_empty())
+        {
+            return self.send_cards(n, chat_id, text);
         }
         if text.is_empty() {
             return Vec::new();
@@ -940,6 +1020,9 @@ impl GuiApp {
             ns.msgs_rev += 1;
         }
         if let Command::Send {
+            chat_id, client_id, ..
+        }
+        | Command::SendMedia {
             chat_id, client_id, ..
         } = cmd
         {

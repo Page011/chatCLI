@@ -36,21 +36,30 @@ export component Icon inherits Path {
 }
 
 // Initials on a solid square in the person's colour (white text >= 4.5:1 on every colour in
-// the palette). The same corner radius as everything else.
+// the palette), or their photo when it is loaded. The same corner radius as everything else.
 export component Avatar inherits Rectangle {
     in property <string> initials;
     in property <color> tint: Theme.accent-solid;
     in property <length> size: 32px;
+    in property <image> photo;
+    in property <bool> has-photo;
     width: size;
     height: size;
     border-radius: min(Theme.radius, size / 2);
     background: tint;
+    clip: has-photo;
     accessible-role: none;
-    Text {
+    if !has-photo: Text {
         text: initials;
         color: #ffffff;
         font-size: size * 0.4;
         font-weight: 600;
+    }
+    if has-photo: Image {
+        source: photo;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
     }
 }
 

@@ -26,6 +26,8 @@ export struct ChatRow {
     group: bool,
     hidden: bool,       // shown only while "show hidden chats" is on
     section: string,    // a heading row when not empty: "Pinned", "Chats"
+    photo: image,       // the person's profile photo, when it is loaded
+    has-photo: bool,
 }
 
 // A file waiting in the message box: picked with +, pasted, or dropped on the window.
@@ -35,10 +37,17 @@ export struct Attachment {
     error: string,      // "" or why it cannot be sent: "TOO BIG - max 100 MB"
 }
 
-// A file attached to a message: its name and what kind and how big it is.
+// A file or picture attached to a message.
 export struct FileCard {
     name: string,
     meta: string,       // "PDF  184 KB"
+    picture: bool,      // a picture: drawn in the message once it is loaded
+    state: string,      // "idle", "downloading", "loading", "failed", "browser", "blocked", "ready", "thumb"
+    note: string,       // the words for that state: "Downloading...", "FAILED - MEDIA EXPIRED"
+    thumb: image,
+    thumb-w: int,       // the size the loaded picture is drawn at, in logical pixels
+    thumb-h: int,
+    browser: bool,      // "Open in browser" is offered
 }
 
 export struct Reaction {
@@ -70,7 +79,10 @@ export struct MsgRow {
     edited: bool,
     state: string,      // "", "pending", "failed", "sent", "delivered", "read"
     fail-reason: string,
+    progress: string,   // "Uploading 45%" while one of your files is on its way
     files: [FileCard],
+    photo: image,       // the sender's profile photo, when it is loaded
+    has-photo: bool,
 }
 
 // One row of the quick switcher: a heading, a chat or a command.

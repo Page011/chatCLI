@@ -5,7 +5,8 @@
 
 /// The session is away when it is not the active one (disconnected, shadowing, idle in the
 /// logon screen) or when it is locked. A lock flag that cannot be read counts as unlocked: a
-/// working connect state alone then decides.
+/// working connect state alone then decides. Only Windows asks; the tests run it everywhere.
+#[cfg(any(windows, test))]
 pub fn away(active: bool, locked: Option<bool>) -> bool {
     !active || locked == Some(true)
 }

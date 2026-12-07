@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icon, Avatar, IconButton } from "parts.slint";
-import { MsgRow, Reaction, Attachment } from "data.slint";
+import { MsgRow, Reaction, Attachment, FileCard } from "data.slint";
 import { ListView } from "std-widgets.slint";
 
 component ReactionChip inherits Rectangle {
@@ -33,6 +33,83 @@ component ReactionChip inherits Rectangle {
     ta := TouchArea { enabled: root.clickable; clicked => { root.clicked(); } }
 }
 
+// A file or picture under a message: a card with its state in words, or the picture itself once
+// it is loaded. A click loads, downloads or opens it; a failure says why in red, and a file with
+// only a web address offers the browser.
+component FileItem inherits Rectangle {
+    in property <FileCard> f;
+    callback clicked();
+    callback browser();
+    property <bool> bad: f.state == "failed";
+    property <string> line: f.state == "failed" || f.state == "blocked" || f.state == "browser" ? f.note
+        : f.note != "" ? f.meta + "  -  " + f.note : f.meta;
+    height: f.state == "thumb" ? f.thumb-h * 1px : 48px;
+    max-width: f.state == "thumb" ? f.thumb-w * 1px : f.browser ? 460px : 340px;
+    if f.state == "thumb": Rectangle {
+        border-radius: Theme.radius;
+        clip: true;
+        accessible-role: button;
+        accessible-label: "Picture " + f.name + ", " + f.meta + ". Click to open";
+        accessible-action-default => { root.clicked(); }
+        Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: contain; }
+        Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    }
+    if f.state != "thumb": Rectangle {
+        border-radius: Theme.radius;
+        background: ta.has-hover ? Theme.hover : Theme.raised;
+        border-width: 1px;
+        border-color: root.bad ? Theme.danger : Theme.border;
+        accessible-role: button;
+        accessible-label: f.name + ", " + root.line;
+        accessible-action-default => { root.clicked(); }
+        ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+        HorizontalLayout {
+            padding: Theme.s2;
+            spacing: Theme.s3;
+            Rectangle {
+                width: 32px;
+                border-radius: Theme.radius;
+                background: Theme.hover;
+                border-width: 1px;
+                border-color: Theme.border;
+                Icon {
+                    kind: root.bad ? "alert" : f.state == "downloading" || f.state == "loading" ? "clock" : "file";
+                    tint: root.bad ? Theme.danger-text : Theme.text-dim;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: f.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; }
+                Text {
+                    text: root.line;
+                    font-size: Theme.fs-xs;
+                    font-weight: root.bad ? 600 : 400;
+                    color: root.bad ? Theme.danger-text : Theme.text-faint;
+                    overflow: elide;
+                }
+            }
+            if f.browser: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 26px;
+                    width: bt.preferred-width + 20px;
+                    border-radius: Theme.radius;
+                    background: bta.has-hover ? Theme.selected : Theme.hover;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    accessible-role: button;
+                    accessible-label: "Open " + f.name + " in the browser";
+                    accessible-action-default => { root.browser(); }
+                    bt := Text { text: "Open in browser"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text; }
+                    bta := TouchArea { mouse-cursor: pointer; clicked => { root.browser(); } }
+                }
+            }
+        }
+    }
+}
+
 component MessageItem inherits VerticalLayout {
     in property <MsgRow> m;
     callback link(string);
@@ -40,6 +117,11 @@ component MessageItem inherits VerticalLayout {
     // A toolbar button: the message id and "react", "reply", "edit" or "delete".
     callback action(string, string);
     callback react(string, string);
+    // A click on a picture or file of this message: its id and which attachment.
+    callback file-clicked(string, int);
+    callback file-browser(string, int);
+    // The "more" button: the message id and where its menu opens.
+    callback more(string, length, length);
     // The row asks to be scrolled into view: its top and height in window coordinates.
     callback reveal(length, length);
     // The pointer is on this message (its id), or left it (empty).
@@ -131,7 +213,7 @@ component MessageItem inherits VerticalLayout {
             Rectangle {
                 width: 32px;
                 horizontal-stretch: 0;
-                if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; size: 32px; }
+                if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px; }
                 if !m.head: Text {
                     y: 3px;
                     text: m.time;
@@ -180,32 +262,10 @@ component MessageItem inherits VerticalLayout {
                     selectable: true;
                     link-clicked(u) => { root.link(u); }
                 }
-                for f in m.files: Rectangle {
-                    height: 48px;
-                    max-width: 340px;
-                    border-radius: Theme.radius;
-                    background: Theme.raised;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    accessible-role: text;
-                    accessible-label: f.name + ", " + f.meta;
-                    HorizontalLayout {
-                        padding: Theme.s2;
-                        spacing: Theme.s3;
-                        Rectangle {
-                            width: 32px;
-                            border-radius: Theme.radius;
-                            background: Theme.hover;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            Icon { kind: "file"; tint: Theme.text-dim; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Text { text: f.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; }
-                            Text { text: f.meta; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; }
-                        }
-                    }
+                for f[fi] in m.files: FileItem {
+                    f: f;
+                    clicked => { root.file-clicked(m.id, fi); }
+                    browser => { root.file-browser(m.id, fi); }
                 }
                 if m.reactions.length > 0 || m.edited || m.state != "": HorizontalLayout {
                     spacing: Theme.s1;
@@ -219,7 +279,7 @@ component MessageItem inherits VerticalLayout {
                     if m.state == "pending": HorizontalLayout {
                         spacing: 4px;
                         Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
-                        Text { text: "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                        Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; }
                     }
                     if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; }
                     if m.state == "delivered": HorizontalLayout {
@@ -247,8 +307,8 @@ component MessageItem inherits VerticalLayout {
             y: 2px;
             width: tb.preferred-width + 4px;
             height: 28px;
-            visible: parent.hot && (m.can-react || m.can-reply || m.can-edit || m.can-delete);
-            property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered;
+            visible: parent.hot;
+            property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered || b-more.hovered;
             border-radius: Theme.radius;
             background: Theme.raised;
             border-width: 1px;
@@ -292,6 +352,12 @@ component MessageItem inherits VerticalLayout {
                     size: 26px;
                     clicked => { root.action(m.id, "delete"); }
                 }
+                b-more := IconButton {
+                    icon: "more";
+                    label: "More (copy)";
+                    size: 26px;
+                    clicked => { root.more(m.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                }
             }
         }
     }
@@ -300,8 +366,9 @@ component MessageItem inherits VerticalLayout {
 // One file waiting to be sent, inside the message box. A file that cannot go says why, in red.
 component AttachmentCard inherits Rectangle {
     in property <Attachment> a;
+    callback removed();
     height: 44px;
-    width: 232px;
+    width: 290px;
     border-radius: Theme.radius;
     background: Theme.raised;
     border-width: 1px;
@@ -332,7 +399,7 @@ component AttachmentCard inherits Rectangle {
                 overflow: elide;
             }
         }
-        VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Remove " + a.name; size: 24px; } }
+        VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Remove " + a.name; size: 24px; clicked => { root.removed(); } } }
     }
 }
 
@@ -348,6 +415,8 @@ component MessageInput inherits Rectangle {
     // Up in an empty box: select the newest message.
     callback up();
     callback escape();
+    // Ctrl+V: the window looks at the clipboard for a picture; the box pastes text itself.
+    callback paste();
     out property <bool> has-focus: input.has-focus;
     public function focus-input() { input.focus(); }
     // A 6 px margin above and below the text lets one line sit level with the send button.
@@ -379,6 +448,10 @@ component MessageInput inherits Rectangle {
                     root.escape();
                     return accept;
                 }
+                if (e.text == "v" && e.modifiers.control) {
+                    root.paste();
+                    return reject;
+                }
                 reject
             }
             // Keep the line with the cursor in view when the text is taller than the box.
@@ -399,6 +472,56 @@ component MessageInput inherits Rectangle {
         color: Theme.text-faint;
         font-size: Theme.fs-body;
         overflow: elide;
+    }
+}
+
+// Over a pane while a file is dragged across the window: where it will go, or why it cannot.
+// A refusal leads with an uppercase word and is drawn in the warning colour, never red.
+export component DropOverlay inherits Rectangle {
+    in property <string> title;
+    // Why a drop cannot attach ("" when it can).
+    in property <string> block;
+    background: Theme.main.with-alpha(0.92);
+    accessible-role: text;
+    accessible-label: root.block != "" ? root.block : root.title != "" ? "Drop to attach to " + root.title : "Drop to attach";
+    // The drop zone: the whole pane, outlined.
+    Rectangle {
+        x: Theme.s3;
+        y: Theme.s3;
+        width: parent.width - 2 * Theme.s3;
+        height: parent.height - 2 * Theme.s3;
+        border-radius: Theme.radius;
+        border-width: 2px;
+        border-color: root.block != "" ? Theme.warn : Theme.accent;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                kind: root.block != "" ? "alert" : "file";
+                width: 28px;
+                height: 28px;
+                tint: root.block != "" ? Theme.warn : Theme.accent;
+            }
+        }
+        Text {
+            text: root.block != "" ? root.block : "Drop to attach";
+            font-size: Theme.fs-xl;
+            font-weight: 600;
+            letter-spacing: -0.2px;
+            color: root.block != "" ? Theme.warn : Theme.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.block == "" && root.title != "": Text {
+            text: "Adds to your message to " + root.title + ". Nothing sends until you press Enter.";
+            font-size: Theme.fs-md;
+            color: Theme.text-dim;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -426,6 +549,8 @@ export component Conversation inherits Rectangle {
     in property <bool> dropping;
     // Why a drop cannot attach here ("" when it can).
     in property <string> drop-block;
+    // The system's file picker exists: the + button is shown.
+    in property <bool> can-pick;
     out property <bool> has-focus: input.has-focus;
     out property <bool> at-bottom: list.content-y <= list.visible-height - list.content-height + 2px;
     callback link(string);
@@ -434,6 +559,12 @@ export component Conversation inherits Rectangle {
     callback older();
     callback action(string, string);
     callback react(string, string);
+    callback file-clicked(string, int);
+    callback file-browser(string, int);
+    callback more(string, length, length);
+    callback attach-pick();
+    callback attach-remove(int);
+    callback paste();
     callback select-up();
     callback select-move(int);
     callback select-exit();
@@ -489,6 +620,7 @@ export component Conversation inherits Rectangle {
             if (e.text == "e") { root.action(root.selected, "react"); return accept; }
             if (e.text == "c") { root.action(root.selected, "edit"); return accept; }
             if (e.text == "x" || e.text == Key.Delete) { root.action(root.selected, "delete"); return accept; }
+            if (e.text == "y") { root.action(root.selected, "copy"); return accept; }
             reject
         }
     }
@@ -506,7 +638,7 @@ export component Conversation inherits Rectangle {
     Timer {
         interval: 400ms;
         running: root.anchoring;
-        triggered => { root.anchoring = false; }
+        triggered => { root.anchoring = false; root.last-height = list.content-height; }
     }
     background: Theme.main;
     VerticalLayout {
@@ -535,6 +667,9 @@ export component Conversation inherits Rectangle {
                     older => { root.older(); }
                     action(id, word) => { root.action(id, word); }
                     react(id, emoji) => { root.react(id, emoji); }
+                    file-clicked(id, i) => { root.file-clicked(id, i); }
+                    file-browser(id, i) => { root.file-browser(id, i); }
+                    more(id, x, y) => { root.more(id, x, y); }
                     reveal(top, height) => { root.reveal(top, height); }
                     hovering(id) => { root.hovered-id = id; }
                 }
@@ -549,9 +684,14 @@ export component Conversation inherits Rectangle {
                 changed content-y => {
                     if (!root.anchoring) {
                         root.last-y = self.content-y;
-                        root.stick = root.at-bottom;
-                        if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
-                            root.older();
+                        // A row that grew or shrank (a picture loaded) moves the offset before
+                        // the height is taken in below: that is the layout, not a reader
+                        // scrolling away, and it must not end the following of the newest message.
+                        if (self.content-height == root.last-height) {
+                            root.stick = root.at-bottom;
+                            if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
+                                root.older();
+                            }
                         }
                     }
                 }
@@ -616,7 +756,7 @@ export component Conversation inherits Rectangle {
                         padding-bottom: 0px;
                         spacing: Theme.s2;
                         alignment: start;
-                        for a in root.attachments: AttachmentCard { a: a; }
+                        for a[i] in root.attachments: AttachmentCard { a: a; removed => { root.attach-remove(i); } }
                     }
                     HorizontalLayout {
                         padding-left: Theme.s3;
@@ -624,6 +764,10 @@ export component Conversation inherits Rectangle {
                         padding-top: 9px;
                         padding-bottom: 9px;
                         spacing: Theme.s2;
+                        if root.can-pick: VerticalLayout {
+                            alignment: end;
+                            IconButton { icon: "plus"; label: "Attach files (Ctrl+O)"; size: 30px; clicked => { root.attach-pick(); } }
+                        }
                         input := MessageInput {
                             horizontal-stretch: 1;
                             text <=> root.draft;
@@ -633,6 +777,7 @@ export component Conversation inherits Rectangle {
                             edited(t) => { root.draft-edited(t); }
                             up => { root.select-up(); }
                             escape => { root.cancel-target(); }
+                            paste => { root.paste(); }
                         }
                         VerticalLayout {
                             alignment: end;
@@ -640,7 +785,7 @@ export component Conversation inherits Rectangle {
                                 icon: "send";
                                 label: root.target == "edit" ? "Save edit (Enter)" : "Send (Enter)";
                                 size: 30px;
-                                opacity: root.draft == "" ? 0.45 : 1;
+                                opacity: root.draft == "" && root.attachments.length == 0 ? 0.45 : 1;
                                 clicked => { root.send(root.draft); }
                             }
                         }
@@ -667,46 +812,5 @@ export component Conversation inherits Rectangle {
             }
         }
     }
-    if root.dropping: Rectangle {
-        background: Theme.main.with-alpha(0.92);
-        accessible-role: text;
-        accessible-label: root.drop-block != "" ? root.drop-block : "Drop to attach to " + root.title;
-        // The drop zone: the whole pane, outlined.
-        Rectangle {
-            x: Theme.s3;
-            y: Theme.s3;
-            width: parent.width - 2 * Theme.s3;
-            height: parent.height - 2 * Theme.s3;
-            border-radius: Theme.radius;
-            border-width: 2px;
-            border-color: root.drop-block != "" ? Theme.warn : Theme.accent;
-        }
-        VerticalLayout {
-            alignment: center;
-            spacing: Theme.s2;
-            HorizontalLayout {
-                alignment: center;
-                Icon {
-                    kind: root.drop-block != "" ? "alert" : "file";
-                    width: 28px;
-                    height: 28px;
-                    tint: root.drop-block != "" ? Theme.warn : Theme.accent;
-                }
-            }
-            Text {
-                text: root.drop-block != "" ? root.drop-block : "Drop to attach";
-                font-size: Theme.fs-xl;
-                font-weight: 600;
-                letter-spacing: -0.2px;
-                color: root.drop-block != "" ? Theme.warn : Theme.text;
-                horizontal-alignment: center;
-            }
-            if root.drop-block == "": Text {
-                text: "Adds to your message to " + root.title + ". Nothing sends until you press Enter.";
-                font-size: Theme.fs-md;
-                color: Theme.text-dim;
-                horizontal-alignment: center;
-            }
-        }
-    }
+    if root.dropping: DropOverlay { title: root.title; block: root.drop-block; }
 }

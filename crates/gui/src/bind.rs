@@ -2,16 +2,22 @@
 //! rows differ from the last ones, so a new message adds one row instead of rebuilding the
 //! list, and the list keeps its scroll position and its row instances.
 
-use slint::{Color, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::app::TeamsView;
+use crate::app::{CardItem, TeamsView};
 use crate::markup;
+use crate::pics::{NetMedia, Picture};
 use crate::prefs;
 use crate::ui::{
-    AboutLine, ChatRow, EmojiRow, FileCard, MenuRow, MsgRow, NetTab, PrefRow, Reaction, SwitchRow,
-    TeamsForm,
+    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, MenuRow, MsgRow, NetTab, PrefRow, Reaction,
+    SwitchRow, TeamsForm,
 };
 use crate::view::{ChatItem, EmojiItem, MsgItem, Rgb, SwitchItem, TabView};
+
+/// The picture as the window draws it.
+fn image_of(p: &Picture) -> Image {
+    Image::from_rgba8(p.px.clone())
+}
 
 fn color((r, g, b): Rgb) -> Color {
     Color::from_rgb_u8(r, g, b)
@@ -30,8 +36,11 @@ pub fn net_tab(t: &TabView) -> NetTab {
     }
 }
 
-pub fn chat_row(c: &ChatItem) -> ChatRow {
+pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
+    let photo = media.photos.get(&c.person).filter(|_| c.photo);
     ChatRow {
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
         id: c.id.as_str().into(),
         title: c.title.as_str().into(),
         preview: c.preview.as_str().into(),
@@ -118,7 +127,16 @@ pub fn teams_form(t: &TeamsView) -> TeamsForm {
     }
 }
 
-pub fn msg_row(m: &MsgItem) -> MsgRow {
+/// A file waiting in the message box.
+pub fn attachment(c: &CardItem) -> Attachment {
+    Attachment {
+        name: c.name.as_str().into(),
+        size: c.size.as_str().into(),
+        error: c.error.as_str().into(),
+    }
+}
+
+pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
     let reactions: Vec<Reaction> = m
         .reactions
         .iter()
@@ -131,11 +149,29 @@ pub fn msg_row(m: &MsgItem) -> MsgRow {
     let files: Vec<FileCard> = m
         .files
         .iter()
-        .map(|f| FileCard {
-            name: f.name.as_str().into(),
-            meta: f.meta.as_str().into(),
+        .map(|f| {
+            let thumb = f
+                .thumb
+                .as_ref()
+                .and_then(|(key, w, h)| media.thumbs.get(key).map(|p| (image_of(p), *w, *h)));
+            FileCard {
+                name: f.name.as_str().into(),
+                meta: f.meta.as_str().into(),
+                picture: f.picture,
+                state: f.state.into(),
+                note: f.note.as_str().into(),
+                thumb_w: thumb
+                    .as_ref()
+                    .map_or(0, |t| i32::try_from(t.1).unwrap_or(0)),
+                thumb_h: thumb
+                    .as_ref()
+                    .map_or(0, |t| i32::try_from(t.2).unwrap_or(0)),
+                thumb: thumb.map(|t| t.0).unwrap_or_default(),
+                browser: f.browser,
+            }
         })
         .collect();
+    let photo = media.photos.get(&m.person).filter(|_| m.photo);
     MsgRow {
         kind: m.kind.word().into(),
         id: m.id.as_str().into(),
@@ -159,7 +195,10 @@ pub fn msg_row(m: &MsgItem) -> MsgRow {
         edited: m.edited,
         state: SharedString::from(m.state),
         fail_reason: m.fail_reason.as_str().into(),
+        progress: m.progress.as_str().into(),
         files: ModelRc::new(VecModel::from(files)),
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
     }
 }
 

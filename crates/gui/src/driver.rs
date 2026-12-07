@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use chatcli_core::log;
@@ -17,17 +18,21 @@ use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use tokio::time::{timeout_at, Instant};
 
-use crate::app::{GuiApp, MsgAction, Out};
+use crate::app::{CardItem, Decode, DecodeJob, GuiApp, MsgAction, Out};
 use crate::away;
 use crate::bind::{self, PrefItem};
+use crate::clip::{self, Clipboard};
 use crate::clock::Fmt;
+use crate::dialog;
+use crate::pics::{self, Picture};
 use crate::prefs::Page;
 use crate::qr;
 use crate::ui::{
-    AboutLine, ChatRow, EmojiRow, MainWindow, MenuRow, MsgRow, NetTab, PrefRow, SwitchRow, Theme,
+    AboutLine, Attachment, ChatRow, EmojiRow, MainWindow, MenuRow, MsgRow, NetTab, PrefRow,
+    SwitchRow, Theme,
 };
-use crate::view::{self, BodyCache, ChatItem, EmojiItem, MsgItem, SwitchItem, TabView};
-use crate::winstate::{self, Change};
+use crate::view::{self, BodyCache, ChatItem, EmojiItem, Look, MsgItem, SwitchItem, TabView};
+use crate::winstate::{self, Change, Drag};
 
 /// Most events handed to the window in one go, and how long the pump waits for more.
 const BATCH_MAX: usize = 256;
@@ -110,6 +115,7 @@ struct Shown {
     look: Option<(GuiTheme, u8)>,
     qr_code: String,
     qr: Image,
+    cards: Vec<CardItem>,
 }
 
 pub struct Shell {
@@ -126,10 +132,17 @@ pub struct Shell {
     menu: Rc<VecModel<MenuRow>>,
     prefs: Rc<VecModel<PrefRow>>,
     about: Rc<VecModel<AboutLine>>,
+    attachments: Rc<VecModel<Attachment>>,
     shown: RefCell<Shown>,
     cache: RefCell<BodyCache>,
     /// Window changes that could not be applied at once (the app was busy).
     pending: RefCell<Vec<Change>>,
+    /// Drag and drop events that could not be applied at once.
+    drags: RefCell<Vec<Drag>>,
+    /// Where copied text goes. The system's, opened on first use and kept open.
+    clipboard: RefCell<Box<dyn Clipboard>>,
+    /// The worker that reads and scales pictures, started on first use.
+    decoder: RefCell<Option<mpsc::Sender<DecodeJob>>>,
     away_seen: Cell<bool>,
     deadline: Timer,
     tick: Timer,
@@ -156,9 +169,13 @@ impl Shell {
             menu: Rc::new(VecModel::default()),
             prefs: Rc::new(VecModel::default()),
             about: Rc::new(VecModel::default()),
+            attachments: Rc::new(VecModel::default()),
             shown: RefCell::new(Shown::default()),
             cache: RefCell::new(BodyCache::default()),
             pending: RefCell::new(Vec::new()),
+            drags: RefCell::new(Vec::new()),
+            clipboard: RefCell::new(Box::new(clip::System::default())),
+            decoder: RefCell::new(None),
             away_seen: Cell::new(false),
             deadline: Timer::default(),
             tick: Timer::default(),
@@ -173,6 +190,8 @@ impl Shell {
         window.set_menu_rows(ModelRc::from(shell.menu.clone()));
         window.set_pref_rows(ModelRc::from(shell.prefs.clone()));
         window.set_about(ModelRc::from(shell.about.clone()));
+        window.set_attachments(ModelRc::from(shell.attachments.clone()));
+        window.set_can_pick(dialog::available());
         shell
     }
 
@@ -222,13 +241,179 @@ impl Shell {
                 return;
             };
             app.tick(now_ms());
-            let out = f(&mut app);
+            let mut out = f(&mut app);
+            // Pictures that load by themselves, and photos for the people on screen.
+            out.extend(app.media_followups());
             app.show_toasts();
             out
         };
         self.send(out);
+        self.drain_queues();
         self.refresh();
         self.arm();
+    }
+
+    /// Does what the app queued and cannot do itself: reads pictures on the worker, hands files
+    /// to their app, copies text, deletes clipboard pictures that are no longer needed. The
+    /// answers go back to the app.
+    fn drain_queues(&self) {
+        let (decodes, opens, copy, trash, demo) = {
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                return;
+            };
+            (
+                app.take_decodes(),
+                app.take_open_files(),
+                app.take_copy(),
+                app.take_trash(),
+                app.is_demo(),
+            )
+        };
+        if decodes.is_empty() && opens.is_empty() && copy.is_none() && trash.is_empty() {
+            return;
+        }
+        let lost: Vec<DecodeJob> = decodes
+            .into_iter()
+            .filter_map(|job| self.decoder().send(job).err().map(|e| e.0))
+            .collect();
+        let opened: Vec<_> = opens
+            .into_iter()
+            .map(|job| {
+                // The demo has no real files to hand over: it only says so.
+                let result = if demo {
+                    Ok(())
+                } else {
+                    chatcli_core::open::open_file(&job.path)
+                };
+                (job, result)
+            })
+            .collect();
+        let copied = copy.map(|(n, text)| (n, self.clipboard.borrow_mut().set_text(&text)));
+        if !trash.is_empty() {
+            if let Ok(dir) = chatcli_core::media::temp_dir() {
+                for p in &trash {
+                    if !clip::remove_pasted(p, &dir) {
+                        log::error("gui", "a pasted picture was not deleted");
+                    }
+                }
+            }
+        }
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
+        for job in lost {
+            deliver_decoded(
+                &mut app,
+                job,
+                Err("PREVIEW FAILED - the picture worker stopped".to_string()),
+            );
+        }
+        for (job, result) in opened {
+            app.open_done(&job, result);
+            if demo {
+                app.push_notice(
+                    job.network,
+                    "demo: a real run opens that file in its app.",
+                    false,
+                );
+            }
+        }
+        if let Some((n, result)) = copied {
+            app.copy_done(n, result);
+        }
+    }
+
+    /// The channel to the worker that reads pictures, which starts with the first picture.
+    fn decoder(&self) -> mpsc::Sender<DecodeJob> {
+        self.decoder
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let (tx, rx) = mpsc::channel::<DecodeJob>();
+                std::thread::spawn(move || decode_loop(rx));
+                tx
+            })
+            .clone()
+    }
+
+    /// A picture was read (or could not be): the app takes it.
+    fn decoded(&self, job: DecodeJob, result: Result<Picture, String>) {
+        self.run(|app| {
+            deliver_decoded(app, job, result);
+            Vec::new()
+        });
+    }
+
+    /// Ctrl+V: a worker looks at the clipboard for a picture, and the app hears if it found
+    /// one. Text on the clipboard is left to the message box, which pastes it itself.
+    fn paste_picture(&self) {
+        let (n, chat) = {
+            let app = self.app.borrow();
+            let n = app.active();
+            (n, app.ns(n).open.clone())
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let result = chatcli_core::media::temp_dir()
+                .and_then(|dir| clip::save_picture(&mut clip::System::default(), &dir, now_ms()));
+            let _ = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.run(|app| {
+                            app.clipboard_done(n, &chat, result);
+                            Vec::new()
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    /// The + button and Ctrl+O: the system's file dialog, opened from the event loop and not
+    /// from inside the click, since it waits for the user.
+    fn pick_files(&self) {
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some(win) = shell.window.upgrade() else {
+                return;
+            };
+            let paths = dialog::pick_files(&win);
+            if !paths.is_empty() {
+                shell.run(|app| {
+                    app.attach_paths(paths);
+                    Vec::new()
+                });
+            }
+        });
+    }
+
+    /// A file is dragged over the window, leaves it, or is dropped on it. Handled as a focus
+    /// change is: the app learns it at once, inside the event, and the window is brought up to
+    /// date on the next turn of the loop. A file arrives as its own event each.
+    pub fn dragged(&self, drag: Drag) {
+        match self.app.try_borrow_mut() {
+            Ok(mut app) => apply_drag(&mut app, drag),
+            Err(_) => self.drags.borrow_mut().push(drag),
+        }
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let pending: Vec<Drag> = shell.drags.take();
+            shell.run(|app| {
+                for d in pending {
+                    apply_drag(app, d);
+                }
+                Vec::new()
+            });
+        });
+    }
+
+    /// Swaps the clipboard the window copies to (a test's fake).
+    #[cfg(test)]
+    pub fn set_clipboard(&self, clipboard: Box<dyn Clipboard>) {
+        *self.clipboard.borrow_mut() = clipboard;
     }
 
     fn send(&self, out: Out) {
@@ -384,6 +569,25 @@ impl Shell {
         });
         act!(on_message_react, |app, n, id, emoji| app
             .react(n, &id, &emoji));
+        act!(on_file_clicked, |app, n, id, i| app.file_clicked(
+            n,
+            &id,
+            usize::try_from(i).unwrap_or(usize::MAX)
+        ));
+        act!(on_file_browser, |app, n, id, i| {
+            app.file_browser(n, &id, usize::try_from(i).unwrap_or(usize::MAX));
+            Vec::new()
+        });
+        act!(on_message_menu_requested, |app, n, id, x, y| {
+            app.message_menu_open(n, &id, x, y);
+            Vec::new()
+        });
+        on!(on_attach_pick, |s| s.pick_files());
+        on!(on_attach_remove, |s, i| s.run(|app| {
+            app.remove_card(usize::try_from(i).unwrap_or(usize::MAX));
+            Vec::new()
+        }));
+        on!(on_paste_requested, |s| s.paste_picture());
         act!(on_select_up, |app, n| {
             app.select_newest(n);
             Vec::new()
@@ -479,8 +683,13 @@ impl Shell {
         // window has focus it has none, so a read is never sent on a guess.
         let weak = self.me.clone();
         window.window().on_winit_window_event(move |_, ev| {
-            if let (Some(change), Some(shell)) = (winstate::change_of(ev), weak.upgrade()) {
-                shell.window_changed(change);
+            if let Some(shell) = weak.upgrade() {
+                if let Some(change) = winstate::change_of(ev) {
+                    shell.window_changed(change);
+                }
+                if let Some(drag) = winstate::drag_of(ev) {
+                    shell.dragged(drag);
+                }
             }
             EventResult::Propagate
         });
@@ -563,11 +772,12 @@ impl Shell {
         win.set_screen(app.screen().into());
         win.set_banner(view::banner(&ns.data.status, ns.reconnecting()).into());
 
+        let media = &ns.media;
         bind::sync(
             &self.chats,
             &mut shown.chats,
-            view::chat_items(&ns.data, &clock, fmt, app.show_hidden()),
-            bind::chat_row,
+            view::chat_items(&ns.data, &clock, fmt, app.show_hidden(), media),
+            |c| bind::chat_row(c, media),
         );
         let open = ns.open.clone().unwrap_or_default();
         win.set_current(open.as_str().into());
@@ -610,6 +820,12 @@ impl Shell {
         };
         if shown.msg_sig.as_ref() != Some(&sig) {
             shown.msg_sig = Some(sig);
+            let look = Look {
+                clock: &clock,
+                fmt,
+                media,
+                inline: app.settings().media.inline_images,
+            };
             let items = ns
                 .open
                 .as_deref()
@@ -619,14 +835,23 @@ impl Shell {
                         id,
                         ns.new_before(),
                         app.selected(active),
-                        &clock,
-                        fmt,
                         &mut self.cache.borrow_mut(),
+                        &look,
                     )
                 })
                 .unwrap_or_default();
-            bind::sync(&self.messages, &mut shown.messages, items, bind::msg_row);
+            bind::sync(&self.messages, &mut shown.messages, items, |m| {
+                bind::msg_row(m, media)
+            });
         }
+        bind::sync(
+            &self.attachments,
+            &mut shown.cards,
+            app.cards_view(),
+            bind::attachment,
+        );
+        win.set_dropping(app.dropping());
+        win.set_drop_block(app.drop_text().into());
         win.set_selected(app.selected(active).unwrap_or_default().into());
         win.set_select_dir(app.select_dir(active));
         let (kind, name) = app.target_bar(active);
@@ -737,6 +962,7 @@ impl Shell {
                 bind::sync(&self.menu, &mut shown.menu, rows, bind::menu_row);
                 win.set_menu_x(x);
                 win.set_menu_y(y);
+                win.set_menu_label(app.menu_label().into());
                 win.set_menu_open(true);
             }
             None => win.set_menu_open(false),
@@ -749,6 +975,56 @@ impl Shell {
                 win.set_prompt_open(true);
             }
             None => win.set_prompt_open(false),
+        }
+    }
+}
+
+/// What a drag over the window does to the app.
+fn apply_drag(app: &mut GuiApp, drag: Drag) {
+    match drag {
+        Drag::Over(path) => app.hover_file(path),
+        Drag::Left => app.hover_end(),
+        Drag::Dropped(path) => app.drop_file(path),
+    }
+}
+
+/// A finished picture goes to what asked for it.
+fn deliver_decoded(app: &mut GuiApp, job: DecodeJob, result: Result<Picture, String>) {
+    match job.what {
+        Decode::Thumb(key) => app.thumb_ready(job.network, key, result),
+        Decode::Photo(person) => app.photo_ready(job.network, person, result),
+    }
+}
+
+/// Reads pictures one at a time (a 25-megapixel one holds about 100 MB while it is decoded, so
+/// two together would double that) and sends each result to the window thread. A decoder bug
+/// on a hostile file is an answer, not silence.
+fn decode_loop(jobs: mpsc::Receiver<DecodeJob>) {
+    for job in jobs {
+        let result = std::panic::catch_unwind(|| match &job.what {
+            Decode::Thumb(_) => pics::decode(
+                &job.path,
+                job.max_bytes,
+                pics::THUMB_MAX_W,
+                pics::THUMB_MAX_H,
+            ),
+            Decode::Photo(_) => {
+                pics::decode(&job.path, job.max_bytes, pics::AVATAR_PX, pics::AVATAR_PX)
+            }
+        })
+        .unwrap_or_else(|_| {
+            log::error("gui", "the picture worker panicked on a file");
+            Err("PREVIEW FAILED - the picture worker stopped".to_string())
+        });
+        let delivered = slint::invoke_from_event_loop(move || {
+            SHELL.with(|s| {
+                if let Some(shell) = s.borrow().clone() {
+                    shell.decoded(job, result);
+                }
+            });
+        });
+        if delivered.is_err() {
+            break;
         }
     }
 }
