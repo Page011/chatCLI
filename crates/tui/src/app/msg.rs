@@ -2,6 +2,7 @@
 //! reply to it (12), react (13), edit or delete your own (27), and complete `@mentions` (28).
 //! Pure App behaviour, like the rest of `app`: no terminal, no network. `ui` draws the result.
 
+use chatcli_client::state::MEMBERS_MAX;
 use chatcli_core::model::{ChatMessage, Command, MessageState, Network, PersonRef, QuotedRef};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
@@ -13,7 +14,6 @@ use crate::composer::{self, Composer};
 use crate::keymap::Action;
 use crate::links;
 use crate::popup::{Popup, PopupItem};
-use crate::text::clean_line;
 use crate::ui;
 use chatcli_core::limits;
 
@@ -23,8 +23,6 @@ const PREVIEW_MAX: usize = 120;
 const MENTION_ITEMS: usize = 8;
 /// A mention query longer than this is ordinary text that happens to follow an `@`.
 const MENTION_QUERY_MAX: usize = 40;
-/// Most members kept per chat (the store caps its cache the same way).
-const MEMBERS_MAX: usize = 1024;
 
 /// What the message box is for besides a plain message.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +150,7 @@ impl App {
         let ns = self.ns(n);
         ns.open
             .as_ref()
-            .and_then(|id| ns.messages.get(id))
+            .and_then(|id| ns.data.messages.get(id))
             .map(|l| {
                 l.iter()
                     .filter(|m| selectable(m))
@@ -168,7 +166,7 @@ impl App {
         let id = ns.sel_msg.as_ref()?;
         ns.open
             .as_ref()
-            .and_then(|c| ns.messages.get(c))?
+            .and_then(|c| ns.data.messages.get(c))?
             .iter()
             .find(|m| &m.id == id)
     }
@@ -438,6 +436,45 @@ impl App {
         self.push_notice(n, "No earlier place to jump back to.", false);
     }
 
+    /// `jump_to_quoted` (Enter while selecting): selects the message the selected reply quotes,
+    /// reading it and the messages around it from the store when it is not held
+    /// (`select_message_at`). The reply goes on the `jump_back` list, so Ctrl+O returns to it.
+    pub(super) fn jump_to_quoted(&mut self, n: Network) {
+        let Some(open) = self.ns(n).open.clone() else {
+            return;
+        };
+        let Some(id) = self
+            .selected_message(n)
+            .and_then(|m| m.reply_to.as_ref())
+            .map(|q| q.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return self.push_notice(n, "The selected message is not a reply.", false);
+        };
+        let held_ts = self
+            .ns(n)
+            .data
+            .messages
+            .get(&open)
+            .and_then(|l| l.iter().find(|m| m.id == id))
+            .map(|m| m.ts);
+        let ts = match held_ts {
+            Some(ts) => ts,
+            None => match self.store.as_ref().map(|s| s.message(n, &open, &id)) {
+                Some(Err(e)) => return self.push_notice(n, &e, true),
+                Some(Ok(Some(m))) => m.ts,
+                Some(Ok(None)) | None => {
+                    return self.push_notice(
+                        n,
+                        "The quoted message is not stored on this PC.",
+                        false,
+                    )
+                }
+            },
+        };
+        self.select_message_at(n, &id, ts, true);
+    }
+
     /// Scrolls the message pane just enough to show the highlighted message (its first lines
     /// when it is taller than the pane).
     pub(super) fn ensure_sel_visible(&mut self, n: Network) {
@@ -473,7 +510,7 @@ impl App {
         if ns.open.as_deref() != Some(chat_id) {
             return;
         }
-        let list = ns.messages.get(chat_id).map_or(&[][..], Vec::as_slice);
+        let list = ns.data.messages.get(chat_id).map_or(&[][..], Vec::as_slice);
         let has = |id: &String| list.iter().any(|m| &m.id == id && selectable(m));
         // A delete question about a message that is gone has nothing left to ask.
         let stale_prompt =
@@ -602,7 +639,7 @@ impl App {
         let known = ns
             .open
             .as_ref()
-            .and_then(|c| ns.messages.get(c))
+            .and_then(|c| ns.data.messages.get(c))
             .is_some_and(|l| l.iter().any(|m| m.id == id && selectable(m)));
         if !known {
             return Vec::new();
@@ -743,8 +780,7 @@ impl App {
             self.push_notice(n, &e, true);
             return;
         }
-        let members = clean_members(members);
-        self.ns_mut(n).members.insert(chat_id, members);
+        self.ns_mut(n).data.apply_members(chat_id, members);
     }
 
     /// Opens, updates or closes the `@` list from the text before the cursor. The first `@` in
@@ -763,18 +799,14 @@ impl App {
             return Vec::new();
         };
         let mut out = Vec::new();
-        if !self.ns(n).members_asked.contains(&chat_id) {
-            self.ns_mut(n).members_asked.insert(chat_id.clone());
+        if self.ns_mut(n).data.first_members_ask(&chat_id) {
             let cached = self
                 .store
                 .as_ref()
                 .and_then(|s| s.members(n, &chat_id, MEMBERS_MAX as u32).ok())
                 .filter(|rows| !rows.is_empty());
             if let Some(rows) = cached {
-                self.ns_mut(n)
-                    .members
-                    .entry(chat_id.clone())
-                    .or_insert_with(|| clean_members(rows));
+                self.ns_mut(n).data.seed_members(&chat_id, rows);
             }
             out.push((
                 n,
@@ -793,6 +825,7 @@ impl App {
         }
         let items = suggest_members(
             self.ns(n)
+                .data
                 .members
                 .get(&chat_id)
                 .map_or(&[][..], Vec::as_slice),
@@ -807,15 +840,6 @@ impl App {
         };
         out
     }
-}
-
-fn clean_members(mut members: Vec<PersonRef>) -> Vec<PersonRef> {
-    for p in &mut members {
-        p.name = clean_line(&p.name);
-    }
-    members.retain(|p| !p.name.is_empty());
-    members.truncate(MEMBERS_MAX);
-    members
 }
 
 #[cfg(test)]
@@ -1559,7 +1583,7 @@ mod tests {
         let (text, reply_to, _) = sent_of(&out);
         assert_eq!((text.as_str(), reply_to), ("ok", Some(want.clone())));
         // The pending copy carries the quote too, and the target is spent.
-        let held = &app.ns(Network::Teams).messages["a"];
+        let held = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(held.last().unwrap().reply_to, Some(want));
         assert!(app.active().target().is_none());
         // The next send is a plain one.
@@ -1611,7 +1635,10 @@ mod tests {
             client_id,
             error: "REPLY NEEDS ChatMessage.Send, sign in again".into(),
         });
-        let last = app.ns(Network::Teams).messages["a"].last().unwrap().clone();
+        let last = app.ns(Network::Teams).data.messages["a"]
+            .last()
+            .unwrap()
+            .clone();
         assert!(matches!(last.state, MessageState::Failed(_)));
         assert!(last.reply_to.is_some());
     }
@@ -1715,7 +1742,10 @@ mod tests {
             )]
         );
         // Nothing shows as changed until the backend says so, and the old draft is back.
-        assert_eq!(app.ns(Network::Teams).messages["a"][1].text, "second, mine");
+        assert_eq!(
+            app.ns(Network::Teams).data.messages["a"][1].text,
+            "second, mine"
+        );
         assert_eq!(app.active().draft(), "unsent draft");
         assert!(app.active().target().is_none());
     }
@@ -1807,7 +1837,7 @@ mod tests {
         );
         // Still shown until the backend confirms.
         assert_eq!(
-            app.ns(Network::Teams).messages["a"][1].state,
+            app.ns(Network::Teams).data.messages["a"][1].state,
             MessageState::Sent
         );
     }
@@ -1827,7 +1857,7 @@ mod tests {
         let before = app.notices().len();
         let out = app.handle_event(Event::MessageChanged(edited));
         assert!(out.is_empty(), "no read, no command: {out:?}");
-        let held = &app.ns(Network::Teams).messages["a"];
+        let held = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(held.len(), 3);
         assert_eq!(held[0].text, "first, fixed");
         assert!(held[0].edited && held[0].reactions.len() == 1);
@@ -1840,19 +1870,23 @@ mod tests {
         let mut other = msg("z1", 1, false, "x");
         other.chat_id = "elsewhere".into();
         app.handle_event(Event::MessageChanged(other));
-        assert!(!app.ns(Network::Teams).messages.contains_key("elsewhere"));
+        assert!(!app
+            .ns(Network::Teams)
+            .data
+            .messages
+            .contains_key("elsewhere"));
     }
 
     #[test]
     fn capabilities_start_false_and_are_stored() {
         let mut app = app_with(ChatKind::Direct, three());
-        assert_eq!(app.active().caps, Capabilities::default());
+        assert_eq!(app.active().data.caps, Capabilities::default());
         app.handle_event(Event::Capabilities {
             network: Network::Teams,
             caps: Capabilities::all(),
         });
-        assert!(app.active().caps.reply && app.active().caps.edit);
-        assert_eq!(app.ns(Network::WhatsApp).caps, Capabilities::default());
+        assert!(app.active().data.caps.reply && app.active().data.caps.edit);
+        assert_eq!(app.ns(Network::WhatsApp).data.caps, Capabilities::default());
         // A dimmed action still works: before any Capabilities event, `r` replies.
         let mut app = app_with(ChatKind::Direct, three());
         to_selection(&mut app);
@@ -1889,7 +1923,7 @@ mod tests {
         });
         m.mentions = people(&["Bad\u{1b}[2J"]);
         app.handle_event(Event::MessageChanged(m));
-        let held = &app.ns(Network::Teams).messages["a"][0];
+        let held = &app.ns(Network::Teams).data.messages["a"][0];
         let q = held.reply_to.as_ref().unwrap();
         assert!(!q.sender.contains('\u{1b}') && !q.preview.contains('\u{1b}'));
         assert!(!held.mentions[0].name.contains('\u{1b}'));
@@ -1945,7 +1979,7 @@ mod tests {
             }]
         );
         // The pending copy highlights it too.
-        let held = &app.ns(Network::Teams).messages["a"];
+        let held = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(held.last().unwrap().mentions.len(), 1);
     }
 
@@ -2133,6 +2167,7 @@ mod tests {
 
     fn photo(app: &mut App, who: &str) {
         app.ns_mut(Network::Teams)
+            .data
             .avatars
             .insert(who.into(), Some(format!("{who}.png").into()));
     }
@@ -2221,13 +2256,13 @@ mod tests {
     #[test]
     fn an_answer_nobody_asked_for_is_dropped() {
         let mut app = group_app(Vec::new());
-        app.ns_mut(Network::Teams).avatars.clear();
+        app.ns_mut(Network::Teams).data.avatars.clear();
         app.handle_event(Event::Avatar {
             network: Network::Teams,
             person_id: "late".to_string(),
             path: Some("late.png".into()),
         });
-        assert!(app.ns(Network::Teams).avatars.is_empty());
+        assert!(app.ns(Network::Teams).data.avatars.is_empty());
     }
 
     #[test]
@@ -2259,17 +2294,17 @@ mod tests {
         });
         let ns = app.ns(Network::Teams);
         assert_eq!(
-            ns.avatars["u1"].as_deref().and_then(|p| p.to_str()),
+            ns.data.avatars["u1"].as_deref().and_then(|p| p.to_str()),
             Some("u1.png")
         );
-        assert_eq!(ns.avatars["u2"], None);
+        assert_eq!(ns.data.avatars["u2"], None);
         assert!(ask(&mut app, &["u1", "u2"]).is_empty());
         // Signed out: the next account is asked afresh.
         app.handle_event(Event::Status(
             Network::Teams,
             Status::NeedsLogin { reason: None },
         ));
-        assert!(app.ns(Network::Teams).avatars.is_empty());
+        assert!(app.ns(Network::Teams).data.avatars.is_empty());
     }
 
     #[test]
@@ -2282,12 +2317,12 @@ mod tests {
             delivered: Some(2),
             since: Some(0),
         });
-        assert_eq!(app.ns(Network::WhatsApp).receipts.len(), 1);
+        assert_eq!(app.ns(Network::WhatsApp).data.receipts.len(), 1);
         app.handle_event(Event::Status(
             Network::WhatsApp,
             Status::NeedsLogin { reason: None },
         ));
-        assert!(app.ns(Network::WhatsApp).receipts.is_empty());
+        assert!(app.ns(Network::WhatsApp).data.receipts.is_empty());
     }
 
     #[test]
@@ -2296,7 +2331,7 @@ mod tests {
         let people = ["u1".to_string()];
         assert!(app.avatar_requests(&people).is_empty());
         assert!(
-            app.ns(Network::Teams).avatars.is_empty(),
+            app.ns(Network::Teams).data.avatars.is_empty(),
             "not marked asked"
         );
     }

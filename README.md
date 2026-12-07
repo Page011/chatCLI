@@ -51,7 +51,7 @@ chatcli teams login
 chatcli
 ```
 
-Teams works without a relay; press `r` to refresh chats. For automatic live updates, deploy the optional Cloudflare Worker using the [relay setup guide](docs/guide.md#make-teams-live-with-a-relay).
+Teams works without a relay; press `r` to refresh chats. For automatic live updates, deploy the optional Cloudflare Worker using the [relay setup guide](docs/guide.md#make-teams-live-with-a-relay). The window app (`chatcli-gui`) walks through it in Settings > Teams > Live updates, with the commands to copy, the secrets shown once, a check and a restart button.
 
 ## Essential keys
 

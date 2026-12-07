@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use chatcli_core::config::{Config, TeamsField};
+use chatcli_core::config::TeamsField;
 use chatcli_core::model::{Command, Network, Status};
 use chatcli_core::paths;
 use chatcli_core::runtime::UiCtx;
@@ -79,9 +79,10 @@ impl App {
         std::mem::take(&mut self.setting_edits)
     }
 
-    /// `config.json` to write, when a Teams setup row changed. The run loop saves it.
-    pub fn take_config_save(&mut self) -> Option<Config> {
-        self.config_save.take()
+    /// The Teams setup values changed since the last save, for the run loop to write into
+    /// `config.json` as it is on disk then (a setup run elsewhere is not undone).
+    pub fn take_config_save(&mut self) -> Vec<(TeamsField, Option<String>)> {
+        std::mem::take(&mut self.config_save)
     }
 
     /// A Teams setup row was typed (blank clears it). A bad value is the inline red line.
@@ -103,7 +104,10 @@ impl App {
                 }
             }
         };
-        let signed_out = matches!(self.ns(Network::Teams).status, Status::NeedsLogin { .. });
+        let signed_out = matches!(
+            self.ns(Network::Teams).data.status,
+            Status::NeedsLogin { .. }
+        );
         if field.needs_new_sign_in(field.get(config), value.as_deref()) && !signed_out {
             self.prompt = Some(Prompt::TeamsSetup { field, value });
             return Vec::new();
@@ -115,8 +119,8 @@ impl App {
     /// Stores one Teams setup value and queues `config.json` for the run loop.
     pub(super) fn save_teams_field(&mut self, field: TeamsField, value: Option<String>) {
         if let Some(config) = self.teams_config.as_mut() {
-            if field.set(config, value) {
-                self.config_save = Some(config.clone());
+            if field.set(config, value.clone()) {
+                self.config_save.push((field, value));
             }
         }
     }
@@ -170,7 +174,7 @@ impl App {
         let old = &self.settings;
         if old.teams.photos != new.teams.photos {
             // Off hides what is already drawn; on asks again for people answered None while off.
-            self.ns_mut(Network::Teams).avatars.clear();
+            self.ns_mut(Network::Teams).data.avatars.clear();
         }
         let old = &self.settings;
         let backend =
@@ -1750,7 +1754,7 @@ mod tests {
             .unwrap()
             .contains("Application (client) ID"));
         assert!(matches!(page.edit, Some(PageEdit::Text(_))), "stays open");
-        assert!(a.take_config_save().is_none());
+        assert!(a.take_config_save().is_empty());
     }
 
     #[test]
@@ -1759,8 +1763,11 @@ mod tests {
         let out = type_row(&mut a, ID_A);
         assert!(out.is_empty());
         assert!(a.prompt().is_none());
-        let saved = a.take_config_save().expect("config.json queued");
-        assert_eq!(saved.teams_client_id.as_deref(), Some(ID_A));
+        assert_eq!(
+            a.take_config_save(),
+            vec![(TeamsField::ClientId, Some(ID_A.to_string()))],
+            "config.json queued"
+        );
         assert_eq!(value_of(&a, RowId::TeamsClientId), ID_A);
     }
 
@@ -1771,21 +1778,21 @@ mod tests {
         a.take_config_save();
         type_row(&mut a, ID_B);
         assert!(matches!(a.prompt(), Some(Prompt::TeamsSetup { .. })));
-        assert!(a.take_config_save().is_none(), "nothing saved before y");
+        assert!(a.take_config_save().is_empty(), "nothing saved before y");
         press(&mut a, KeyCode::Char('n'));
         assert_eq!(
             value_of(&a, RowId::TeamsClientId),
             ID_A,
             "n keeps the old id"
         );
-        assert!(a.take_config_save().is_none());
+        assert!(a.take_config_save().is_empty());
 
         type_row(&mut a, ID_B);
         let out = press(&mut a, KeyCode::Char('y'));
         assert_eq!(out, vec![(Network::Teams, Command::Logout)]);
         assert_eq!(
-            a.take_config_save().unwrap().teams_client_id.as_deref(),
-            Some(ID_B)
+            a.take_config_save(),
+            vec![(TeamsField::ClientId, Some(ID_B.to_string()))]
         );
     }
 
@@ -1800,7 +1807,7 @@ mod tests {
         ));
         type_row(&mut a, ID_B);
         assert!(a.prompt().is_none());
-        assert!(a.take_config_save().is_some());
+        assert!(!a.take_config_save().is_empty());
     }
 
     #[test]
@@ -1813,7 +1820,7 @@ mod tests {
         press(&mut a, KeyCode::Char('r'));
         assert!(a.prompt().is_none());
         assert_eq!(value_of(&a, RowId::RelayUrl), "off");
-        assert_eq!(a.take_config_save().unwrap().relay_url, None);
+        assert_eq!(a.take_config_save(), vec![(TeamsField::RelayUrl, None)]);
         press(&mut a, KeyCode::Right);
         assert_eq!(
             a.settings_page().unwrap().error.as_deref(),
@@ -1833,6 +1840,6 @@ mod tests {
         );
         assert!(a.settings_page().unwrap().edit.is_none());
         press(&mut a, KeyCode::Char('r'));
-        assert!(a.take_config_save().is_none());
+        assert!(a.take_config_save().is_empty());
     }
 }

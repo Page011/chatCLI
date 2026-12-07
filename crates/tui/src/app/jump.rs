@@ -4,12 +4,14 @@
 //! The TUI holds a chat as one run of messages up to the newest, and the message pane lays all of
 //! them out on every draw. A hit far back is therefore not loaded together with everything after
 //! it: a window around it comes from the store, and the stretch between that window and the
-//! newer messages held stays out (`NetState::gaps`). Moving down to the gap, or up to it from the
+//! newer messages held stays out (`NetData::gaps`). Moving down to the gap, or up to it from the
 //! newer side, reads the next page of it from the store, so the user sees one unbroken
 //! conversation. Store reads are local and indexed: a page costs a millisecond or two, so it is
 //! done on the UI thread.
 
 use chatcli_core::model::{ChatMessage, Network};
+
+use chatcli_client::history::{first_after, key};
 
 use super::{clean_message, App, Focus};
 use crate::older::{self, unconfirmed, Older};
@@ -20,26 +22,9 @@ pub(crate) const PAGE: u32 = 50;
 /// Pages a scroll reads at most to get the gap note off the screen (a tall pane of short lines).
 const SCROLL_PAGES: usize = 4;
 
-/// `(ts, id)` of a message, the order the store and the gap use.
-fn key(m: &ChatMessage) -> (i64, &str) {
-    (m.ts, m.id.as_str())
-}
-
 /// Adds store messages to the held ones (a held copy wins), in `(ts, id)` order.
 fn merge_in(held: Vec<ChatMessage>, batch: Vec<ChatMessage>) -> Vec<ChatMessage> {
     older::merge_older(held, batch).0
-}
-
-/// The first confirmed message of `list` after `from`: where a stretch read from the store
-/// ends. Unconfirmed sends have no place in the store's order.
-fn first_after<'a>(
-    list: impl Iterator<Item = &'a ChatMessage>,
-    from: (i64, &str),
-) -> Option<(i64, String)> {
-    list.filter(|m| !unconfirmed(m) && key(m) > from)
-        .map(key)
-        .min()
-        .map(|(t, i)| (t, i.to_string()))
 }
 
 /// What one read of the gap did.
@@ -86,6 +71,7 @@ impl App {
         };
         let held = |app: &App| {
             app.ns(n)
+                .data
                 .messages
                 .get(&chat_id)
                 .is_some_and(|l| l.iter().any(|m| m.id == id))
@@ -142,7 +128,7 @@ impl App {
             return Err("Jumping to a message needs the local store: restart chatcli.".into());
         };
         let ns = self.ns(n);
-        let old_gap = ns.gaps.get(chat_id).cloned();
+        let old_gap = ns.data.gaps.get(chat_id).cloned();
         let kept = |m: &ChatMessage| match &old_gap {
             Some((gts, gid)) => unconfirmed(m) || key(m) > (*gts, gid.as_str()),
             None => true,
@@ -150,7 +136,8 @@ impl App {
         // The window runs from the hit to the first kept message after it (or the newest), so
         // a hit inside what is kept, but missing from it, still reads.
         let upper = first_after(
-            ns.messages
+            ns.data
+                .messages
                 .get(chat_id)
                 .into_iter()
                 .flatten()
@@ -176,16 +163,17 @@ impl App {
         window.append(&mut after);
         window.iter_mut().for_each(clean_message);
         let ns = self.ns_mut(n);
-        let mut held = ns.messages.remove(chat_id).unwrap_or_default();
+        let mut held = ns.data.messages.remove(chat_id).unwrap_or_default();
         held.retain(kept);
-        ns.messages
+        ns.data
+            .messages
             .insert(chat_id.to_string(), merge_in(held, window));
         match gap {
-            Some(g) => ns.gaps.insert(chat_id.to_string(), g),
-            None => ns.gaps.remove(chat_id),
+            Some(g) => ns.data.gaps.insert(chat_id.to_string(), g),
+            None => ns.data.gaps.remove(chat_id),
         };
         // The oldest message held changed: what lies above it can be asked for again.
-        let o = ns.older.entry(chat_id.to_string()).or_default();
+        let o = ns.data.older.entry(chat_id.to_string()).or_default();
         if *o != Older::Loading {
             *o = Older::Idle;
         }
@@ -199,18 +187,18 @@ impl App {
         let Some(chat_id) = self.ns(n).open.clone() else {
             return Fill::Nothing;
         };
-        let Some((gts, gid)) = self.ns(n).gaps.get(&chat_id).cloned() else {
+        let Some((gts, gid)) = self.ns(n).data.gaps.get(&chat_id).cloned() else {
             return Fill::Nothing;
         };
         let Some(store) = self.store.as_ref() else {
             // No store, nothing to read the gap from: it can never be filled.
-            self.ns_mut(n).gaps.remove(&chat_id);
+            self.ns_mut(n).data.gaps.remove(&chat_id);
             return Fill::Nothing;
         };
         // The first confirmed message held after the gap: where it ends (`None`: it runs to the
         // newest stored message).
         let upper = first_after(
-            self.ns(n).messages.get(&chat_id).into_iter().flatten(),
+            self.ns(n).data.messages.get(&chat_id).into_iter().flatten(),
             (gts, gid.as_str()),
         );
         let page = match (&upper, up) {
@@ -256,11 +244,13 @@ impl App {
         fresh.iter_mut().for_each(clean_message);
         let before = self.gap_view(n);
         let ns = self.ns_mut(n);
-        let held = ns.messages.remove(&chat_id).unwrap_or_default();
-        ns.messages.insert(chat_id.clone(), merge_in(held, fresh));
+        let held = ns.data.messages.remove(&chat_id).unwrap_or_default();
+        ns.data
+            .messages
+            .insert(chat_id.clone(), merge_in(held, fresh));
         match gap {
-            Some(g) => ns.gaps.insert(chat_id, g),
-            None => ns.gaps.remove(&chat_id),
+            Some(g) => ns.data.gaps.insert(chat_id, g),
+            None => ns.data.gaps.remove(&chat_id),
         };
         // `scroll` counts lines below the view. Going down, everything that changes (the new
         // lines, the note going away) is at the note, so when the note is at or below the view's
@@ -283,7 +273,7 @@ impl App {
     /// The open chat's gap note and the conversation's length, when it has a gap.
     fn gap_view(&self, n: Network) -> Option<GapView> {
         let ns = self.ns(n);
-        let (_, gid) = ns.gaps.get(ns.open.as_deref()?)?;
+        let (_, gid) = ns.data.gaps.get(ns.open.as_deref()?)?;
         let (w, _) = self.convo_size(n);
         let (lines, spans) = ui::message_layout(ns, &self.look(), w);
         let line = spans.iter().find(|s| &s.id == gid)?.end;
@@ -301,9 +291,9 @@ impl App {
             return None;
         }
         let chat = ns.open.as_deref()?;
-        let (gts, gid) = ns.gaps.get(chat)?;
+        let (gts, gid) = ns.data.gaps.get(chat)?;
         let sel = ns.sel_msg.as_deref()?;
-        let m = ns.messages.get(chat)?.iter().find(|m| m.id == sel)?;
+        let m = ns.data.messages.get(chat)?.iter().find(|m| m.id == sel)?;
         Some(unconfirmed(m) || key(m) > (*gts, gid.as_str()))
     }
 
@@ -338,88 +328,6 @@ impl App {
         }
     }
 
-    /// The TUI holds message `id` of `chat_id`.
-    pub(super) fn holds(&self, n: Network, chat_id: &str, id: &str) -> bool {
-        self.ns(n)
-            .messages
-            .get(chat_id)
-            .is_some_and(|l| l.iter().any(|m| m.id == id))
-    }
-
-    /// Whether a live event (`Event::Message`, or `Event::MessageChanged` for a message that is
-    /// not held) may put `m` into its chat's held messages. Not when it is older than the oldest
-    /// held message (older history loads through its own path, which would take it for its
-    /// edge), nor when it falls inside a jump's gap (the gap reads it in its turn; held on its own
-    /// it would end the gap early). The backends store it first, so it is not lost either way.
-    pub(super) fn takes_live(&self, n: Network, m: &ChatMessage) -> bool {
-        if unconfirmed(m) {
-            return true;
-        }
-        let ns = self.ns(n);
-        let Some(held) = ns.messages.get(&m.chat_id) else {
-            return true;
-        };
-        if older::request_point(held).is_some_and(|(ts, id)| key(m) < (ts, id.as_str())) {
-            return false;
-        }
-        let Some((gts, gid)) = ns.gaps.get(&m.chat_id) else {
-            return true;
-        };
-        if key(m) <= (*gts, gid.as_str()) {
-            return true;
-        }
-        match first_after(held.iter(), (*gts, gid.as_str())) {
-            Some((uts, uid)) => key(m) > (uts, uid.as_str()),
-            // Nothing held after the gap: it runs to the newest stored message, so only a message
-            // newer than every stored one is outside it. A failed read cannot tell: it waits in
-            // the store (the gap reads it in its turn), since held it could end the gap early.
-            None => self.store.as_ref().is_none_or(|s| {
-                s.messages_range(n, &m.chat_id, key(m), None, 2)
-                    .is_ok_and(|r| r.iter().all(|x| key(x) <= key(m)))
-            }),
-        }
-    }
-
-    /// An older page (`Event::OlderMessages`) as it fits the held messages now (while a gap is
-    /// open, only what is older than the oldest held message). `None` when it no longer fits there at all: the store
-    /// has messages between the two, because a jump swapped the window while the request was out
-    /// (merging it would leave an unmarked hole). Both backends read the store first, so a page
-    /// that answers the current request always fits.
-    pub(super) fn older_page_fit(
-        &self,
-        n: Network,
-        chat_id: &str,
-        mut batch: Vec<ChatMessage>,
-    ) -> Option<Vec<ChatMessage>> {
-        let Some(held) = self.ns(n).messages.get(chat_id) else {
-            return Some(batch);
-        };
-        let Some((ots, oid)) = older::request_point(held) else {
-            return Some(batch);
-        };
-        let oldest = (ots, oid.as_str());
-        // With a gap, what is not older than the oldest held would land in it or the window.
-        if self.ns(n).gaps.contains_key(chat_id) {
-            batch.retain(|m| unconfirmed(m) || key(m) < oldest);
-        }
-        let Some(newest) = batch
-            .iter()
-            .filter(|m| !unconfirmed(m) && key(m) < oldest)
-            .map(key)
-            .max()
-        else {
-            return Some(batch);
-        };
-        let Some(store) = self.store.as_ref() else {
-            return Some(batch);
-        };
-        // A failed read cannot tell either: the page is dropped, and the next scroll asks again.
-        let adjacent = store
-            .messages_range(n, chat_id, newest, Some((ots, &oid)), 2)
-            .is_ok_and(|r| r.iter().all(|m| key(m) <= newest));
-        adjacent.then_some(batch)
-    }
-
     /// Before a move in selection from `cur` to `to` (indexes into the selectable ids): when it
     /// would step over the gap, read the next page of it from that side. Also when a move `down`
     /// is held at the last message, which the gap follows with nothing after it held: the gap
@@ -437,10 +345,10 @@ impl App {
         let Some(chat_id) = ns.open.as_deref() else {
             return Fill::Nothing;
         };
-        let Some((gts, gid)) = ns.gaps.get(chat_id) else {
+        let Some((gts, gid)) = ns.data.gaps.get(chat_id) else {
             return Fill::Nothing;
         };
-        let Some(held) = ns.messages.get(chat_id) else {
+        let Some(held) = ns.data.messages.get(chat_id) else {
             return Fill::Nothing;
         };
         let after_gap = |id: &str| {
@@ -465,11 +373,11 @@ impl App {
         let Some(chat_id) = ns.open.as_deref() else {
             return false;
         };
-        let Some((gts, gid)) = ns.gaps.get(chat_id) else {
+        let Some((gts, gid)) = ns.data.gaps.get(chat_id) else {
             return false;
         };
         first_after(
-            ns.messages.get(chat_id).into_iter().flatten(),
+            ns.data.messages.get(chat_id).into_iter().flatten(),
             (*gts, gid.as_str()),
         )
         .is_none()
@@ -581,14 +489,14 @@ mod tests {
     }
 
     fn held(app: &App) -> Vec<String> {
-        app.active().messages["a"]
+        app.active().data.messages["a"]
             .iter()
             .map(|m| m.id.clone())
             .collect()
     }
 
     fn gap(app: &App) -> Option<String> {
-        app.active().gaps.get("a").map(|(_, id)| id.clone())
+        app.active().data.gaps.get("a").map(|(_, id)| id.clone())
     }
 
     fn sel(app: &App) -> Option<&str> {
@@ -641,7 +549,7 @@ mod tests {
         let want: Vec<String> = (0..60).chain(STORED - HELD..STORED).map(id).collect();
         assert_eq!(held(&app), want);
         assert_eq!(gap(&app).as_deref(), Some("m059"));
-        assert_eq!(app.active().older.get("a"), Some(&Older::Idle));
+        assert_eq!(app.active().data.older.get("a"), Some(&Older::Idle));
         let (w, _) = app.convo_size(Network::Teams);
         let text: Vec<String> = ui::message_lines(app.active(), &app.look(), w)
             .iter()
@@ -964,6 +872,7 @@ mod tests {
         // A gap where nothing is missing (the store has nothing in it), its note on screen.
         let m = &all[279];
         app.ns_mut(Network::Teams)
+            .data
             .gaps
             .insert("a".into(), (m.ts, m.id.clone()));
         let g = app.gap_view(Network::Teams).unwrap();
@@ -1032,7 +941,7 @@ mod tests {
         // m000..m049: the store has m050..m099 between it and m100.
         app.handle_event(older(0, 50));
         assert_eq!(held(&app).first().map(String::as_str), Some("m100"));
-        assert_eq!(app.active().older.get("a"), Some(&Older::Idle));
+        assert_eq!(app.active().data.older.get("a"), Some(&Older::Idle));
         // m050..m099 ends right above m100: merged.
         app.handle_event(older(50, 100));
         assert_eq!(held(&app).first().map(String::as_str), Some("m050"));
@@ -1128,7 +1037,7 @@ mod tests {
             messages: Vec::new(),
             at_start: true,
         });
-        assert_eq!(app.active().older.get("a"), Some(&Older::Idle));
+        assert_eq!(app.active().data.older.get("a"), Some(&Older::Idle));
         assert_eq!(held(&app).first().map(String::as_str), Some("m000"));
     }
 
@@ -1179,5 +1088,62 @@ mod tests {
         app.ns_mut(Network::Teams).scroll = 10_000;
         press(&mut app, KeyCode::Down);
         assert_eq!(sel(&app), Some("m060"));
+    }
+
+    /// The store and held messages of `jump_app`, the newest quoting `quoted`.
+    fn reply_app(quoted: &str) -> App {
+        let mut all: Vec<ChatMessage> = (0..STORED).map(msg).collect();
+        all[STORED - 1].reply_to = Some(chatcli_core::model::QuotedRef {
+            id: quoted.into(),
+            sender: "Alex Example".into(),
+            sender_id: String::new(),
+            preview: "quoted".into(),
+        });
+        let held = all[STORED - HELD..].to_vec();
+        jump_app_with(&all, held)
+    }
+
+    #[test]
+    fn enter_on_a_reply_selects_the_held_message_it_quotes_and_ctrl_o_returns() {
+        let mut app = reply_app(&id(STORED - 20));
+        selecting_newest(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(sel(&app), Some(id(STORED - 20).as_str()));
+        assert_eq!(gap(&app), None);
+        key(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert_eq!(sel(&app), Some(id(STORED - 1).as_str()));
+    }
+
+    #[test]
+    fn enter_on_a_reply_reads_a_far_quoted_message_from_the_store() {
+        let mut app = reply_app("m010");
+        selecting_newest(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(sel(&app), Some("m010"));
+        assert!(held(&app).contains(&"m010".to_string()));
+        assert!(gap(&app).is_some());
+        key(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert_eq!(sel(&app), Some(id(STORED - 1).as_str()));
+    }
+
+    #[test]
+    fn enter_on_a_reply_whose_quote_is_not_stored_stays_with_a_notice() {
+        let mut app = reply_app("gone");
+        selecting_newest(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(sel(&app), Some(id(STORED - 1).as_str()));
+        assert_eq!(
+            notice(&app),
+            Some("The quoted message is not stored on this PC.")
+        );
+    }
+
+    #[test]
+    fn enter_on_a_message_that_is_not_a_reply_stays_with_a_notice() {
+        let mut app = jump_app();
+        selecting_newest(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(sel(&app), Some(id(STORED - 1).as_str()));
+        assert_eq!(notice(&app), Some("The selected message is not a reply."));
     }
 }
