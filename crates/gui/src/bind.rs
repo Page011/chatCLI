@@ -2,16 +2,25 @@
 //! rows differ from the last ones, so a new message adds one row instead of rebuilding the
 //! list, and the list keeps its scroll position and its row instances.
 
-use slint::{Color, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::app::TeamsView;
+use crate::app::{CardItem, RelayView, TeamsView};
 use crate::markup;
+use crate::pics::{NetMedia, Picture};
 use crate::prefs;
+use crate::relay::Line;
 use crate::ui::{
-    AboutLine, ChatRow, EmojiRow, FileCard, MenuRow, MsgRow, NetTab, PrefRow, Reaction, SwitchRow,
-    TeamsForm,
+    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, MemberRow, MenuRow, MsgRow,
+    NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
 };
-use crate::view::{ChatItem, EmojiItem, MsgItem, Rgb, SwitchItem, TabView};
+use crate::view::{
+    ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
+};
+
+/// The picture as the window draws it.
+fn image_of(p: &Picture) -> Image {
+    Image::from_rgba8(p.px.clone())
+}
 
 fn color((r, g, b): Rgb) -> Color {
     Color::from_rgb_u8(r, g, b)
@@ -30,8 +39,11 @@ pub fn net_tab(t: &TabView) -> NetTab {
     }
 }
 
-pub fn chat_row(c: &ChatItem) -> ChatRow {
+pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
+    let photo = media.photos.get(&c.person).filter(|_| c.photo);
     ChatRow {
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
         id: c.id.as_str().into(),
         title: c.title.as_str().into(),
         preview: c.preview.as_str().into(),
@@ -48,8 +60,14 @@ pub fn chat_row(c: &ChatItem) -> ChatRow {
     }
 }
 
-pub fn switch_row(r: &SwitchItem) -> SwitchRow {
+pub fn switch_row(r: &SwitchItem, media: Option<&NetMedia>) -> SwitchRow {
+    let photo = media
+        .and_then(|m| m.photos.get(&r.person))
+        .filter(|_| r.photo);
     SwitchRow {
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        keys: r.keys.into(),
         kind: r.kind.into(),
         index: r.index,
         title: r.title.as_str().into(),
@@ -68,6 +86,40 @@ pub fn emoji_row(e: &EmojiItem) -> EmojiRow {
         name: e.name.as_str().into(),
         index: e.index,
         selected: e.selected,
+    }
+}
+
+pub fn popup_row(l: &PopupLine) -> PopupRow {
+    PopupRow {
+        label: l.label.as_str().into(),
+        detail: l.detail.as_str().into(),
+        index: l.index,
+        selected: l.selected,
+    }
+}
+
+pub fn member_row(m: &MemberItem, media: &NetMedia) -> MemberRow {
+    let photo = media.photos.get(&m.id).filter(|_| m.photo);
+    MemberRow {
+        name: m.name.as_str().into(),
+        initials: m.initials.as_str().into(),
+        tint: color(m.tint),
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        you: m.you,
+    }
+}
+
+pub fn find_row(f: &FindItem) -> FindRow {
+    FindRow {
+        index: f.index,
+        chat: f.chat.as_str().into(),
+        network: f.network.into(),
+        sender: f.sender.as_str().into(),
+        time: f.time.as_str().into(),
+        rich: markup::highlighted(&f.snippet),
+        plain: f.plain.as_str().into(),
+        selected: f.selected,
     }
 }
 
@@ -118,7 +170,41 @@ pub fn teams_form(t: &TeamsView) -> TeamsForm {
     }
 }
 
-pub fn msg_row(m: &MsgItem) -> MsgRow {
+/// The Live updates part of the Teams page.
+pub fn relay_info(v: &RelayView) -> RelayInfo {
+    RelayInfo {
+        status: v.status.as_str().into(),
+        tone: v.tone.into(),
+        can_make: v.can_make,
+        has_secrets: v.has_secrets,
+        can_restart: v.can_restart,
+        checking: v.checking,
+        note: v.note.as_str().into(),
+        note_error: v.note_error,
+        secrets_shown: v.secrets_shown,
+        token: v.token.as_str().into(),
+        client_state: v.client_state.as_str().into(),
+        copied: v.copied.as_str().into(),
+    }
+}
+
+pub fn relay_line(l: &Line) -> RelayLine {
+    RelayLine {
+        text: l.text.as_str().into(),
+        tone: l.tone.into(),
+    }
+}
+
+/// A file waiting in the message box.
+pub fn attachment(c: &CardItem) -> Attachment {
+    Attachment {
+        name: c.name.as_str().into(),
+        size: c.size.as_str().into(),
+        error: c.error.as_str().into(),
+    }
+}
+
+pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
     let reactions: Vec<Reaction> = m
         .reactions
         .iter()
@@ -131,11 +217,29 @@ pub fn msg_row(m: &MsgItem) -> MsgRow {
     let files: Vec<FileCard> = m
         .files
         .iter()
-        .map(|f| FileCard {
-            name: f.name.as_str().into(),
-            meta: f.meta.as_str().into(),
+        .map(|f| {
+            let thumb = f
+                .thumb
+                .as_ref()
+                .and_then(|(key, w, h)| media.thumbs.get(key).map(|p| (image_of(p), *w, *h)));
+            FileCard {
+                name: f.name.as_str().into(),
+                meta: f.meta.as_str().into(),
+                picture: f.picture,
+                state: f.state.into(),
+                note: f.note.as_str().into(),
+                thumb_w: thumb
+                    .as_ref()
+                    .map_or(0, |t| i32::try_from(t.1).unwrap_or(0)),
+                thumb_h: thumb
+                    .as_ref()
+                    .map_or(0, |t| i32::try_from(t.2).unwrap_or(0)),
+                thumb: thumb.map(|t| t.0).unwrap_or_default(),
+                browser: f.browser,
+            }
         })
         .collect();
+    let photo = media.photos.get(&m.person).filter(|_| m.photo);
     MsgRow {
         kind: m.kind.word().into(),
         id: m.id.as_str().into(),
@@ -151,6 +255,7 @@ pub fn msg_row(m: &MsgItem) -> MsgRow {
         tint: color(m.tint),
         time: m.time.as_str().into(),
         has_text: m.body.is_some(),
+        fresh: m.fresh,
         body: m.body.clone().unwrap_or_default(),
         mine: m.mine,
         reply_sender: m.reply_sender.as_str().into(),
@@ -159,7 +264,10 @@ pub fn msg_row(m: &MsgItem) -> MsgRow {
         edited: m.edited,
         state: SharedString::from(m.state),
         fail_reason: m.fail_reason.as_str().into(),
+        progress: m.progress.as_str().into(),
         files: ModelRc::new(VecModel::from(files)),
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
     }
 }
 

@@ -59,6 +59,13 @@ export global Theme {
     out property <color> tooltip-text: dark ? #0a0b0d : #f5f6f7;
     out property <color> tooltip-keys: dark ? #50545c : #a3a7ae;
 
+    // Motion: quick and quiet. Every `animate` in the app reads these; Rust sets `motion-on`
+    // from [gui] motion and the system's animation setting. Off makes every duration 0. Every
+    // animation eases out.
+    in-out property <bool> motion-on: true;
+    out property <duration> fast: motion-on ? 100ms : 0ms;
+    out property <duration> normal: motion-on ? 150ms : 0ms;
+
     // Type scale.
     out property <length> fs-xs: 11px;
     out property <length> fs-sm: 12px;

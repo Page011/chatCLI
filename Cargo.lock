@@ -992,6 +992,7 @@ dependencies = [
 name = "chatcli-gui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chatcli-client",
  "chatcli-core",
  "chatcli-launch",

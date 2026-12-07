@@ -35,11 +35,13 @@ impl ChatAction {
     }
 }
 
-/// The chat menu while it is open: which chat, and where the pointer was.
+/// The menu while it is open: which chat (and which message of it, for a message's "more"
+/// button), and where the pointer was.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ChatMenu {
     pub network: Network,
     pub chat_id: String,
+    pub message: Option<String>,
     pub x: f32,
     pub y: f32,
 }
@@ -68,6 +70,7 @@ impl GuiApp {
             self.menu = Some(ChatMenu {
                 network: n,
                 chat_id: chat_id.to_string(),
+                message: None,
                 x,
                 y,
             });
@@ -83,6 +86,9 @@ impl GuiApp {
     /// messages). Labels flip with the chat's state: Pin / Unpin, Mute / Unmute, Hide / Unhide.
     pub fn menu_view(&self) -> Option<(f32, f32, MenuRows)> {
         let m = self.menu.as_ref()?;
+        if let Some(id) = &m.message {
+            return Some((m.x, m.y, self.message_menu_rows(m.network, id)));
+        }
         let c = self.chat(m.network, &m.chat_id)?;
         let caps = self.ns(m.network).data.caps;
         let muted = chats::is_muted(c, self.now_ms);
@@ -151,6 +157,8 @@ impl GuiApp {
     pub fn switcher_show(&mut self) {
         self.menu = None;
         self.picker = None;
+        self.find = None;
+        self.popup = None;
         self.switcher = Some(SwitcherState::default());
     }
 
@@ -279,6 +287,10 @@ impl GuiApp {
                     time: String::new(),
                     initials: String::new(),
                     tint: (0, 0, 0),
+                    keys: "",
+                    net: None,
+                    person: String::new(),
+                    photo: false,
                     selected: false,
                 },
                 switcher::Row::Entry(i) => match &entries[i] {
@@ -289,7 +301,14 @@ impl GuiApp {
                         bold,
                     } => {
                         let chat = self.chat(*network, id);
+                        let ns = self.ns(*network);
+                        let person =
+                            chat.map_or_else(String::new, |c| view::direct_person(c, &ns.data));
                         SwitchItem {
+                            photo: !person.is_empty() && ns.media.photos.get(&person).is_some(),
+                            person,
+                            net: Some(*network),
+                            keys: "",
                             kind: "chat",
                             index: i as i32,
                             title: title.clone(),
@@ -297,7 +316,7 @@ impl GuiApp {
                             detail: format!(
                                 "{}  {}",
                                 network.label(),
-                                chat.map_or("", |c| c.last_preview.as_str())
+                                chat.map_or_else(String::new, view::preview_line)
                             ),
                             time: chat
                                 .and_then(|c| c.last_ts)
@@ -307,7 +326,7 @@ impl GuiApp {
                             selected: i == sel,
                         }
                     }
-                    Entry::Command { name, bold, .. } => SwitchItem {
+                    Entry::Command { name, bold, action } => SwitchItem {
                         kind: "command",
                         index: i as i32,
                         title: name.clone(),
@@ -316,6 +335,15 @@ impl GuiApp {
                         time: String::new(),
                         initials: String::new(),
                         tint: (0, 0, 0),
+                        // Settings is the one command with a key of its own.
+                        keys: if *action == Action::Settings {
+                            "F2"
+                        } else {
+                            ""
+                        },
+                        net: None,
+                        person: String::new(),
+                        photo: false,
                         selected: i == sel,
                     },
                 },
@@ -336,6 +364,9 @@ impl GuiApp {
         let Some(m) = self.menu.clone() else {
             return Vec::new();
         };
+        if let Some(id) = &m.message {
+            return self.message_menu_pick(m.network, id, word);
+        }
         match ChatAction::from_word(word) {
             Some(a) => self.chat_action(m.network, &m.chat_id, a),
             None => Vec::new(),

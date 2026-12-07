@@ -237,6 +237,26 @@ pub fn with_bold(text: &str, bold: Option<(usize, usize)>) -> StyledText {
         .unwrap_or_else(|_| StyledText::from_plain_text(text))
 }
 
+/// A search snippet: the matched words in bold, everything else exactly as stored.
+pub fn highlighted(parts: &[(String, bool)]) -> StyledText {
+    let plain: String = parts.iter().map(|(t, _)| t.as_str()).collect();
+    if !parts.iter().any(|(t, hit)| *hit && !t.trim().is_empty()) {
+        return StyledText::from_plain_text(&plain);
+    }
+    let pieces: Vec<Piece> = parts
+        .iter()
+        .map(|(t, hit)| {
+            if *hit && !t.trim().is_empty() {
+                Piece::Mention(t)
+            } else {
+                Piece::Plain(t)
+            }
+        })
+        .collect();
+    StyledText::from_markdown(&markdown(&plain, &pieces))
+        .unwrap_or_else(|_| StyledText::from_plain_text(&plain))
+}
+
 /// The text of a message without the `[image]`, `[document: name]` ... markers the backends put
 /// in it, for a message whose attachments are drawn as cards. At most `count` markers go (one
 /// per attachment), so a marker the sender typed beyond that stays.
@@ -314,6 +334,11 @@ pub fn file_name(a: &Attachment) -> String {
     }
 }
 
+/// The web links of `text`, in order, each checked as the link question checks them.
+pub fn urls(text: &str) -> Vec<String> {
+    find_links(text).into_iter().map(|l| l.url).collect()
+}
+
 /// What a file card shows under the name: the file type and the size, `PDF  184 KB`.
 pub fn file_meta(a: &Attachment) -> String {
     let kind = a
@@ -378,6 +403,34 @@ mod tests {
         );
         assert_eq!(urls(&mixed), vec!["https://e.com/a()".to_string()]);
         assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_search_snippet_bolds_its_matched_words_and_nothing_else() {
+        let parts = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|(t, h)| ((*t).to_string(), *h)).collect()
+        };
+        let plain = |t: &str| StyledText::from_plain_text(t);
+        assert_eq!(
+            highlighted(&parts(&[("no match here", false)])),
+            plain("no match here")
+        );
+        assert_eq!(highlighted(&[]), plain(""));
+        let bold = highlighted(&parts(&[
+            ("see the ", false),
+            ("budget", true),
+            (" *draft* (v2)", false),
+        ]));
+        assert_eq!(
+            bold,
+            StyledText::from_markdown("see the **budget** \\*draft\\* \\(v2\\)").expect("markdown"),
+            "markup in the text stays text"
+        );
+        // A match that is only spaces is not bold.
+        assert_eq!(
+            highlighted(&parts(&[("a", false), (" ", true), ("b", false)])),
+            plain("a b")
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@
 //! kind; the app handles them itself.
 
 use chatcli_core::settings::{
-    SettingEdit, SettingValue, Settings, DATE_ORDERS, GUI_RADIUS_MAX, GUI_THEMES, NOTIFY_PREVIEWS,
-    TIME_FORMATS,
+    SettingEdit, SettingValue, Settings, DATE_ORDERS, GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES,
+    NOTIFY_PREVIEWS, TIME_FORMATS,
 };
 
 /// A page of the settings screen, in the order the list shows them.
@@ -59,6 +59,7 @@ impl Page {
 pub enum Id {
     Theme,
     Radius,
+    Motion,
     TimeFormat,
     DateOrder,
     NotifEnabled,
@@ -76,9 +77,10 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 16] = [
+    pub const ALL: [Id; 17] = [
         Id::Theme,
         Id::Radius,
+        Id::Motion,
         Id::TimeFormat,
         Id::DateOrder,
         Id::NotifEnabled,
@@ -100,6 +102,7 @@ impl Id {
         match self {
             Id::Theme => "gui.theme",
             Id::Radius => "gui.radius",
+            Id::Motion => "gui.motion",
             Id::TimeFormat => "layout.time_format",
             Id::DateOrder => "layout.date_order",
             Id::NotifEnabled => "notifications.enabled",
@@ -169,6 +172,7 @@ pub const MSG_FILE: &str = "INVALID - use a whole number from 1 to 2048";
 // Spelling in `settings.toml` and the label the window shows for it.
 const THEME_LABELS: [(&str, &str); 3] =
     [("dark", "Dark"), ("light", "Light"), ("system", "System")];
+const MOTION_LABELS: [(&str, &str); 3] = [("system", "System"), ("on", "On"), ("off", "Off")];
 const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
 const DATE_LABELS: [(&str, &str); 3] = [
     ("dmy", "DD/MM/YY"),
@@ -261,6 +265,16 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                 value: s.gui.radius.to_string(),
                 options: Vec::new(),
             },
+            choice(
+                Id::Motion,
+                "Motion",
+                "Fades and slides. System follows Windows animation effects.",
+                &MOTION_LABELS,
+                GUI_MOTIONS
+                    .iter()
+                    .find(|(_, m)| *m == s.gui.motion)
+                    .map_or("system", |(n, _)| n),
+            ),
         ],
         Page::Layout => vec![
             choice(
@@ -434,6 +448,16 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             n.gui.radius = r as u8;
             edit(table, key, SettingValue::Int(r as i64))
         }
+        Id::Motion => {
+            let sp = spelled(&MOTION_LABELS)?;
+            let (_, motion) = GUI_MOTIONS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such motion setting")?;
+            n.gui.motion = motion;
+            edit(table, key, motion.to_setting())
+        }
         Id::TimeFormat => {
             let sp = spelled(&TIME_LABELS)?;
             let (_, v) = TIME_FORMATS
@@ -534,7 +558,7 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatcli_core::settings::{DateOrder, GuiTheme, NotifyPreview, TimeFormat};
+    use chatcli_core::settings::{DateOrder, GuiMotion, GuiTheme, NotifyPreview, TimeFormat};
 
     fn run(s: &Settings, id: Id, v: &str) -> (Settings, Vec<SettingEdit>) {
         change(s, id, v).expect("change ok")
@@ -622,6 +646,24 @@ mod tests {
         assert_eq!(n.notifications.preview, NotifyPreview::Sender);
         assert_eq!(e[0].table, "notifications");
         assert!(err(&s, Id::Theme, "Purple").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn motion_is_a_choice_that_writes_its_spelling() {
+        let s = Settings::default();
+        let row = &rows(Page::Appearance, &s)[2];
+        assert_eq!(
+            (row.id, row.value.as_str(), row.options.clone()),
+            (Id::Motion, "System", vec!["System", "On", "Off"])
+        );
+        let (n, e) = run(&s, Id::Motion, "Off");
+        assert_eq!(n.gui.motion, GuiMotion::Off);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set("gui", "motion", SettingValue::str("off"))]
+        );
+        assert_eq!(run(&n, Id::Motion, "on").0.gui.motion, GuiMotion::On);
+        assert!(err(&s, Id::Motion, "Slow").starts_with("INVALID"));
     }
 
     #[test]

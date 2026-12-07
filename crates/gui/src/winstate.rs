@@ -3,12 +3,33 @@
 //! the event filter before it updates its own minimised flag, so asking the window at that
 //! point would still give the old answer.
 
+use std::path::PathBuf;
+
 use slint::winit_030::winit::event::WindowEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     Focus(bool),
     Minimised(bool),
+}
+
+/// A file dragged from the file manager: over the window, away again, or dropped on it. The
+/// window system sends one event per file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drag {
+    Over(PathBuf),
+    Left,
+    Dropped(PathBuf),
+}
+
+/// The drag an event is part of, or None for any other event.
+pub fn drag_of(ev: &WindowEvent) -> Option<Drag> {
+    match ev {
+        WindowEvent::HoveredFile(p) => Some(Drag::Over(p.clone())),
+        WindowEvent::HoveredFileCancelled => Some(Drag::Left),
+        WindowEvent::DroppedFile(p) => Some(Drag::Dropped(p.clone())),
+        _ => None,
+    }
 }
 
 /// The change an event makes, or None for an event that does not touch either.
@@ -51,6 +72,25 @@ mod tests {
             }
         }
         assert!(!minimised, "the restore is not forgotten");
+    }
+
+    #[test]
+    fn a_drag_over_the_window_is_one_event_per_file() {
+        let p = PathBuf::from("C:/a/b.txt");
+        assert_eq!(
+            drag_of(&WindowEvent::HoveredFile(p.clone())),
+            Some(Drag::Over(p.clone()))
+        );
+        assert_eq!(
+            drag_of(&WindowEvent::HoveredFileCancelled),
+            Some(Drag::Left)
+        );
+        assert_eq!(
+            drag_of(&WindowEvent::DroppedFile(p.clone())),
+            Some(Drag::Dropped(p))
+        );
+        assert_eq!(drag_of(&WindowEvent::Focused(true)), None);
+        assert_eq!(change_of(&WindowEvent::HoveredFileCancelled), None);
     }
 
     #[test]

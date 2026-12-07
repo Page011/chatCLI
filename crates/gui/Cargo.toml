@@ -15,6 +15,9 @@ path = "src/main.rs"
 chatcli-core.workspace = true
 chatcli-client.workspace = true
 chatcli-launch.workspace = true
+# Copying a message's text and attaching a copied picture: the same crate and version as the
+# terminal app.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 chrono.workspace = true
 # The reaction picker's emoji table: the same crate and version as the terminal app.
 emojis = "0.9.1"
@@ -31,9 +34,10 @@ unicode-segmentation = "1.13"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
 
 # Whether this Windows session is locked or disconnected (Remote Desktop), which sends no focus
-# change. Same version as the toast code in chatcli-launch, so the crate is built once.
+# change, the system's file dialog behind the + button, and the system's animation switch. Same
+# version as the toast code in chatcli-launch, so the crate is built once.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_System_RemoteDesktop"] }
+windows = { version = "0.58", features = ["Win32_System_Com", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }

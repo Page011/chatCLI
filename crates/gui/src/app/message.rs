@@ -7,8 +7,10 @@ use chatcli_core::limits;
 use chatcli_core::model::{ChatMessage, Command, MessageState, Network, QuotedRef};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{too_long, GuiApp, Out, Prompt};
+use super::chatlist::{ChatMenu, MenuRows};
+use super::{media, too_long, GuiApp, Out, Prompt};
 use crate::emoji::{self, Pick};
+use crate::markup;
 use crate::view::{EmojiItem, PickerView};
 
 /// Longest quote preview (the contract says 120 characters).
@@ -37,6 +39,8 @@ pub enum MsgAction {
     React,
     Edit,
     Delete,
+    /// Copies the message's text (the terminal's `y`).
+    Copy,
 }
 
 impl MsgAction {
@@ -46,17 +50,19 @@ impl MsgAction {
             "react" => Some(MsgAction::React),
             "edit" => Some(MsgAction::Edit),
             "delete" => Some(MsgAction::Delete),
+            "copy" => Some(MsgAction::Copy),
             _ => None,
         }
     }
 }
 
-/// The reaction picker while it is open, over one message.
+/// The emoji picker while it is open: over one message (a reaction), or from the message box
+/// (`message_id` None: the emoji goes into the draft at the cursor).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Picker {
     pub network: Network,
     pub chat_id: String,
-    pub message_id: String,
+    pub message_id: Option<String>,
     pub query: String,
     /// Index into the items the query gives.
     pub sel: usize,
@@ -110,7 +116,7 @@ pub fn quote_of(m: &ChatMessage) -> QuotedRef {
 
 impl GuiApp {
     /// The held messages of the chat open on `n`.
-    fn open_messages(&self, n: Network) -> &[ChatMessage] {
+    pub(super) fn open_messages(&self, n: Network) -> &[ChatMessage] {
         let ns = self.ns(n);
         ns.open
             .as_ref()
@@ -118,7 +124,7 @@ impl GuiApp {
             .map_or(&[][..], Vec::as_slice)
     }
 
-    fn message(&self, n: Network, id: &str) -> Option<&ChatMessage> {
+    pub(super) fn message(&self, n: Network, id: &str) -> Option<&ChatMessage> {
         self.open_messages(n).iter().find(|m| m.id == id)
     }
 
@@ -132,7 +138,7 @@ impl GuiApp {
         self.ns(n).sel_dir
     }
 
-    fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
+    pub(super) fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
         let ns = self.ns_mut(n);
         if ns.sel_msg != id {
             ns.sel_msg = id;
@@ -213,6 +219,8 @@ impl GuiApp {
             MsgAction::React => (caps.react, "Reactions"),
             MsgAction::Edit => (caps.edit, "Editing"),
             MsgAction::Delete => (caps.delete, "Deleting"),
+            // Copying is local: no network is asked.
+            MsgAction::Copy => (true, "Copying"),
         };
         if !supported {
             let text = format!("{feature} is not available on {}.", n.label());
@@ -251,7 +259,7 @@ impl GuiApp {
                     .insert(chat_id, Target::Reply(quote_of(&m)));
                 self.set_selected(n, None, 0);
             }
-            MsgAction::React => self.open_picker(n, &chat_id, &m.id),
+            MsgAction::React => self.open_picker(n, &chat_id, Some(&m.id)),
             MsgAction::Edit => {
                 self.cancel_target(n);
                 let ns = self.ns_mut(n);
@@ -275,8 +283,77 @@ impl GuiApp {
                     message_id: m.id.clone(),
                 });
             }
+            MsgAction::Copy => self.queue_copy(n, media::copy_text(&m)),
         }
         Vec::new()
+    }
+
+    // ---- the "more" menu ----
+
+    /// The words of a message's menu: copy its text, copy its links. A row exists only when
+    /// the message has that to copy.
+    pub(super) fn message_menu_rows(&self, n: Network, id: &str) -> MenuRows {
+        let Some(m) = self.message(n, id) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if !media::copy_text(m).is_empty() {
+            rows.push(("copy", "Copy text"));
+        }
+        match markup::urls(&m.text).len() {
+            0 => {}
+            1 => rows.push(("copylink", "Copy link")),
+            _ => rows.push(("copylink", "Copy links")),
+        }
+        rows
+    }
+
+    /// The "more" button of a message: its menu opens at the button. A message with nothing
+    /// to copy says so instead.
+    pub fn message_menu_open(&mut self, n: Network, id: &str, x: f32, y: f32) {
+        let Some(chat_id) = self.ns(n).open.clone() else {
+            return;
+        };
+        if self.message_menu_rows(n, id).is_empty() {
+            self.push_notice(n, "Nothing to copy in this message.", false);
+            return;
+        }
+        self.switcher = None;
+        self.picker = None;
+        self.menu = Some(ChatMenu {
+            network: n,
+            chat_id,
+            message: Some(id.to_string()),
+            x,
+            y,
+        });
+    }
+
+    /// A row of a message's menu.
+    pub(super) fn message_menu_pick(&mut self, n: Network, id: &str, word: &str) -> Out {
+        self.menu = None;
+        self.focus_epoch += 1;
+        let Some(m) = self.message(n, id) else {
+            return Vec::new();
+        };
+        let text = match word {
+            "copy" => media::copy_text(m),
+            "copylink" => markup::urls(&m.text).join(
+                "
+",
+            ),
+            _ => return Vec::new(),
+        };
+        self.queue_copy(n, text);
+        Vec::new()
+    }
+
+    /// What the open menu is for, for the screen reader.
+    pub fn menu_label(&self) -> &'static str {
+        match self.menu.as_ref().map(|m| m.message.is_some()) {
+            Some(true) => "Message actions",
+            _ => "Chat actions",
+        }
     }
 
     /// The reply or edit waiting in the open chat's message box, as the bar above it shows it:
@@ -407,7 +484,7 @@ impl GuiApp {
     }
 
     /// Moves an emoji to the front of the recents, in memory and (best effort) in the store.
-    fn remember_emoji(&mut self, emoji: &str) {
+    pub(super) fn remember_emoji(&mut self, emoji: &str) {
         emoji::touch_recent(&mut self.recents, emoji);
         if let Some(store) = &self.store {
             if let Err(e) = store.touch_recent_emoji(emoji, self.now_ms) {
@@ -416,15 +493,29 @@ impl GuiApp {
         }
     }
 
-    fn open_picker(&mut self, n: Network, chat_id: &str, message_id: &str) {
+    fn open_picker(&mut self, n: Network, chat_id: &str, message_id: Option<&str>) {
         self.menu = None;
+        self.popup = None;
         self.picker = Some(Picker {
             network: n,
             chat_id: chat_id.to_string(),
-            message_id: message_id.to_string(),
+            message_id: message_id.map(str::to_string),
             query: String::new(),
             sel: 0,
         });
+    }
+
+    /// The message box's emoji button and Ctrl+E: the picker opens, and the emoji chosen goes
+    /// into the draft at the cursor.
+    pub fn compose_emoji(&mut self, n: Network) {
+        let Some(chat_id) = self.ns(n).open.clone() else {
+            return;
+        };
+        if self.screen() == "chat" && !self.settings_open {
+            self.switcher = None;
+            self.find = None;
+            self.open_picker(n, &chat_id, None);
+        }
     }
 
     /// The emoji the picker shows now, empty when it is closed.
@@ -484,9 +575,15 @@ impl GuiApp {
             return Vec::new();
         };
         self.focus_epoch += 1;
-        match items.get(index) {
-            Some(pick) => self.react(p.network, &p.message_id, &pick.emoji.clone()),
-            None => Vec::new(),
+        let Some(pick) = items.get(index) else {
+            return Vec::new();
+        };
+        match &p.message_id {
+            Some(id) => self.react(p.network, id, &pick.emoji.clone()),
+            None => {
+                self.insert_emoji(p.network, &pick.emoji);
+                Vec::new()
+            }
         }
     }
 
@@ -968,5 +1065,60 @@ mod tests {
         assert_eq!(nearest_selectable(&list, Some("a")).as_deref(), Some("b"));
         assert_eq!(nearest_selectable(&list, None).as_deref(), Some("c"));
         assert_eq!(nearest_selectable(&[], Some("a")), None);
+    }
+
+    #[test]
+    fn the_more_menu_copies_the_text_and_the_links_and_says_so_when_there_is_nothing() {
+        let mut a = with(vec![
+            msg(
+                "m1",
+                "Alex",
+                "see https://example.com/a and https://example.org/b now",
+            ),
+            msg("m2", "Alex", "one https://example.com/only"),
+            msg("m3", "Alex", ""),
+        ]);
+        a.message_menu_open(N, "m1", 10.0, 20.0);
+        let (x, y, rows) = a.menu_view().expect("a menu");
+        assert_eq!((x, y), (10.0, 20.0));
+        assert_eq!(rows, [("copy", "Copy text"), ("copylink", "Copy links")]);
+        assert_eq!(a.menu_label(), "Message actions");
+        a.menu_pick("copylink");
+        assert_eq!(
+            a.take_copy(),
+            Some((
+                N,
+                "https://example.com/a\nhttps://example.org/b".to_string()
+            ))
+        );
+        assert!(a.menu_view().is_none(), "a choice closes the menu");
+        a.message_menu_open(N, "m1", 0.0, 0.0);
+        a.menu_pick("copy");
+        assert_eq!(
+            a.take_copy().map(|c| c.1),
+            Some("see https://example.com/a and https://example.org/b now".to_string())
+        );
+        // One link reads in the singular.
+        a.message_menu_open(N, "m2", 0.0, 0.0);
+        assert_eq!(a.menu_view().map(|v| v.2[1].1), Some("Copy link"));
+        a.menu_close();
+        // Nothing to copy: no menu, one line.
+        a.message_menu_open(N, "m3", 0.0, 0.0);
+        assert!(a.menu_view().is_none());
+        assert!(a
+            .notice()
+            .is_some_and(|n| n.text == "Nothing to copy in this message."));
+        // The key does the first row at once.
+        a.message_action(N, "m2", MsgAction::Copy);
+        assert_eq!(
+            a.take_copy().map(|c| c.1),
+            Some("one https://example.com/only".into())
+        );
+        // An unknown word and a message that went away do nothing.
+        a.message_menu_open(N, "m1", 0.0, 0.0);
+        assert!(a.menu_pick("nope").is_empty() && a.take_copy().is_none());
+        // A chat's own menu keeps its label.
+        a.menu_open(N, "a", 0.0, 0.0);
+        assert_eq!(a.menu_label(), "Chat actions");
     }
 }
