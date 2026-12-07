@@ -103,7 +103,10 @@ impl App {
                 }
             }
         };
-        let signed_out = matches!(self.ns(Network::Teams).status, Status::NeedsLogin { .. });
+        let signed_out = matches!(
+            self.ns(Network::Teams).data.status,
+            Status::NeedsLogin { .. }
+        );
         if field.needs_new_sign_in(field.get(config), value.as_deref()) && !signed_out {
             self.prompt = Some(Prompt::TeamsSetup { field, value });
             return Vec::new();
@@ -170,7 +173,7 @@ impl App {
         let old = &self.settings;
         if old.teams.photos != new.teams.photos {
             // Off hides what is already drawn; on asks again for people answered None while off.
-            self.ns_mut(Network::Teams).avatars.clear();
+            self.ns_mut(Network::Teams).data.avatars.clear();
         }
         let old = &self.settings;
         let backend =

@@ -14,7 +14,6 @@ use super::{App, Focus, Out, Prompt};
 use crate::chats;
 use crate::keymap::{Action, Context};
 use crate::notify::{self, Admit, Arrived, Verdict};
-use crate::older::{self, Older};
 use crate::search::{Found, Search, SearchJob};
 use crate::text::{clean_line, clean_msg};
 use crate::theme::Theme;
@@ -58,18 +57,10 @@ impl App {
     /// stops the asking too).
     pub fn avatar_requests(&mut self, people: &[String]) -> Out {
         let net = self.active;
-        if !self.photos() || !matches!(self.ns(net).status, Status::Online { .. }) {
+        if !self.photos() || !matches!(self.ns(net).data.status, Status::Online { .. }) {
             return Vec::new();
         }
-        let ns = self.ns_mut(net);
-        let asked: Vec<String> = people
-            .iter()
-            .filter(|p| !ns.avatars.contains_key(*p))
-            .cloned()
-            .collect();
-        for p in &asked {
-            ns.avatars.insert(p.clone(), None);
-        }
+        let asked = self.ns_mut(net).data.ask_avatars(people);
         if asked.is_empty() {
             Vec::new()
         } else {
@@ -114,7 +105,7 @@ impl App {
     pub(super) fn notify_arrival(&mut self, m: &ChatMessage) {
         let n = m.network;
         let now = self.clock.now_ms;
-        let chat = self.ns(n).chats.iter().find(|c| c.id == m.chat_id);
+        let chat = self.ns(n).data.chats.iter().find(|c| c.id == m.chat_id);
         let muted = chat.is_some_and(|c| chats::is_muted(c, now));
         let title = chat.map_or_else(|| "Chat".to_string(), |c| c.title.clone());
         let on_screen =
@@ -175,36 +166,13 @@ impl App {
         let Some(chat_id) = ns.open.clone() else {
             return Vec::new();
         };
-        if !ns
-            .older
-            .get(&chat_id)
-            .copied()
-            .unwrap_or_default()
-            .may_ask()
-        {
-            return Vec::new();
-        }
-        let Some((before_ts, before_id)) = ns
-            .messages
-            .get(&chat_id)
-            .and_then(|l| older::request_point(l))
-        else {
+        let Some(cmd) = ns.data.begin_older(&chat_id) else {
             return Vec::new();
         };
-        ns.older.insert(chat_id.clone(), Older::Loading);
-        ns.older_from
-            .insert(chat_id.clone(), (before_ts, before_id.clone()));
         // The user is at the top: scroll to the new top line, so `loading older...` is seen.
         let max = self.convo_lines(n).saturating_sub(self.convo_size(n).1);
         self.ns_mut(n).scroll = max;
-        vec![(
-            n,
-            Command::LoadOlder {
-                chat_id,
-                before_ts,
-                before_id,
-            },
-        )]
+        vec![(n, cmd)]
     }
 
     /// True when the conversation is already scrolled to its oldest line.
@@ -217,43 +185,14 @@ impl App {
         &mut self,
         n: Network,
         chat_id: String,
-        mut messages: Vec<ChatMessage>,
+        messages: Vec<ChatMessage>,
         at_start: bool,
     ) {
-        messages.iter_mut().for_each(super::clean_message);
-        // The answer belongs to the request only while the held messages still start where it
-        // was asked from. Otherwise (a jump replaced the window meanwhile) it is stale, empty or
-        // not: an "at the start" would be about the old window. The next scroll asks again.
-        let asked = self.ns_mut(n).older_from.remove(&chat_id);
-        let now = self
-            .ns(n)
-            .messages
-            .get(&chat_id)
-            .and_then(|l| older::request_point(l));
-        let stale = asked.is_some() && now.is_some() && asked != now;
-        let fits = if stale {
-            None
-        } else {
-            self.older_page_fit(n, &chat_id, messages)
-        };
-        let Some(messages) = fits else {
-            self.ns_mut(n).older.insert(chat_id, Older::Idle);
-            return;
-        };
-        let ns = self.ns_mut(n);
-        ns.older.insert(
-            chat_id.clone(),
-            if at_start {
-                Older::AtStart
-            } else {
-                Older::Idle
-            },
-        );
-        // A chat that was never loaded is skipped: opening it brings the whole history. The
-        // scroll offset counts from the newest line, so lines added above move nothing.
-        if let Some(held) = ns.messages.get_mut(&chat_id) {
-            let (merged, _) = older::merge_older(std::mem::take(held), messages);
-            *held = merged;
+        let ns = &mut self.nets[super::idx(n)];
+        if ns
+            .data
+            .apply_older(&chat_id, messages, at_start, self.store.as_ref())
+        {
             self.keep_selection(n, &chat_id);
         }
     }
@@ -266,15 +205,15 @@ impl App {
         let now = self.clock.now_ms;
         let ns = self.ns(n);
         let vis = ns.visible();
-        let unread: Vec<bool> = vis.iter().map(|&i| ns.chats[i].unread > 0).collect();
+        let unread: Vec<bool> = vis.iter().map(|&i| ns.data.chats[i].unread > 0).collect();
         let eligible: Vec<bool> = vis
             .iter()
             .zip(&unread)
-            .map(|(&i, &u)| u && !chats::is_muted(&ns.chats[i], now))
+            .map(|(&i, &u)| u && !chats::is_muted(&ns.data.chats[i], now))
             .collect();
         match chats::next_eligible(&eligible, ns.sel_pos(&vis), dir) {
             Some(pos) => {
-                let id = ns.chats[vis[pos]].id.clone();
+                let id = ns.data.chats[vis[pos]].id.clone();
                 self.ns_mut(n).selected = Some(id.clone());
                 self.show(n, id);
                 self.ensure_visible(n);
@@ -293,11 +232,11 @@ impl App {
         let Some(&i) = vis.get(ns.sel_pos(&vis)) else {
             return Vec::new();
         };
-        if ns.chats[i].unread == 0 {
+        if ns.data.chats[i].unread == 0 {
             self.push_notice(n, "Nothing unread in this chat.", false);
             return Vec::new();
         }
-        let id = ns.chats[i].id.clone();
+        let id = ns.data.chats[i].id.clone();
         let mut out = Vec::new();
         ns.mark_read(&id, &mut out);
         out
@@ -305,7 +244,13 @@ impl App {
 
     /// `mark_all_read`: one line to confirm, then one `MarkRead` per unread chat of the tab.
     pub(super) fn ask_mark_all_read(&mut self, n: Network) {
-        let count = self.ns(n).chats.iter().filter(|c| c.unread > 0).count();
+        let count = self
+            .ns(n)
+            .data
+            .chats
+            .iter()
+            .filter(|c| c.unread > 0)
+            .count();
         if count == 0 {
             self.push_notice(n, "Nothing unread.", false);
         } else {
@@ -316,6 +261,7 @@ impl App {
     pub(super) fn mark_all_read(&mut self, n: Network) -> Out {
         let ns = self.ns_mut(n);
         let ids: Vec<String> = ns
+            .data
             .chats
             .iter()
             .filter(|c| c.unread > 0)
@@ -339,7 +285,7 @@ impl App {
         let Some(&i) = vis.get(ns.sel_pos(&vis)) else {
             return Vec::new();
         };
-        let c = &ns.chats[i];
+        let c = &ns.data.chats[i];
         let on = match flag {
             ChatFlag::Pinned => !c.flags.pinned,
             ChatFlag::Muted => !chats::is_muted(c, now),
@@ -364,33 +310,10 @@ impl App {
     // ---- typing (52) ----
 
     pub(super) fn typing_event(&mut self, n: Network, chat_id: String, sender: &str, active: bool) {
-        // Teams has no typing indicator; the contract never sends one.
-        if n != Network::WhatsApp {
-            return;
-        }
         let now = self.clock.now_ms;
-        let sender = clean_line(sender);
-        let ns = self.ns_mut(n);
-        let t = ns.typing.entry(chat_id.clone()).or_default();
-        if active {
-            t.start(&sender, now);
-        } else {
-            t.stop(&sender);
-        }
-        if t.is_empty() {
-            ns.typing.remove(&chat_id);
-        }
-    }
-
-    /// A message from `sender` ends their typing indicator.
-    pub(super) fn typing_stops(&mut self, n: Network, chat_id: &str, sender: &str) {
-        let ns = self.ns_mut(n);
-        if let Some(t) = ns.typing.get_mut(chat_id) {
-            t.stop(sender);
-            if t.is_empty() {
-                ns.typing.remove(chat_id);
-            }
-        }
+        self.ns_mut(n)
+            .data
+            .apply_typing(chat_id, sender, active, now);
     }
 
     /// Drops typing indicators that ran out. True when one did: the screen needs a redraw.
@@ -398,10 +321,7 @@ impl App {
         let now = self.clock.now_ms;
         let mut changed = false;
         for ns in &mut self.nets {
-            ns.typing.retain(|_, t| {
-                changed |= t.prune(now);
-                !t.is_empty()
-            });
+            changed |= ns.data.prune_typing(now);
         }
         changed
     }
@@ -474,6 +394,7 @@ impl App {
             return;
         };
         let title = ns
+            .data
             .chats
             .iter()
             .find(|c| c.id == chat_id)
@@ -676,11 +597,12 @@ impl App {
         let n = hit.network;
         self.set_active(n);
         let ns = self.ns(n);
-        if ns.panel() {
+        if ns.data.panel() {
             self.push_notice(n, "Sign in to open that chat.", false);
             return Vec::new();
         }
         let Some(hidden) = ns
+            .data
             .chats
             .iter()
             .find(|c| c.id == hit.chat_id)
@@ -726,7 +648,7 @@ impl App {
                 chat_id,
                 error,
             } => {
-                self.ns_mut(network).older.insert(chat_id, Older::Idle);
+                self.ns_mut(network).data.apply_older_failed(chat_id);
                 self.push_notice(network, &error, true);
             }
             Event::Typing {
@@ -742,14 +664,9 @@ impl App {
                 delivered,
                 since,
             } => {
-                self.ns_mut(network).receipts.insert(
-                    chat_id,
-                    crate::app::Receipts {
-                        read,
-                        delivered,
-                        since,
-                    },
-                );
+                self.ns_mut(network)
+                    .data
+                    .apply_receipts(chat_id, read, delivered, since);
             }
             other => return Some(other),
         }
@@ -775,6 +692,7 @@ mod tests {
     use super::*;
     use crate::keymap::Context;
     use crate::notify::FOLD_MS;
+    use crate::older::Older;
     use crate::text::Clock;
 
     const T0: i64 = 1_800_000_000_000;
@@ -1127,7 +1045,7 @@ mod tests {
             )],
             "one request, for the oldest message held; later page ups wait for the answer"
         );
-        assert_eq!(app.ns(Network::Teams).older["a"], Older::Loading);
+        assert_eq!(app.ns(Network::Teams).data.older["a"], Older::Loading);
         let first_row = visible_text(&app)[0].clone();
         assert!(first_row.contains("loading older..."), "{first_row:?}");
     }
@@ -1155,7 +1073,7 @@ mod tests {
             },
             at_start: false,
         });
-        let held = &app.ns(Network::Teams).messages["a"];
+        let held = &app.ns(Network::Teams).data.messages["a"];
         assert_eq!(held.len(), 90, "60 + 30 new, the overlap added nothing");
         assert!(
             held.windows(2).all(|w| w[0].ts <= w[1].ts),
@@ -1172,7 +1090,7 @@ mod tests {
         let after = visible_text(&app);
         assert_eq!(loading[2], "  Alex Example 02:46", "{loading:?}");
         assert_eq!(&after[3..], &loading[3..], "no jump");
-        assert_eq!(app.ns(Network::Teams).older["a"], Older::Idle);
+        assert_eq!(app.ns(Network::Teams).data.older["a"], Older::Idle);
 
         // Scroll to the top again: the second page is asked for from the new oldest message.
         let again = page_up_until_top(&mut app);
@@ -1199,7 +1117,7 @@ mod tests {
             messages: older_batch(5),
             at_start: true,
         });
-        assert_eq!(app.ns(Network::Teams).older["a"], Older::AtStart);
+        assert_eq!(app.ns(Network::Teams).data.older["a"], Older::AtStart);
         assert!(page_up_until_top(&mut app).is_empty(), "no more requests");
         let top = visible_text(&app)[0].clone();
         assert!(top.contains("start of conversation"), "{top:?}");
@@ -1232,7 +1150,7 @@ mod tests {
         });
         let n = app.notices().back().unwrap();
         assert!(n.is_error && n.text.contains("Teams is busy"), "{n:?}");
-        assert_eq!(app.ns(Network::Teams).older["a"], Older::Idle);
+        assert_eq!(app.ns(Network::Teams).data.older["a"], Older::Idle);
         assert_eq!(
             page_up_until_top(&mut app).len(),
             1,
@@ -1255,7 +1173,7 @@ mod tests {
         )));
         app.resize(100, 30);
         assert!(!out.iter().any(is_load_older), "{:?}", names(&out));
-        assert!(app.ns(Network::Teams).older.is_empty());
+        assert!(app.ns(Network::Teams).data.older.is_empty());
     }
 
     #[test]
@@ -1380,11 +1298,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.active().unread(),
+            app.active().data.unread(),
             0,
             "sidebar counts and the tab total are cleared"
         );
-        assert!(app.active().chats.iter().all(|c| c.unread == 0));
+        assert!(app.active().data.chats.iter().all(|c| c.unread == 0));
         // Nothing left: a notice, no question.
         readall(&mut app);
         assert!(app.prompt().is_none());
@@ -1398,11 +1316,11 @@ mod tests {
         assert!(app.prompt().is_some());
         assert!(ch(&mut app, 'n').is_empty());
         assert!(app.prompt().is_none());
-        assert_eq!(app.active().unread(), 3);
+        assert_eq!(app.active().data.unread(), 3);
         readall(&mut app);
         assert!(app.prompt().is_some());
         assert!(press(&mut app, KeyCode::Esc).is_empty());
-        assert_eq!(app.active().unread(), 3);
+        assert_eq!(app.active().data.unread(), 3);
     }
 
     #[test]
@@ -1438,7 +1356,11 @@ mod tests {
             )]
         );
         assert!(app.prompt().is_none());
-        assert_eq!(app.active().unread(), 1, "c keeps its one unread message");
+        assert_eq!(
+            app.active().data.unread(),
+            1,
+            "c keeps its one unread message"
+        );
         assert!(ch(&mut app, 'R').is_empty());
         assert_eq!(
             app.notices().back().unwrap().text,
@@ -1468,6 +1390,7 @@ mod tests {
         // The list changes only when the backend answers.
         assert!(app
             .active()
+            .data
             .chats
             .iter()
             .all(|c| c.flags == ChatFlags::default()));
@@ -1495,7 +1418,13 @@ mod tests {
             chat(Network::Teams, "c", "Jordan Placeholder", T0 - 3_000, 1),
             pin,
         )));
-        let order: Vec<&str> = app.active().chats.iter().map(|c| c.id.as_str()).collect();
+        let order: Vec<&str> = app
+            .active()
+            .data
+            .chats
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
         assert_eq!(order, ["c", "a", "b"]);
         // A newer message in b does not lift it over the pinned chat.
         app.handle_event(Event::ChatUpdated(chat(
@@ -1505,14 +1434,20 @@ mod tests {
             T0,
             1,
         )));
-        let order: Vec<&str> = app.active().chats.iter().map(|c| c.id.as_str()).collect();
+        let order: Vec<&str> = app
+            .active()
+            .data
+            .chats
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
         assert_eq!(order, ["c", "b", "a"]);
     }
 
     #[test]
     fn muted_unread_is_left_out_of_the_tab_total_and_ends_with_the_mute() {
         let mut app = app();
-        assert_eq!(app.active().unread(), 3);
+        assert_eq!(app.active().data.unread(), 3);
         app.handle_event(Event::ChatUpdated(flagged(
             chat(Network::Teams, "a", "Alex Example", T0 - 1_000, 2),
             ChatFlags {
@@ -1520,7 +1455,7 @@ mod tests {
                 ..ChatFlags::default()
             },
         )));
-        assert_eq!(app.active().unread(), 1);
+        assert_eq!(app.active().data.unread(), 1);
         // A mute with an end time stops counting when the end passes.
         app.handle_event(Event::ChatUpdated(flagged(
             chat(Network::Teams, "a", "Alex Example", T0 - 1_000, 2),
@@ -1529,9 +1464,9 @@ mod tests {
                 ..ChatFlags::default()
             },
         )));
-        assert_eq!(app.active().unread(), 1);
+        assert_eq!(app.active().data.unread(), 1);
         app.tick(T0 + 60_000);
-        assert_eq!(app.active().unread(), 3);
+        assert_eq!(app.active().data.unread(), 3);
     }
 
     #[test]
@@ -1549,7 +1484,7 @@ mod tests {
             let ns = app.active();
             ns.visible()
                 .iter()
-                .map(|&i| ns.chats[i].id.clone())
+                .map(|&i| ns.data.chats[i].id.clone())
                 .collect()
         };
         assert_eq!(listed(&app), ["b", "c"]);
@@ -1559,7 +1494,7 @@ mod tests {
             "the selection moved off the hidden chat"
         );
         assert_eq!(
-            app.active().unread(),
+            app.active().data.unread(),
             1,
             "hidden chats are not in the total"
         );
@@ -2090,6 +2025,7 @@ mod tests {
         app.handle_event(typing_event(Network::WhatsApp, "Riley Sample", true));
         let text = |app: &App| {
             app.ns(Network::WhatsApp)
+                .data
                 .typing
                 .get("w")
                 .and_then(|t| t.text())
@@ -2122,11 +2058,11 @@ mod tests {
         app.handle_event(typing_event(Network::WhatsApp, "Riley Sample", true));
         app.handle_event(typing_event(Network::WhatsApp, "Sam Sample", true));
         assert_eq!(
-            app.ns(Network::WhatsApp).typing["w"].text().as_deref(),
+            app.ns(Network::WhatsApp).data.typing["w"].text().as_deref(),
             Some("Riley Sample and Sam Sample are typing...")
         );
         app.handle_event(typing_event(Network::Teams, "Alex Example", true));
-        assert!(app.ns(Network::Teams).typing.is_empty());
+        assert!(app.ns(Network::Teams).data.typing.is_empty());
     }
 
     fn typing_cmd(active: bool) -> (Network, Command) {
@@ -2287,12 +2223,12 @@ mod tests {
         assert_eq!(found.len(), 1);
         // The channel to the backend was closed: the run loop hands the command back.
         app.command_undelivered(Network::Teams, &found[0].1);
-        assert!(app.ns(Network::Teams).older.is_empty());
+        assert!(app.ns(Network::Teams).data.older.is_empty());
         assert_eq!(page_up_until_top(&mut app).len(), 1);
         // A connection that dropped and came back may have lost the answer.
-        assert_eq!(app.ns(Network::Teams).older["a"], Older::Loading);
+        assert_eq!(app.ns(Network::Teams).data.older["a"], Older::Loading);
         online_status(&mut app, Network::Teams);
-        assert!(app.ns(Network::Teams).older.is_empty());
+        assert!(app.ns(Network::Teams).data.older.is_empty());
         assert_eq!(page_up_until_top(&mut app).len(), 1);
     }
 

@@ -4,7 +4,10 @@
 
 pub mod chats;
 pub mod demo;
+pub mod history;
 pub mod notify;
 pub mod older;
+pub mod reader;
+pub mod state;
 pub mod text;
 pub mod typing;
