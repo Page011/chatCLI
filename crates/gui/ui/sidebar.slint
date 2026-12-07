@@ -1,0 +1,268 @@
+import { Theme } from "theme.slint";
+import { Icon, Avatar, CountBadge, MentionBadge, Chip, IconButton, Kbd } from "parts.slint";
+import { NetTab, ChatRow } from "data.slint";
+import { ListView } from "std-widgets.slint";
+
+// Far left: one button per network. Selected = tint + full border, never an edge stripe.
+export component Rail inherits Rectangle {
+    in property <[NetTab]> nets;
+    in property <string> active;
+    in property <bool> settings-open;
+    callback picked(string);
+    callback settings();
+    width: 56px;
+    background: Theme.rail;
+    VerticalLayout {
+        padding-top: Theme.s2;
+        padding-bottom: Theme.s3;
+        spacing: Theme.s3;
+        alignment: start;
+        for n in root.nets: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                accessible-role: tab;
+                accessible-label: n.label + (n.unread > 0 ? ", " + n.unread + " unread" : "") + ", " + n.status;
+                property <bool> on: n.key == root.active && !root.settings-open;
+                border-radius: Theme.radius;
+                background: on ? Theme.selected : t.has-hover ? Theme.hover : transparent;
+                border-width: on ? 1px : 0px;
+                border-color: Theme.border-strong;
+                Avatar {
+                    initials: n.initials;
+                    tint: n.tint;
+                    size: 28px;
+                }
+                // Attention needed (sign-in, error): a "!" mark, not a colour alone.
+                if n.tone == "danger" || n.tone == "warn": Rectangle {
+                    x: parent.width - 14px;
+                    y: -2px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: min(Theme.radius, 8px);
+                    background: n.tone == "danger" ? Theme.danger : Theme.warn;
+                    border-width: 2px;
+                    border-color: Theme.rail;
+                    Text {
+                        text: "!";
+                        color: Theme.on-status;
+                        font-size: 10px;
+                        font-weight: 700;
+                    }
+                }
+                if n.unread > 0: Rectangle {
+                    x: parent.width - self.width + 6px;
+                    y: parent.height - 12px;
+                    width: rb.width + 4px;
+                    height: rb.height + 4px;
+                    border-radius: min(Theme.radius + 2px, 10px);
+                    background: Theme.rail;
+                    rb := CountBadge { x: 2px; y: 2px; count: n.unread; }
+                }
+                t := TouchArea {
+                    clicked => { root.picked(n.key); }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+    VerticalLayout {
+        alignment: end;
+        padding-bottom: Theme.s3;
+        HorizontalLayout {
+            alignment: center;
+            IconButton {
+                icon: "sliders";
+                label: "Settings (F2)";
+                size: 32px;
+                forced-hover: root.settings-open;
+                clicked => { root.settings(); }
+            }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+}
+
+component ChatItem inherits Rectangle {
+    in property <ChatRow> chat;
+    in property <bool> current;
+    callback picked();
+    // The chat menu was asked for at this place in the window (right-click or "more").
+    callback menu(length, length);
+    height: chat.section != "" ? 30px : 50px;
+    if chat.section != "": HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-top: Theme.s2;
+        Text {
+            text: chat.section;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            color: Theme.text-faint;
+            vertical-alignment: center;
+        }
+    }
+    if chat.section == "": Rectangle {
+        x: Theme.s2;
+        width: parent.width - 2 * Theme.s2;
+        border-radius: Theme.radius;
+        background: root.current ? Theme.selected : t.has-hover ? Theme.hover : transparent;
+        border-width: root.current ? 1px : 0px;
+        border-color: Theme.border-strong;
+        accessible-role: list-item;
+        accessible-label: chat.title + (chat.unread > 0 ? ", " + chat.unread + " unread" : "") + ", " + chat.preview;
+        opacity: chat.muted || chat.hidden ? 0.6 : 1;
+        HorizontalLayout {
+            padding-left: Theme.s2;
+            padding-right: Theme.s2;
+            spacing: 10px;
+            Avatar {
+                y: (parent.height - self.height) / 2;
+                initials: chat.initials;
+                tint: chat.tint;
+                size: 32px;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: Theme.s1;
+                    Text {
+                        text: chat.title;
+                        font-size: Theme.fs-md;
+                        font-weight: chat.unread > 0 ? 600 : 500;
+                        color: Theme.text;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if chat.hidden: Text { text: "hidden"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    if chat.muted: Icon { kind: "mute"; width: 12px; height: 12px; tint: Theme.text-faint; y: 2px; }
+                    Text {
+                        text: chat.time;
+                        font-size: Theme.fs-xs;
+                        color: chat.unread > 0 ? Theme.text-dim : Theme.text-faint;
+                        horizontal-stretch: 0;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.s1;
+                    Text {
+                        text: chat.preview;
+                        font-size: Theme.fs-sm;
+                        color: chat.unread > 0 ? Theme.text-dim : Theme.text-faint;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if chat.mention: MentionBadge {}
+                    CountBadge { count: chat.unread; quiet: chat.muted; }
+                }
+            }
+        }
+        t := TouchArea {
+            clicked => { root.picked(); }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+        // The same menu from a button, shown while the pointer is on the row.
+        Rectangle {
+            x: parent.width - self.width - Theme.s2;
+            y: (parent.height - self.height) / 2;
+            width: 24px;
+            height: 24px;
+            visible: t.has-hover || more.hovered;
+            more := IconButton {
+                icon: "more";
+                label: "More actions for " + chat.title;
+                size: 24px;
+                clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+}
+
+// The chat list for the active network: header with status, the quick switcher box, rows.
+export component Sidebar inherits Rectangle {
+    in property <NetTab> net;
+    in property <[ChatRow]> chats;
+    in property <string> current;
+    in property <string> empty-text;
+    in property <bool> can-search: true;
+    callback picked(string);
+    callback find();
+    callback menu(string, length, length);
+    width: Theme.sidebar-width;
+    background: Theme.sidebar;
+    VerticalLayout {
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.s4;
+            padding-right: Theme.s3;
+            spacing: Theme.s2;
+            Text {
+                text: root.net.label;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip { label: root.net.status; tone: root.net.tone; }
+            }
+        }
+        // Quick switcher entry (Ctrl+K): looks like a search box, opens the switcher.
+        HorizontalLayout {
+            padding-left: Theme.s2;
+            padding-right: Theme.s2;
+            padding-bottom: Theme.s2;
+            Rectangle {
+                height: 30px;
+                border-radius: Theme.radius;
+                background: Theme.field;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalLayout {
+                    padding-left: Theme.s2;
+                    padding-right: 6px;
+                    spacing: Theme.s2;
+                    opacity: root.can-search ? 1 : 0.5;
+                    Icon { kind: "search"; y: (parent.height - self.height) / 2; width: 14px; height: 14px; tint: Theme.text-faint; }
+                    Text {
+                        text: "Find a chat";
+                        color: Theme.text-faint;
+                        font-size: Theme.fs-md;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.can-search: VerticalLayout { alignment: center; Kbd { keys: "Ctrl K"; } }
+                }
+                if root.can-search: TouchArea { clicked => { root.find(); } }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        if root.chats.length == 0: VerticalLayout {
+            alignment: center;
+            padding: Theme.s6;
+            Text {
+                text: root.empty-text;
+                color: Theme.text-faint;
+                font-size: Theme.fs-md;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        if root.chats.length > 0: ListView {
+            for c in root.chats: ChatItem {
+                chat: c;
+                current: c.id == root.current;
+                picked => { root.picked(c.id); }
+                menu(x, y) => { root.menu(c.id, x, y); }
+            }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+}

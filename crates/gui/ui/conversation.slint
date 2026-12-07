@@ -1,0 +1,712 @@
+import { Theme } from "theme.slint";
+import { Icon, Avatar, IconButton } from "parts.slint";
+import { MsgRow, Reaction, Attachment } from "data.slint";
+import { ListView } from "std-widgets.slint";
+
+component ReactionChip inherits Rectangle {
+    in property <Reaction> r;
+    // A click adds your reaction, or takes it back when it is yours. Only where the network
+    // has reactions.
+    in property <bool> clickable;
+    callback clicked();
+    height: 22px;
+    width: rw.preferred-width + 12px;
+    border-radius: Theme.radius;
+    background: r.mine ? Theme.accent-soft : ta.has-hover && root.clickable ? Theme.hover : transparent;
+    border-width: 1px;
+    border-color: r.mine ? Theme.accent : Theme.border;
+    accessible-role: button;
+    accessible-enabled: root.clickable;
+    accessible-label: r.emoji + " " + r.count + (r.mine ? ", yours. Click to take it back" : root.clickable ? ". Click to react the same" : "");
+    rw := HorizontalLayout {
+        spacing: 4px;
+        alignment: center;
+        Text { text: r.emoji; font-size: 13px; vertical-alignment: center; }
+        Text {
+            text: r.count;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            color: r.mine ? Theme.accent : Theme.text-dim;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { enabled: root.clickable; clicked => { root.clicked(); } }
+}
+
+component MessageItem inherits VerticalLayout {
+    in property <MsgRow> m;
+    callback link(string);
+    callback older();
+    // A toolbar button: the message id and "react", "reply", "edit" or "delete".
+    callback action(string, string);
+    callback react(string, string);
+    // The row asks to be scrolled into view: its top and height in window coordinates.
+    callback reveal(length, length);
+    // The pointer is on this message (its id), or left it (empty).
+    callback hovering(string);
+    property <bool> revealed: false;
+    function check-reveal() {
+        if (!m.selected) { root.revealed = false; }
+        else if (!root.revealed) { root.revealed = true; root.reveal(self.absolute-position.y, self.height); }
+    }
+    // A row that is drawn only now (the list makes the rows near the view as it moves) shows
+    // itself at once when it is the selected one.
+    init => { root.check-reveal(); }
+    changed m => { root.check-reveal(); }
+
+    // Day separator: a rule with the day in the middle.
+    if m.kind == "day": HorizontalLayout {
+        height: 40px;
+        padding-left: Theme.s4;
+        padding-right: Theme.s4;
+        spacing: Theme.s3;
+        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
+        Text { text: m.label; font-size: Theme.fs-xs; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
+        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
+    }
+    // First unread: an accent rule with NEW on the right.
+    if m.kind == "new": Rectangle {
+        height: 24px;
+        accessible-role: text;
+        accessible-label: "New messages below";
+        Rectangle {
+            x: Theme.s4;
+            y: 11px;
+            width: parent.width - 2 * Theme.s4 - nc.width - Theme.s2;
+            height: 1px;
+            background: Theme.accent;
+        }
+        nc := Rectangle {
+            x: parent.width - Theme.s4 - self.width;
+            y: 4px;
+            height: 16px;
+            width: nt.preferred-width;
+            nt := Text { text: "NEW"; color: Theme.accent; font-size: Theme.fs-xs; font-weight: 600; letter-spacing: 0.5px; }
+        }
+    }
+    // Top of the list: older messages can be asked for, are coming, or there are none.
+    if m.kind == "older": Rectangle {
+        height: 36px;
+        accessible-role: button;
+        accessible-label: m.label;
+        Text {
+            text: m.label;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            color: ta.has-hover ? Theme.text : Theme.link;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ta := TouchArea { clicked => { root.older(); } }
+    }
+    if m.kind == "loading" || m.kind == "start": Text {
+        height: 36px;
+        text: m.label;
+        font-size: Theme.fs-sm;
+        color: Theme.text-faint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if m.kind == "msg": Rectangle {
+        accessible-role: list-item;
+        accessible-label: m.sender + ", " + m.time + (m.state == "failed" ? ", not sent: " + m.fail-reason : "") + (m.selected ? ", selected" : "");
+        property <bool> hot: row-ta.has-hover || tbar.hovered || m.selected;
+        background: m.selected ? Theme.selected : row-ta.has-hover || tbar.hovered ? Theme.hover : transparent;
+        border-radius: Theme.radius;
+        border-width: m.selected ? 1px : 0px;
+        border-color: Theme.border-strong;
+        // Behind the text, so links and selecting text still work.
+        row-ta := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            changed has-hover => { root.hovering(self.has-hover ? m.id : ""); }
+        }
+        body-col := HorizontalLayout {
+            padding-left: Theme.s4;
+            padding-right: Theme.s6;
+            padding-top: m.head ? 12px : 1px;
+            padding-bottom: 2px;
+            spacing: Theme.s3;
+            // Avatar column: the avatar on the first message of a run, the time on the rest.
+            Rectangle {
+                width: 32px;
+                horizontal-stretch: 0;
+                if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; size: 32px; }
+                if !m.head: Text {
+                    y: 3px;
+                    text: m.time;
+                    font-size: 10px;
+                    color: Theme.text-faint;
+                    horizontal-alignment: center;
+                }
+            }
+            VerticalLayout {
+                spacing: 3px;
+                horizontal-stretch: 1;
+                if m.head: HorizontalLayout {
+                    spacing: Theme.s2;
+                    alignment: start;
+                    Text {
+                        text: m.mine ? "You" : m.sender;
+                        font-weight: 600;
+                        font-size: Theme.fs-body;
+                        color: Theme.text;
+                    }
+                    Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                }
+                // Reply quote: who and the first line, above the text.
+                if m.reply-sender != "": HorizontalLayout {
+                    spacing: Theme.s2;
+                    Rectangle {
+                        width: 18px;
+                        height: 10px;
+                        y: 6px;
+                        border-width: 0px;
+                        Path {
+                            viewbox-width: 18; viewbox-height: 10;
+                            commands: "M 1 10 L 1 1 L 18 1";
+                            stroke: Theme.border-strong;
+                            stroke-width: 1.5px;
+                        }
+                    }
+                    Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; }
+                    Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; }
+                }
+                if m.has-text: StyledText {
+                    text: m.body;
+                    default-color: m.state == "pending" ? Theme.text-dim : m.state == "failed" ? Theme.danger-text : Theme.text;
+                    default-font-size: Theme.fs-body;
+                    link-color: Theme.link;
+                    selectable: true;
+                    link-clicked(u) => { root.link(u); }
+                }
+                for f in m.files: Rectangle {
+                    height: 48px;
+                    max-width: 340px;
+                    border-radius: Theme.radius;
+                    background: Theme.raised;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    accessible-role: text;
+                    accessible-label: f.name + ", " + f.meta;
+                    HorizontalLayout {
+                        padding: Theme.s2;
+                        spacing: Theme.s3;
+                        Rectangle {
+                            width: 32px;
+                            border-radius: Theme.radius;
+                            background: Theme.hover;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            Icon { kind: "file"; tint: Theme.text-dim; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: f.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; }
+                            Text { text: f.meta; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; }
+                        }
+                    }
+                }
+                if m.reactions.length > 0 || m.edited || m.state != "": HorizontalLayout {
+                    spacing: Theme.s1;
+                    alignment: start;
+                    for r in m.reactions: ReactionChip {
+                        r: r;
+                        clickable: m.can-react;
+                        clicked => { root.react(m.id, r.emoji); }
+                    }
+                    if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                    if m.state == "pending": HorizontalLayout {
+                        spacing: 4px;
+                        Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                        Text { text: "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    }
+                    if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    if m.state == "delivered": HorizontalLayout {
+                        spacing: 4px;
+                        Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                        Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    }
+                    if m.state == "read": HorizontalLayout {
+                        spacing: 4px;
+                        Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.accent; }
+                        Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                    }
+                    if m.state == "failed": HorizontalLayout {
+                        spacing: 4px;
+                        Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
+                        Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; }
+                    }
+                }
+            }
+        }
+        // The message's actions, on its top right while the pointer or the keyboard is on it.
+        // A button exists only where the network and you may.
+        tbar := Rectangle {
+            x: parent.width - self.width - Theme.s4;
+            y: 2px;
+            width: tb.preferred-width + 4px;
+            height: 28px;
+            visible: parent.hot && (m.can-react || m.can-reply || m.can-edit || m.can-delete);
+            property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered;
+            border-radius: Theme.radius;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            accessible-role: groupbox;
+            accessible-label: "Message actions";
+            tbta := TouchArea {}
+            tb := HorizontalLayout {
+                padding: 1px;
+                spacing: 0px;
+                alignment: center;
+                b-react := IconButton {
+                    visible: m.can-react;
+                    width: m.can-react ? 26px : 0px;
+                    icon: "smile";
+                    label: "React (E)";
+                    size: 26px;
+                    clicked => { root.action(m.id, "react"); }
+                }
+                b-reply := IconButton {
+                    visible: m.can-reply;
+                    width: m.can-reply ? 26px : 0px;
+                    icon: "reply";
+                    label: "Reply (R)";
+                    size: 26px;
+                    clicked => { root.action(m.id, "reply"); }
+                }
+                b-edit := IconButton {
+                    visible: m.can-edit;
+                    width: m.can-edit ? 26px : 0px;
+                    icon: "edit";
+                    label: "Edit (C)";
+                    size: 26px;
+                    clicked => { root.action(m.id, "edit"); }
+                }
+                b-delete := IconButton {
+                    visible: m.can-delete;
+                    width: m.can-delete ? 26px : 0px;
+                    icon: "trash";
+                    label: "Delete (X)";
+                    size: 26px;
+                    clicked => { root.action(m.id, "delete"); }
+                }
+            }
+        }
+    }
+}
+
+// One file waiting to be sent, inside the message box. A file that cannot go says why, in red.
+component AttachmentCard inherits Rectangle {
+    in property <Attachment> a;
+    height: 44px;
+    width: 232px;
+    border-radius: Theme.radius;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: a.error != "" ? Theme.danger : Theme.border;
+    accessible-role: list-item;
+    accessible-label: a.name + ", " + (a.error != "" ? a.error : a.size);
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 2px;
+        spacing: Theme.s2;
+        Rectangle {
+            width: 30px;
+            height: 30px;
+            y: 6px;
+            border-radius: Theme.radius;
+            background: Theme.hover;
+            Icon { kind: a.error != "" ? "alert" : "file"; tint: a.error != "" ? Theme.danger-text : Theme.text-dim; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: a.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; }
+            Text {
+                text: a.error != "" ? a.error : a.size;
+                font-size: Theme.fs-xs;
+                font-weight: a.error != "" ? 600 : 400;
+                color: a.error != "" ? Theme.danger-text : Theme.text-faint;
+                overflow: elide;
+            }
+        }
+        VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Remove " + a.name; size: 24px; } }
+    }
+}
+
+// The multi-line message text. Enter asks to send, Shift+Enter adds a line; while an input
+// method is composing, Enter is left to it. Grows with its text up to a limit, then scrolls.
+component MessageInput inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    // Esc is this box's while a reply or an edit is waiting in it; otherwise it goes on up.
+    in property <bool> can-escape;
+    callback submit();
+    callback edited(string);
+    // Up in an empty box: select the newest message.
+    callback up();
+    callback escape();
+    out property <bool> has-focus: input.has-focus;
+    public function focus-input() { input.focus(); }
+    // A 6 px margin above and below the text lets one line sit level with the send button.
+    preferred-height: min(max(input.preferred-height + 12px, 30px), 152px);
+    flick := Flickable {
+        content-height: max(self.height, input.preferred-height + 12px);
+        input := TextInput {
+            y: 6px;
+            width: flick.width;
+            wrap: word-wrap;
+            single-line: false;
+            font-size: Theme.fs-body;
+            color: Theme.text;
+            selection-background-color: Theme.accent-soft;
+            accessible-label: root.placeholder;
+            edited => { root.edited(self.text); }
+            key-pressed(e) => {
+                if (e.text == Key.Return && !e.modifiers.shift) {
+                    // While an input method is composing, Enter is its own: it neither sends
+                    // nor adds a line.
+                    if (self.preedit-text == "") { root.submit(); }
+                    return accept;
+                }
+                if (e.text == Key.UpArrow && self.text == "" && self.preedit-text == "") {
+                    root.up();
+                    return accept;
+                }
+                if (e.text == Key.Escape && root.can-escape) {
+                    root.escape();
+                    return accept;
+                }
+                reject
+            }
+            // Keep the line with the cursor in view when the text is taller than the box.
+            cursor-position-changed(p) => {
+                if (p.y + flick.content-y < 0px) {
+                    flick.content-y = -p.y;
+                } else if (p.y + 28px + flick.content-y > flick.height) {
+                    flick.content-y = min(0px, flick.height - p.y - 28px);
+                }
+            }
+        }
+    }
+    if input.text == "" && input.preedit-text == "": Text {
+        x: 0px;
+        y: 6px;
+        width: parent.width;
+        text: root.placeholder;
+        color: Theme.text-faint;
+        font-size: Theme.fs-body;
+        overflow: elide;
+    }
+}
+
+// Header, the message list, the typing line and the message box for the open chat.
+export component Conversation inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <[MsgRow]> messages;
+    in property <string> typing;
+    // What waits in the message box: "reply" (to `target-name`), "edit", or "".
+    in property <string> target: "";
+    in property <string> target-name;
+    // The message the keyboard is on ("" when none): the arrow keys, R, E, C and X act on it.
+    in property <string> selected;
+    // How it got there: -1 one message up (older), 1 one down, 2 the newest. The list only
+    // draws the rows near the view, so a message just out of it is found by moving that way.
+    in property <int> select-dir;
+    // Bumped when the message box should take the focus back.
+    in property <int> focus-token;
+    in-out property <string> draft;
+    // Rust bumps this to say "show the newest message" (a chat was opened, or you sent one).
+    in property <int> pin-token;
+    in property <[Attachment]> attachments;
+    // A file is being dragged over the window. A drop attaches it to this chat's message box.
+    in property <bool> dropping;
+    // Why a drop cannot attach here ("" when it can).
+    in property <string> drop-block;
+    out property <bool> has-focus: input.has-focus;
+    out property <bool> at-bottom: list.content-y <= list.visible-height - list.content-height + 2px;
+    callback link(string);
+    callback send(string);
+    callback draft-edited(string);
+    callback older();
+    callback action(string, string);
+    callback react(string, string);
+    callback select-up();
+    callback select-move(int);
+    callback select-exit();
+    callback cancel-target();
+    // The id of the message under the pointer ("" when none). The window uses it for nothing;
+    // the tests read it.
+    out property <string> hovered-id;
+    init => { input.focus-input(); }
+    function refocus() {
+        if (root.selected != "") { sel.focus(); } else { input.focus-input(); }
+    }
+    // True once the selected row is in view.
+    property <bool> shown: false;
+    changed selected => {
+        root.shown = false;
+        if (root.selected != "" && root.select-dir == 2) { root.stick = true; root.to-bottom(); }
+        root.refocus();
+    }
+    Timer {
+        interval: 40ms;
+        running: root.selected != "" && !root.shown && root.select-dir != 0 && root.select-dir != 2;
+        triggered => {
+            if (root.select-dir < 0) {
+                list.content-y = min(0px, list.content-y + 90px);
+            } else {
+                list.content-y = min(0px, max(list.visible-height - list.content-height, list.content-y - 90px));
+            }
+        }
+    }
+    changed focus-token => { root.refocus(); }
+    // Scrolls the list just enough to show a row: its top and height in window coordinates.
+    function reveal(top: length, height: length) {
+        root.shown = true;
+        if (root.stick) { return; }
+        if (top < list.absolute-position.y) {
+            list.content-y += list.absolute-position.y - top;
+        } else if (top + height > list.absolute-position.y + list.visible-height) {
+            list.content-y -= top + height - list.absolute-position.y - list.visible-height;
+        }
+    }
+    // Takes the arrow keys, R, E, C and X while a message is selected. Not around the message
+    // box: whatever the box does not use would reach it.
+    sel := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.selected != "";
+        key-pressed(e) => {
+            if (root.selected == "") { return reject; }
+            if (e.text == Key.UpArrow) { root.select-move(-1); return accept; }
+            if (e.text == Key.DownArrow) { root.select-move(1); return accept; }
+            if (e.text == Key.Escape || e.text == "i") { root.select-exit(); return accept; }
+            if (e.text == "r") { root.action(root.selected, "reply"); return accept; }
+            if (e.text == "e") { root.action(root.selected, "react"); return accept; }
+            if (e.text == "c") { root.action(root.selected, "edit"); return accept; }
+            if (e.text == "x" || e.text == Key.Delete) { root.action(root.selected, "delete"); return accept; }
+            reject
+        }
+    }
+    // While true, new or taller content keeps the newest message in view. Scrolling up ends it.
+    property <bool> stick: true;
+    // The app sets this just before it adds rows above the ones shown (an older page arrived).
+    // For a moment after, the view moves with the rows pushed down, so the messages being read
+    // stay where they were. It does nothing while the newest message is followed.
+    in-out property <bool> anchoring: false;
+    // The scroll offset and content height as they were before that change.
+    property <length> last-y;
+    property <length> last-height;
+    function to-bottom() { list.content-y = min(0px, list.visible-height - list.content-height); }
+    changed pin-token => { root.stick = true; root.anchoring = false; root.to-bottom(); }
+    Timer {
+        interval: 400ms;
+        running: root.anchoring;
+        triggered => { root.anchoring = false; }
+    }
+    background: Theme.main;
+    VerticalLayout {
+        // Header.
+        Rectangle {
+            height: 48px;
+            HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s3;
+                spacing: Theme.s2;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: root.title; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; overflow: elide; }
+                    if root.subtitle != "": Text { text: root.subtitle; font-size: Theme.fs-xs; color: Theme.text-faint; }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ListView {
+                for m in root.messages: MessageItem {
+                    m: m;
+                    link(u) => { root.link(u); }
+                    older => { root.older(); }
+                    action(id, word) => { root.action(id, word); }
+                    react(id, emoji) => { root.react(id, emoji); }
+                    reveal(top, height) => { root.reveal(top, height); }
+                    hovering(id) => { root.hovered-id = id; }
+                }
+                changed content-height => {
+                    if (root.anchoring && !root.stick) {
+                        self.content-y = min(0px, root.last-y - (self.content-height - root.last-height));
+                    } else {
+                        if (root.stick) { root.to-bottom(); }
+                        root.last-height = self.content-height;
+                    }
+                }
+                changed content-y => {
+                    if (!root.anchoring) {
+                        root.last-y = self.content-y;
+                        root.stick = root.at-bottom;
+                        if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
+                            root.older();
+                        }
+                    }
+                }
+            }
+            if !root.at-bottom: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - Theme.s3;
+                height: 28px;
+                width: jl.preferred-width + 24px;
+                border-radius: Theme.radius;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                accessible-role: button;
+                accessible-label: "Jump to present";
+                jl := HorizontalLayout {
+                    spacing: 6px;
+                    alignment: center;
+                    Text { text: "Jump to present"; color: Theme.text; font-size: Theme.fs-sm; font-weight: 500; vertical-alignment: center; }
+                    Icon { kind: "down"; tint: Theme.text-dim; width: 14px; height: 14px; y: 7px; }
+                }
+                TouchArea { clicked => { root.stick = true; root.anchoring = false; root.to-bottom(); } }
+            }
+        }
+        // Message box.
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.s4;
+            padding-right: Theme.s4;
+            padding-bottom: Theme.s2;
+            spacing: 0px;
+            if root.target != "": Rectangle {
+                height: 30px;
+                border-top-left-radius: Theme.radius;
+                border-top-right-radius: Theme.radius;
+                background: Theme.hover;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s1;
+                    spacing: Theme.s1;
+                    Icon { kind: root.target == "edit" ? "edit" : "reply"; y: (parent.height - self.height) / 2; width: 14px; height: 14px; }
+                    Text { text: root.target == "edit" ? "Editing" : "Replying to"; font-size: Theme.fs-sm; color: Theme.text-dim; vertical-alignment: center; }
+                    Text { text: root.target == "edit" ? "" : root.target-name; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; IconButton { icon: "close"; label: root.target == "edit" ? "Cancel edit (Esc)" : "Cancel reply (Esc)"; size: 24px; clicked => { root.cancel-target(); } } }
+                }
+            }
+            Rectangle {
+                height: box.preferred-height;
+                border-top-left-radius: root.target != "" ? 0px : Theme.radius;
+                border-top-right-radius: root.target != "" ? 0px : Theme.radius;
+                border-bottom-left-radius: Theme.radius;
+                border-bottom-right-radius: Theme.radius;
+                background: Theme.composer;
+                border-width: 1px;
+                border-color: input.has-focus ? Theme.focus : Theme.border-strong;
+                box := VerticalLayout {
+                    if root.attachments.length > 0: HorizontalLayout {
+                        padding: Theme.s2;
+                        padding-bottom: 0px;
+                        spacing: Theme.s2;
+                        alignment: start;
+                        for a in root.attachments: AttachmentCard { a: a; }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s2;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: Theme.s2;
+                        input := MessageInput {
+                            horizontal-stretch: 1;
+                            text <=> root.draft;
+                            placeholder: root.target == "edit" ? "Edit your message" : "Message " + root.title;
+                            can-escape: root.target != "";
+                            submit => { root.send(self.text); }
+                            edited(t) => { root.draft-edited(t); }
+                            up => { root.select-up(); }
+                            escape => { root.cancel-target(); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            IconButton {
+                                icon: "send";
+                                label: root.target == "edit" ? "Save edit (Enter)" : "Send (Enter)";
+                                size: 30px;
+                                opacity: root.draft == "" ? 0.45 : 1;
+                                clicked => { root.send(root.draft); }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 20px;
+                padding-left: Theme.s1;
+                Text {
+                    text: root.typing;
+                    font-size: Theme.fs-xs;
+                    font-weight: 500;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "Enter send   Shift+Enter new line   Up select a message";
+                    font-size: Theme.fs-xs;
+                    color: Theme.text-faint;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if root.dropping: Rectangle {
+        background: Theme.main.with-alpha(0.92);
+        accessible-role: text;
+        accessible-label: root.drop-block != "" ? root.drop-block : "Drop to attach to " + root.title;
+        // The drop zone: the whole pane, outlined.
+        Rectangle {
+            x: Theme.s3;
+            y: Theme.s3;
+            width: parent.width - 2 * Theme.s3;
+            height: parent.height - 2 * Theme.s3;
+            border-radius: Theme.radius;
+            border-width: 2px;
+            border-color: root.drop-block != "" ? Theme.warn : Theme.accent;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: Theme.s2;
+            HorizontalLayout {
+                alignment: center;
+                Icon {
+                    kind: root.drop-block != "" ? "alert" : "file";
+                    width: 28px;
+                    height: 28px;
+                    tint: root.drop-block != "" ? Theme.warn : Theme.accent;
+                }
+            }
+            Text {
+                text: root.drop-block != "" ? root.drop-block : "Drop to attach";
+                font-size: Theme.fs-xl;
+                font-weight: 600;
+                letter-spacing: -0.2px;
+                color: root.drop-block != "" ? Theme.warn : Theme.text;
+                horizontal-alignment: center;
+            }
+            if root.drop-block == "": Text {
+                text: "Adds to your message to " + root.title + ". Nothing sends until you press Enter.";
+                font-size: Theme.fs-md;
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}

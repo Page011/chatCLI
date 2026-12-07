@@ -1,0 +1,1122 @@
+//! What the window shows, worked out from the chat data. Pure functions from `NetData` to plain
+//! rows: the order, the unread marks, the runs of messages and the status words are decided here,
+//! and `bind.rs` only copies the result into the window's models.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use chatcli_client::chats;
+use chatcli_client::older::Older;
+use chatcli_client::state::{NetData, Receipts};
+use chatcli_core::model::{Capabilities, ChatMessage, ChatSummary, MessageState, Network, Status};
+use slint::StyledText;
+
+use crate::clock::{Clock, Fmt};
+use crate::markup;
+
+/// An sRGB colour.
+pub type Rgb = (u8, u8, u8);
+
+/// Messages from one sender this close together share one name row.
+const RUN_MS: i64 = 5 * 60_000;
+
+/// Backgrounds for the initials squares, each at least 4.5:1 against white text. None is red:
+/// red means an error and nothing else.
+pub const TINTS: [Rgb; 8] = [
+    (0x5b, 0x5f, 0xc7),
+    (0x1a, 0x7f, 0x4b),
+    (0x8a, 0x4f, 0xa8),
+    (0x0f, 0x7b, 0x8a),
+    (0x3a, 0x6f, 0xb0),
+    (0x7a, 0x5c, 0x1e),
+    (0x6e, 0x7a, 0x14),
+    (0xa1, 0x4a, 0x7a),
+];
+
+/// One person or chat always gets the same colour.
+pub fn tint(key: &str) -> Rgb {
+    // FNV-1a: stable across runs, unlike the standard hasher.
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    TINTS[(hash % TINTS.len() as u64) as usize]
+}
+
+/// Up to two capital letters: the first letters of the first and last word of a name.
+pub fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let first = words.next().and_then(|w| w.chars().next());
+    let last = words.last().and_then(|w| w.chars().next());
+    [first, last]
+        .into_iter()
+        .flatten()
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Ok,
+    Warn,
+    Danger,
+    Neutral,
+}
+
+impl Tone {
+    pub fn word(self) -> &'static str {
+        match self {
+            Tone::Ok => "ok",
+            Tone::Warn => "warn",
+            Tone::Danger => "danger",
+            Tone::Neutral => "neutral",
+        }
+    }
+}
+
+/// The status word and its tone. A network that was online and is connecting again reads
+/// RECONNECTING, so a drop is told apart from the first connect.
+pub fn status_chip(status: &Status, reconnecting: bool) -> (&'static str, Tone) {
+    match status {
+        Status::Starting | Status::Connecting if reconnecting => ("RECONNECTING", Tone::Warn),
+        Status::Starting | Status::Connecting => ("CONNECTING", Tone::Neutral),
+        Status::NeedsLogin { .. } => ("SIGN-IN NEEDED", Tone::Warn),
+        Status::LoggingIn => ("SIGNING IN", Tone::Neutral),
+        Status::Qr { .. } => ("SCAN QR", Tone::Neutral),
+        Status::Online { live: true, .. } => ("LIVE", Tone::Ok),
+        Status::Online { live: false, .. } => ("NOT LIVE", Tone::Warn),
+        Status::Error { .. } => ("ERROR", Tone::Danger),
+    }
+}
+
+/// The one line above the conversation while a network is in trouble; empty when it is not.
+pub fn banner(status: &Status, reconnecting: bool) -> String {
+    match status {
+        Status::Error { message } => format!("ERROR: {message}"),
+        Status::Online {
+            live: false,
+            detail: Some(d),
+        } => format!("NOT LIVE: {d}"),
+        Status::Starting | Status::Connecting if reconnecting => "Reconnecting...".to_string(),
+        _ => String::new(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabView {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub initials: String,
+    pub tint: Rgb,
+    pub unread: u32,
+    pub mention: bool,
+    pub status: &'static str,
+    pub tone: Tone,
+}
+
+/// The rail button of one network.
+pub fn tab(data: &NetData, reconnecting: bool) -> TabView {
+    let n = data.network;
+    let counted = |c: &&ChatSummary| chats::counts_toward_total(c, data.now_ms);
+    let (status, tone) = status_chip(&data.status, reconnecting);
+    TabView {
+        key: n.key(),
+        label: n.label(),
+        initials: initials(n.label()).chars().take(1).collect(),
+        tint: match n {
+            Network::Teams => TINTS[0],
+            Network::WhatsApp => TINTS[1],
+        },
+        unread: data.unread(),
+        mention: data.chats.iter().filter(counted).any(|c| c.mentions > 0),
+        status,
+        tone,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatItem {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    pub time: String,
+    pub initials: String,
+    pub tint: Rgb,
+    pub unread: u32,
+    pub mention: bool,
+    pub muted: bool,
+    pub pinned: bool,
+    pub group: bool,
+    /// Hidden from the list unless "show hidden chats" is on.
+    pub hidden: bool,
+    /// A heading row when not empty; every other field is then empty.
+    pub section: &'static str,
+}
+
+fn chat_item(c: &ChatSummary, clock: &Clock, fmt: Fmt) -> ChatItem {
+    ChatItem {
+        id: c.id.clone(),
+        title: c.title.clone(),
+        preview: c.last_preview.clone(),
+        time: c
+            .last_ts
+            .map_or_else(String::new, |t| clock.list_time(t, fmt)),
+        initials: initials(&c.title),
+        tint: tint(&c.id),
+        unread: c.unread,
+        mention: c.mentions > 0,
+        muted: chats::is_muted(c, clock.now_ms),
+        pinned: c.flags.pinned,
+        group: c.kind == chatcli_core::model::ChatKind::Group,
+        hidden: c.flags.hidden,
+        section: "",
+    }
+}
+
+/// The chat list: pinned chats under their own heading when there are any, hidden chats left
+/// out unless `show_hidden`. The data is already in order (`chats::sort_chats`).
+pub fn chat_items(data: &NetData, clock: &Clock, fmt: Fmt, show_hidden: bool) -> Vec<ChatItem> {
+    let shown: Vec<&ChatSummary> = data
+        .chats
+        .iter()
+        .filter(|c| show_hidden || !c.flags.hidden)
+        .collect();
+    let pinned = shown.iter().filter(|c| c.flags.pinned).count();
+    let heading = |section| ChatItem {
+        section,
+        ..ChatItem::default()
+    };
+    let mut out = Vec::with_capacity(shown.len() + 2);
+    for (i, c) in shown.iter().enumerate() {
+        if pinned > 0 && i == 0 {
+            out.push(heading("Pinned"));
+        }
+        if pinned > 0 && i == pinned {
+            out.push(heading("Chats"));
+        }
+        out.push(chat_item(c, clock, fmt));
+    }
+    out
+}
+
+/// One row of the quick switcher: a heading, a chat or a command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchItem {
+    /// "heading", "chat" or "command".
+    pub kind: &'static str,
+    /// The entry a click picks; -1 on a heading.
+    pub index: i32,
+    pub title: String,
+    /// The byte range of `title` the typed letters matched (shown in bold).
+    pub bold: Option<(usize, usize)>,
+    pub detail: String,
+    pub time: String,
+    pub initials: String,
+    pub tint: Rgb,
+    pub selected: bool,
+}
+
+/// One cell of the reaction picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmojiItem {
+    pub emoji: String,
+    pub name: String,
+    pub index: i32,
+    pub selected: bool,
+}
+
+/// The reaction picker as drawn: the recents, then the rest (the common set or the matches).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerView {
+    pub recent: Vec<EmojiItem>,
+    pub rest: Vec<EmojiItem>,
+    pub heading: &'static str,
+    /// The name of the chosen emoji.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Msg,
+    Day,
+    New,
+    Older,
+    Loading,
+    Start,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Msg => "msg",
+            Kind::Day => "day",
+            Kind::New => "new",
+            Kind::Older => "older",
+            Kind::Loading => "loading",
+            Kind::Start => "start",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileView {
+    pub name: String,
+    pub meta: String,
+}
+
+/// One row of the conversation: a message, or a day line, the NEW line, or the top-of-list row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MsgItem {
+    pub kind: Kind,
+    /// The network's message id; empty on the other kinds of row.
+    pub id: String,
+    /// The message the keyboard is on.
+    pub selected: bool,
+    /// What the network lets you do to this message, and what you may: each button and key of
+    /// the message exists only when it is true.
+    pub can_reply: bool,
+    pub can_react: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub label: String,
+    pub head: bool,
+    pub sender: String,
+    pub initials: String,
+    pub tint: Rgb,
+    pub time: String,
+    /// None when the message has no text of its own (only files).
+    pub body: Option<StyledText>,
+    pub mine: bool,
+    pub reply_sender: String,
+    pub reply_text: String,
+    pub reactions: Vec<(String, u32, bool)>,
+    pub edited: bool,
+    /// "", "pending", "failed", "sent", "delivered" or "read".
+    pub state: &'static str,
+    pub fail_reason: String,
+    pub files: Vec<FileView>,
+}
+
+fn row(kind: Kind, label: &str) -> MsgItem {
+    MsgItem {
+        kind,
+        label: label.to_string(),
+        ..MsgItem::default()
+    }
+}
+
+/// Who sent a message, for runs and colours: their network id when known. `:me` cannot clash
+/// with a real id (Teams ids are GUIDs, WhatsApp ids have an `@`).
+fn person_key(m: &ChatMessage) -> &str {
+    if m.from_me {
+        ":me"
+    } else if m.sender_id.is_empty() {
+        &m.sender
+    } else {
+        &m.sender_id
+    }
+}
+
+/// Yours and confirmed by the network.
+fn sent_by_me(m: &ChatMessage) -> bool {
+    m.from_me && m.state == MessageState::Sent
+}
+
+/// What one of your messages shows beside its time. `read_mark` is the id of your newest message
+/// everyone has read: it reads `read`, and each later one `delivered` once it reached everyone
+/// or `sent` while it has not. Older history, and messages from before tracking started, show
+/// nothing. Receipts are WhatsApp only, so on Teams only the sending state appears.
+fn state_of(m: &ChatMessage, r: Receipts, read_mark: Option<&str>) -> &'static str {
+    match &m.state {
+        MessageState::Pending if m.from_me => return "pending",
+        MessageState::Failed(_) => return "failed",
+        _ => {}
+    }
+    if !sent_by_me(m) {
+        return "";
+    }
+    if read_mark == Some(m.id.as_str()) {
+        return "read";
+    }
+    let in_progress = !r.read.is_some_and(|read| m.ts <= read) && r.since.is_some_and(|s| m.ts > s);
+    match r.delivered {
+        Some(d) if in_progress && m.ts <= d => "delivered",
+        Some(_) if in_progress => "sent",
+        _ => "",
+    }
+}
+
+/// Rendered message bodies by message id. Turning text into marked-up text is the dearest part of
+/// a refresh, and a refresh happens on every key press, so a body is made once and kept until
+/// the message's text, mentions, attachments or deleted mark change. Whatever a pass did not ask
+/// for is dropped, so the cache never outgrows the chat it serves.
+#[derive(Default)]
+pub struct BodyCache {
+    kept: HashMap<String, (u64, Option<StyledText>)>,
+    next: HashMap<String, (u64, Option<StyledText>)>,
+    /// Bodies actually rendered (not found in the cache), for the tests.
+    pub renders: usize,
+}
+
+impl BodyCache {
+    /// Starts a pass: what it asks for is kept, the rest goes at `end_pass`.
+    fn begin_pass(&mut self) {
+        self.next.clear();
+    }
+
+    fn end_pass(&mut self) {
+        std::mem::swap(&mut self.kept, &mut self.next);
+        self.next.clear();
+    }
+
+    /// Forgets everything (another chat is open).
+    pub fn clear(&mut self) {
+        self.kept.clear();
+        self.next.clear();
+    }
+
+    fn body(&mut self, m: &ChatMessage, deleted: bool, text: &str) -> Option<StyledText> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (text, deleted, m.attachments.len(), m.mentions.len()).hash(&mut h);
+        for p in &m.mentions {
+            p.name.hash(&mut h);
+        }
+        let fp = h.finish();
+        let hit = self.kept.remove(&m.id).filter(|(old, _)| *old == fp);
+        let rendered = match hit {
+            Some((_, body)) => body,
+            None => {
+                self.renders += 1;
+                (!text.trim().is_empty())
+                    .then(|| markup::body(text, if deleted { &[] } else { &m.mentions }))
+            }
+        };
+        self.next.insert(m.id.clone(), (fp, rendered.clone()));
+        rendered
+    }
+}
+
+fn message_item(
+    m: &ChatMessage,
+    head: bool,
+    state: &'static str,
+    caps: Capabilities,
+    selected: bool,
+    cache: &mut BodyCache,
+) -> MsgItem {
+    let deleted = matches!(m.state, MessageState::Deleted);
+    let text = if deleted {
+        "[message deleted]".to_string()
+    } else if m.attachments.is_empty() {
+        m.text.clone()
+    } else {
+        markup::strip_markers(&m.text, m.attachments.len())
+    };
+    // Only a message the network has confirmed has an id it can act on.
+    let actionable = matches!(m.state, MessageState::Sent);
+    let label = if m.from_me { "You" } else { m.sender.as_str() };
+    let (reply_sender, reply_text) = match &m.reply_to {
+        Some(q) => (
+            if q.sender.is_empty() {
+                "message"
+            } else {
+                &q.sender
+            }
+            .to_string(),
+            if q.preview.is_empty() {
+                "[original message not available]"
+            } else {
+                &q.preview
+            }
+            .to_string(),
+        ),
+        None => Default::default(),
+    };
+    MsgItem {
+        kind: Kind::Msg,
+        id: m.id.clone(),
+        selected,
+        can_reply: actionable && caps.reply,
+        can_react: actionable && caps.react,
+        can_edit: actionable && m.from_me && caps.edit,
+        can_delete: actionable && m.from_me && caps.delete,
+        label: String::new(),
+        head,
+        sender: label.to_string(),
+        initials: initials(label),
+        tint: tint(person_key(m)),
+        time: String::new(),
+        body: cache.body(m, deleted, &text),
+        mine: m.from_me,
+        reply_sender,
+        reply_text,
+        reactions: m
+            .reactions
+            .iter()
+            .map(|r| (r.emoji.clone(), r.count, r.mine))
+            .collect(),
+        edited: m.edited && !deleted,
+        state,
+        fail_reason: match &m.state {
+            MessageState::Failed(reason) => reason.clone(),
+            _ => String::new(),
+        },
+        files: if deleted {
+            Vec::new()
+        } else {
+            m.attachments
+                .iter()
+                .map(|a| FileView {
+                    name: markup::file_name(a),
+                    meta: markup::file_meta(a),
+                })
+                .collect()
+        },
+    }
+}
+
+/// The conversation of `chat_id`: the top-of-list row, then the messages with a day line where
+/// the day changes, the NEW line before message `new_from`, one name row per run, and the
+/// message `selected` marked.
+pub fn message_items(
+    data: &NetData,
+    chat_id: &str,
+    new_from: Option<&str>,
+    selected: Option<&str>,
+    clock: &Clock,
+    fmt: Fmt,
+    cache: &mut BodyCache,
+) -> Vec<MsgItem> {
+    let Some(msgs) = data.messages.get(chat_id) else {
+        return Vec::new();
+    };
+    cache.begin_pass();
+    let mut out = Vec::with_capacity(msgs.len() + 8);
+    if !msgs.is_empty() {
+        out.push(match data.older.get(chat_id).copied().unwrap_or_default() {
+            Older::Idle => row(Kind::Older, "Load older messages"),
+            Older::Loading => row(Kind::Loading, "Loading older messages..."),
+            Older::AtStart => row(Kind::Start, "Start of conversation"),
+        });
+    }
+    let receipts = data.receipts.get(chat_id).copied().unwrap_or_default();
+    let read_mark = receipts
+        .read
+        .and_then(|up_to| msgs.iter().rev().find(|m| sent_by_me(m) && m.ts <= up_to))
+        .map(|m| m.id.as_str());
+    let mut last_day = None;
+    let mut prev: Option<&ChatMessage> = None;
+    for m in msgs {
+        let day = clock.day(m.ts);
+        let new_day = day != last_day || prev.is_none();
+        if new_day {
+            last_day = day;
+            out.push(row(Kind::Day, &clock.day_label(m.ts, fmt)));
+        }
+        let marked = new_from == Some(m.id.as_str());
+        if marked {
+            out.push(row(Kind::New, "NEW"));
+        }
+        let head = new_day
+            || marked
+            || m.reply_to.is_some()
+            || prev.is_none_or(|p| person_key(p) != person_key(m) || m.ts - p.ts > RUN_MS);
+        let mut item = message_item(
+            m,
+            head,
+            state_of(m, receipts, read_mark),
+            data.caps,
+            selected == Some(m.id.as_str()),
+            cache,
+        );
+        item.time = clock.hm(m.ts, fmt);
+        out.push(item);
+        prev = Some(m);
+    }
+    cache.end_pass();
+    out
+}
+
+/// The id of the message the NEW line goes before: the oldest of the `unread` newest messages
+/// from other people. None when nothing is unread, or when more is unread than is held (the
+/// start of the unread run is not loaded).
+pub fn first_unread(data: &NetData, chat_id: &str, unread: u32) -> Option<String> {
+    if unread == 0 {
+        return None;
+    }
+    let incoming: Vec<&ChatMessage> = data
+        .messages
+        .get(chat_id)?
+        .iter()
+        .filter(|m| !m.from_me)
+        .collect();
+    let count = usize::try_from(unread).ok()?;
+    let at = incoming.len().checked_sub(count)?;
+    incoming.get(at).map(|m| m.id.clone())
+}
+
+/// `Alex is typing...` for the open chat, or nothing.
+pub fn typing_line(data: &NetData, chat_id: &str) -> String {
+    data.typing
+        .get(chat_id)
+        .and_then(|t| t.text())
+        .unwrap_or_default()
+}
+
+/// `12 members` once the group's members are known.
+pub fn subtitle(data: &NetData, chat_id: &str) -> String {
+    match data.members.get(chat_id).map(Vec::len) {
+        Some(0) | None => String::new(),
+        Some(1) => "1 member".to_string(),
+        Some(n) => format!("{n} members"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chatcli_core::model::{ChatFlags, ChatKind, PersonRef, QuotedRef, MUTE_FOREVER};
+    use chrono::FixedOffset;
+
+    use super::*;
+
+    const T0: i64 = 1_800_000_000_000;
+
+    fn clock() -> Clock {
+        Clock {
+            now_ms: T0,
+            tz: FixedOffset::east_opt(0),
+        }
+    }
+
+    fn data() -> NetData {
+        NetData::new(Network::WhatsApp, T0)
+    }
+
+    fn chat(id: &str, ts: i64) -> ChatSummary {
+        ChatSummary {
+            id: id.into(),
+            title: format!("Chat {id}"),
+            last_ts: Some(ts),
+            ..ChatSummary::blank(Network::WhatsApp)
+        }
+    }
+
+    fn msg(id: &str, who: &str, ts: i64) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            chat_id: "c".into(),
+            sender: who.into(),
+            sender_id: who.to_lowercase(),
+            from_me: who == "You",
+            ts,
+            text: format!("text {id}"),
+            ..ChatMessage::blank(Network::WhatsApp)
+        }
+    }
+
+    fn rows(d: &NetData) -> Vec<MsgItem> {
+        message_items(
+            d,
+            "c",
+            None,
+            None,
+            &clock(),
+            Fmt::default(),
+            &mut BodyCache::default(),
+        )
+    }
+
+    fn kinds(rows: &[MsgItem]) -> Vec<Kind> {
+        rows.iter().map(|r| r.kind).collect()
+    }
+
+    #[test]
+    fn tints_are_stable_readable_and_never_red() {
+        assert_eq!(tint("Alex"), tint("Alex"));
+        let lum = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        for (r, g, b) in TINTS {
+            let l = 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b);
+            assert!(1.05 / (l + 0.05) >= 4.5, "{r:02x}{g:02x}{b:02x}");
+            assert!(!(r > g + 60 && r > b + 60), "reddish {r:02x}{g:02x}{b:02x}");
+        }
+    }
+
+    #[test]
+    fn initials_are_the_first_and_last_word() {
+        assert_eq!(initials("Alex Example"), "AE");
+        assert_eq!(initials("alex"), "A");
+        assert_eq!(initials("Mary Jane Watson"), "MW");
+        assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn status_words_follow_the_status() {
+        let word = |s: &Status, re| status_chip(s, re).0;
+        assert_eq!(word(&Status::Starting, false), "CONNECTING");
+        assert_eq!(word(&Status::Connecting, true), "RECONNECTING");
+        assert_eq!(
+            word(&Status::NeedsLogin { reason: None }, false),
+            "SIGN-IN NEEDED"
+        );
+        assert_eq!(word(&Status::Qr { code: "x".into() }, false), "SCAN QR");
+        assert_eq!(
+            word(
+                &Status::Online {
+                    live: true,
+                    detail: None
+                },
+                false
+            ),
+            "LIVE"
+        );
+        assert_eq!(
+            word(
+                &Status::Online {
+                    live: false,
+                    detail: None
+                },
+                false
+            ),
+            "NOT LIVE"
+        );
+        let err = Status::Error {
+            message: "bad".into(),
+        };
+        assert_eq!(status_chip(&err, false), ("ERROR", Tone::Danger));
+        // Only an error is red, and only a sign-in or a drop asks for attention.
+        assert_eq!(
+            status_chip(&Status::NeedsLogin { reason: None }, false).1,
+            Tone::Warn
+        );
+        assert_eq!(status_chip(&Status::Connecting, false).1, Tone::Neutral);
+        assert_eq!(banner(&err, false), "ERROR: bad");
+        assert_eq!(banner(&Status::Connecting, true), "Reconnecting...");
+        assert_eq!(banner(&Status::Connecting, false), "");
+        let slow = Status::Online {
+            live: false,
+            detail: Some("relay not set up".into()),
+        };
+        assert_eq!(banner(&slow, false), "NOT LIVE: relay not set up");
+    }
+
+    #[test]
+    fn a_tab_counts_unread_without_muted_chats_and_flags_mentions() {
+        let mut d = data();
+        d.chats = vec![
+            ChatSummary {
+                unread: 3,
+                mentions: 1,
+                ..chat("a", 1)
+            },
+            ChatSummary {
+                unread: 9,
+                mentions: 2,
+                flags: ChatFlags {
+                    muted_until: Some(MUTE_FOREVER),
+                    ..ChatFlags::default()
+                },
+                ..chat("b", 2)
+            },
+        ];
+        let t = tab(&d, false);
+        assert_eq!(
+            (t.unread, t.mention, t.key, t.initials.as_str()),
+            (3, true, "whatsapp", "W")
+        );
+        d.chats[0].mentions = 0;
+        assert!(
+            !tab(&d, false).mention,
+            "a muted chat's mention does not count"
+        );
+    }
+
+    #[test]
+    fn the_list_has_pinned_and_chats_headings_only_when_something_is_pinned() {
+        let mut d = data();
+        let mut pinned = chat("p", 1);
+        pinned.flags.pinned = true;
+        let mut hidden = chat("h", 9);
+        hidden.flags.hidden = true;
+        d.chats = vec![pinned, chat("a", 5), hidden, chat("b", 4)];
+        let items = chat_items(&d, &clock(), Fmt::default(), false);
+        let ids: Vec<(&str, &str)> = items.iter().map(|c| (c.section, c.id.as_str())).collect();
+        assert_eq!(
+            ids,
+            [
+                ("Pinned", ""),
+                ("", "p"),
+                ("Chats", ""),
+                ("", "a"),
+                ("", "b")
+            ]
+        );
+        d.chats.remove(0);
+        let items = chat_items(&d, &clock(), Fmt::default(), false);
+        assert!(items.iter().all(|c| c.section.is_empty()) && items.len() == 2);
+    }
+
+    #[test]
+    fn a_chat_row_carries_unread_mention_mute_and_time() {
+        let mut d = data();
+        let mut c = chat("a", T0 - 5 * 60_000);
+        c.unread = 4;
+        c.mentions = 1;
+        c.kind = ChatKind::Group;
+        c.flags.muted_until = Some(MUTE_FOREVER);
+        d.chats = vec![c];
+        let item = &chat_items(&d, &clock(), Fmt::default(), false)[0];
+        assert_eq!(
+            (item.unread, item.mention, item.muted, item.group),
+            (4, true, true, true)
+        );
+        assert_eq!(
+            (item.time.as_str(), item.initials.as_str()),
+            ("07:55", "CA")
+        );
+    }
+
+    #[test]
+    fn runs_share_a_name_row_for_five_minutes_and_one_sender() {
+        let mut d = data();
+        let m = 60_000;
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("1", "Alex", T0),
+                msg("2", "Alex", T0 + 2 * m),
+                msg("3", "Alex", T0 + 9 * m),
+                msg("4", "Sam", T0 + 10 * m),
+                msg("5", "You", T0 + 11 * m),
+            ],
+        );
+        let r = rows(&d);
+        assert_eq!(r[0].kind, Kind::Older);
+        assert_eq!(r[1].kind, Kind::Day);
+        let heads: Vec<bool> = r[2..].iter().map(|x| x.head).collect();
+        assert_eq!(heads, [true, false, true, true, true]);
+        assert!(r[6].mine && r[6].sender == "You");
+    }
+
+    #[test]
+    fn a_new_day_a_reply_and_the_new_line_start_a_run() {
+        let mut d = data();
+        let day = 24 * 3_600_000;
+        let mut reply = msg("3", "Alex", T0 + 1000);
+        reply.reply_to = Some(QuotedRef {
+            id: "1".into(),
+            sender: "Sam".into(),
+            sender_id: String::new(),
+            preview: String::new(),
+        });
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("1", "Alex", T0 - day),
+                msg("2", "Alex", T0),
+                reply,
+                msg("4", "Alex", T0 + 2000),
+            ],
+        );
+        let r = message_items(
+            &d,
+            "c",
+            Some("4"),
+            None,
+            &clock(),
+            Fmt::default(),
+            &mut BodyCache::default(),
+        );
+        assert_eq!(
+            kinds(&r),
+            [
+                Kind::Older,
+                Kind::Day,
+                Kind::Msg,
+                Kind::Day,
+                Kind::Msg,
+                Kind::Msg,
+                Kind::New,
+                Kind::Msg
+            ]
+        );
+        assert!(r[4].head, "first of the day");
+        assert!(r[5].head, "a reply");
+        assert!(r[7].head, "after the NEW line");
+        assert_eq!(r[5].reply_sender, "Sam");
+        assert_eq!(r[5].reply_text, "[original message not available]");
+        assert_eq!(r[1].label, "Yesterday");
+        assert_eq!(r[3].label, "Today");
+    }
+
+    #[test]
+    fn the_new_line_goes_before_the_oldest_unread_incoming_message() {
+        let mut d = data();
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("1", "Alex", 1),
+                msg("2", "You", 2),
+                msg("3", "Alex", 3),
+                msg("4", "You", 4),
+                msg("5", "Alex", 5),
+            ],
+        );
+        assert_eq!(first_unread(&d, "c", 0), None);
+        assert_eq!(first_unread(&d, "c", 1).as_deref(), Some("5"));
+        assert_eq!(first_unread(&d, "c", 2).as_deref(), Some("3"));
+        assert_eq!(first_unread(&d, "c", 3).as_deref(), Some("1"));
+        assert_eq!(first_unread(&d, "c", 4), None, "more unread than is held");
+        assert_eq!(first_unread(&d, "none", 1), None);
+    }
+
+    #[test]
+    fn the_top_row_follows_the_older_state() {
+        let mut d = data();
+        d.messages.insert("c".into(), vec![msg("1", "Alex", T0)]);
+        assert_eq!(rows(&d)[0].kind, Kind::Older);
+        d.older.insert("c".into(), Older::Loading);
+        assert_eq!(rows(&d)[0].kind, Kind::Loading);
+        d.older.insert("c".into(), Older::AtStart);
+        assert_eq!(rows(&d)[0].kind, Kind::Start);
+        d.messages.insert("c".into(), Vec::new());
+        assert!(rows(&d).is_empty(), "an empty chat shows nothing");
+    }
+
+    #[test]
+    fn own_messages_show_sending_not_sent_and_the_receipts() {
+        let mut d = data();
+        let mut pending = msg("p", "You", T0 + 50);
+        pending.state = MessageState::Pending;
+        let mut failed = msg("f", "You", T0 + 60);
+        failed.state = MessageState::Failed("refused".into());
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("old", "You", T0 - 10),
+                msg("read", "You", T0),
+                msg("deliv", "You", T0 + 10),
+                msg("sent", "You", T0 + 20),
+                msg("theirs", "Alex", T0 + 30),
+                pending,
+                failed,
+            ],
+        );
+        d.apply_receipts("c".into(), Some(T0), Some(T0 + 10), Some(T0 - 5));
+        let r = rows(&d);
+        let state = |i: usize| {
+            r.iter()
+                .filter(|x| x.kind == Kind::Msg)
+                .nth(i)
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(0), "", "sent before tracking began");
+        assert_eq!(state(1), "read");
+        assert_eq!(state(2), "delivered");
+        assert_eq!(state(3), "sent");
+        assert_eq!(state(4), "", "someone else's");
+        assert_eq!(state(5), "pending");
+        assert_eq!(state(6), "failed");
+        let failed = r.iter().find(|x| x.state == "failed").unwrap();
+        assert_eq!(failed.fail_reason, "refused");
+        // No receipts at all (Teams): only the sending state shows.
+        d.receipts.clear();
+        let r = rows(&d);
+        assert!(r
+            .iter()
+            .filter(|x| x.kind == Kind::Msg)
+            .take(5)
+            .all(|x| x.state.is_empty()));
+    }
+
+    #[test]
+    fn deleted_edited_and_file_only_messages() {
+        let mut d = data();
+        let mut deleted = msg("d", "Alex", T0);
+        deleted.state = MessageState::Deleted;
+        deleted.text.clear();
+        deleted.edited = true;
+        let mut edited = msg("e", "Alex", T0 + 1);
+        edited.edited = true;
+        let mut file = msg("f", "Alex", T0 + 2);
+        file.text = "[document: notes.txt]".into();
+        file.attachments = vec![chatcli_core::model::Attachment {
+            kind: chatcli_core::model::MediaKind::Document,
+            name: Some("notes.txt".into()),
+            mime: None,
+            size: Some(1200),
+            fetch_ref: chatcli_core::model::FetchRef::default(),
+            open_url: None,
+        }];
+        d.messages.insert("c".into(), vec![deleted, edited, file]);
+        let r: Vec<MsgItem> = rows(&d)
+            .into_iter()
+            .filter(|x| x.kind == Kind::Msg)
+            .collect();
+        assert!(
+            r[0].body.is_some() && !r[0].edited,
+            "a deleted message says so, never (edited)"
+        );
+        assert!(r[1].edited);
+        assert!(r[2].body.is_none(), "the marker text goes, the card stays");
+        assert_eq!(
+            (r[2].files[0].name.as_str(), r[2].files[0].meta.as_str()),
+            ("notes.txt", "TXT  2 KB")
+        );
+    }
+
+    #[test]
+    fn the_typing_line_and_the_member_count() {
+        let mut d = data();
+        assert_eq!(typing_line(&d, "c"), "");
+        d.apply_typing("c".into(), "Riley Sample", true, T0);
+        assert_eq!(typing_line(&d, "c"), "Riley Sample is typing...");
+        assert_eq!(subtitle(&d, "c"), "");
+        d.apply_members(
+            "c".into(),
+            vec![
+                PersonRef {
+                    id: "1".into(),
+                    name: "A".into(),
+                },
+                PersonRef {
+                    id: "2".into(),
+                    name: "B".into(),
+                },
+            ],
+        );
+        assert_eq!(subtitle(&d, "c"), "2 members");
+    }
+
+    fn items_with(d: &NetData, selected: Option<&str>, cache: &mut BodyCache) -> Vec<MsgItem> {
+        message_items(d, "c", None, selected, &clock(), Fmt::default(), cache)
+            .into_iter()
+            .filter(|x| x.kind == Kind::Msg)
+            .collect()
+    }
+
+    #[test]
+    fn a_button_exists_only_where_the_network_and_the_message_allow_it() {
+        let mut d = data();
+        let mut failed = msg("f", "You", T0 + 3);
+        failed.state = MessageState::Failed("no".into());
+        let mut gone = msg("g", "You", T0 + 4);
+        gone.state = MessageState::Deleted;
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("theirs", "Alex", T0),
+                msg("mine", "You", T0 + 1),
+                failed,
+                gone,
+            ],
+        );
+        let flags = |m: &MsgItem| (m.can_reply, m.can_react, m.can_edit, m.can_delete);
+        let mut cache = BodyCache::default();
+        // Before the backend reports what it can do, nothing is offered.
+        let r = items_with(&d, None, &mut cache);
+        assert!(r.iter().all(|m| flags(m) == (false, false, false, false)));
+        d.caps = Capabilities::all();
+        let r = items_with(&d, None, &mut cache);
+        assert_eq!(
+            flags(&r[0]),
+            (true, true, false, false),
+            "not yours: no edit, no delete"
+        );
+        assert_eq!(flags(&r[1]), (true, true, true, true));
+        assert_eq!(
+            flags(&r[2]),
+            (false, false, false, false),
+            "a failed send has no network id"
+        );
+        assert_eq!(
+            flags(&r[3]),
+            (false, false, false, false),
+            "a deleted message"
+        );
+        // A network that cannot edit shows no edit even on your own message.
+        d.caps.edit = false;
+        d.caps.react = false;
+        let r = items_with(&d, None, &mut cache);
+        assert_eq!(flags(&r[1]), (true, false, false, true));
+    }
+
+    #[test]
+    fn the_selected_message_is_marked_and_rows_carry_their_id() {
+        let mut d = data();
+        d.messages.insert(
+            "c".into(),
+            vec![msg("a", "Alex", T0), msg("b", "Alex", T0 + 1)],
+        );
+        let mut cache = BodyCache::default();
+        let r = items_with(&d, Some("b"), &mut cache);
+        assert_eq!((r[0].id.as_str(), r[0].selected), ("a", false));
+        assert_eq!((r[1].id.as_str(), r[1].selected), ("b", true));
+        assert!(items_with(&d, None, &mut cache).iter().all(|m| !m.selected));
+    }
+
+    #[test]
+    fn a_body_is_rendered_once_and_again_only_when_its_message_changes() {
+        let mut d = data();
+        d.messages.insert(
+            "c".into(),
+            vec![msg("a", "Alex", T0), msg("b", "Alex", T0 + 1)],
+        );
+        let mut cache = BodyCache::default();
+        items_with(&d, None, &mut cache);
+        assert_eq!(cache.renders, 2);
+        items_with(&d, None, &mut cache);
+        items_with(&d, Some("a"), &mut cache);
+        assert_eq!(
+            cache.renders, 2,
+            "a refresh with nothing new renders nothing"
+        );
+        // An edit renders that one message again.
+        d.messages.get_mut("c").unwrap()[0].text = "edited".into();
+        items_with(&d, None, &mut cache);
+        assert_eq!(cache.renders, 3);
+        // A delete does too, and the body then says so.
+        d.messages.get_mut("c").unwrap()[1].state = MessageState::Deleted;
+        let r = items_with(&d, None, &mut cache);
+        assert_eq!(cache.renders, 4);
+        assert_eq!(
+            r[1].body,
+            Some(StyledText::from_plain_text("[message deleted]"))
+        );
+        // A message that left the chat leaves the cache; coming back renders it again.
+        let gone = d.messages.get_mut("c").unwrap().remove(0);
+        items_with(&d, None, &mut cache);
+        d.messages.get_mut("c").unwrap().insert(0, gone);
+        items_with(&d, None, &mut cache);
+        assert_eq!(cache.renders, 5);
+        cache.clear();
+        items_with(&d, None, &mut cache);
+        assert_eq!(cache.renders, 7);
+    }
+
+    #[test]
+    fn hidden_chats_are_listed_only_when_asked() {
+        let mut d = data();
+        let mut hidden = chat("h", 9);
+        hidden.flags.hidden = true;
+        d.chats = vec![hidden, chat("a", 5)];
+        let ids = |show| {
+            chat_items(&d, &clock(), Fmt::default(), show)
+                .into_iter()
+                .map(|c| (c.id, c.hidden))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false), [("a".to_string(), false)]);
+        assert_eq!(
+            ids(true),
+            [("h".to_string(), true), ("a".to_string(), false)]
+        );
+    }
+}

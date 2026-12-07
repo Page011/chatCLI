@@ -1,0 +1,42 @@
+[package]
+name = "chatcli-gui"
+description = "Desktop window client for WhatsApp and Microsoft Teams"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "chatcli-gui"
+path = "src/main.rs"
+
+[dependencies]
+chatcli-core.workspace = true
+chatcli-client.workspace = true
+chatcli-launch.workspace = true
+chrono.workspace = true
+# The reaction picker's emoji table: the same crate and version as the terminal app.
+emojis = "0.9.1"
+# Writes the window snapshot as a PNG (`CHATCLI_GUI_SHOT`).
+image.workspace = true
+qrcode.workspace = true
+tokio.workspace = true
+# Quote previews are cut on whole characters, as in the terminal app.
+unicode-segmentation = "1.13"
+# Used under Slint's Royalty-free licence 2.0 (the About page carries the attribution it asks
+# for). `unstable-winit-030` reaches winit's window events (files dropped from the file
+# manager); it may change in a minor Slint release, so Slint stays on 1.19.x until that is
+# checked again.
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+
+# Whether this Windows session is locked or disconnected (Remote Desktop), which sends no focus
+# change. Same version as the toast code in chatcli-launch, so the crate is built once.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_System_RemoteDesktop"] }
+
+[dev-dependencies]
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+
+[build-dependencies]
+slint-build = "~1.19"

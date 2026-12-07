@@ -1,0 +1,706 @@
+//! The settings pages of the window: which rows each page has, and what one change does to the
+//! settings and to `settings.toml`. Pure: no window, no files. `change` returns the new settings
+//! and the file edits that go with them, as the terminal app's settings screen does, with the
+//! same limits and the same refusals.
+//!
+//! The Teams setup values (`config.json`) and the Keys and About pages are not rows of this
+//! kind; the app handles them itself.
+
+use chatcli_core::settings::{
+    SettingEdit, SettingValue, Settings, DATE_ORDERS, GUI_RADIUS_MAX, GUI_THEMES, NOTIFY_PREVIEWS,
+    TIME_FORMATS,
+};
+
+/// A page of the settings screen, in the order the list shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Appearance,
+    Layout,
+    Notifications,
+    Media,
+    Teams,
+    WhatsApp,
+    Keys,
+    About,
+}
+
+impl Page {
+    pub const ALL: [Page; 8] = [
+        Page::Appearance,
+        Page::Layout,
+        Page::Notifications,
+        Page::Media,
+        Page::Teams,
+        Page::WhatsApp,
+        Page::Keys,
+        Page::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Appearance => "Appearance",
+            Page::Layout => "Layout",
+            Page::Notifications => "Notifications",
+            Page::Media => "Media",
+            Page::Teams => "Teams",
+            Page::WhatsApp => "WhatsApp",
+            Page::Keys => "Keys",
+            Page::About => "About",
+        }
+    }
+
+    pub fn from_title(title: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|p| p.title() == title)
+    }
+}
+
+/// One setting the pages change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Id {
+    Theme,
+    Radius,
+    TimeFormat,
+    DateOrder,
+    NotifEnabled,
+    NotifPreview,
+    NotifSound,
+    CacheMaxMb,
+    RetentionDays,
+    MaxFileMb,
+    FilesRead,
+    FilesWrite,
+    TeamsPhotos,
+    SendReadReceipts,
+    SendTyping,
+    DownloadImages,
+}
+
+impl Id {
+    pub const ALL: [Id; 16] = [
+        Id::Theme,
+        Id::Radius,
+        Id::TimeFormat,
+        Id::DateOrder,
+        Id::NotifEnabled,
+        Id::NotifPreview,
+        Id::NotifSound,
+        Id::CacheMaxMb,
+        Id::RetentionDays,
+        Id::MaxFileMb,
+        Id::FilesRead,
+        Id::FilesWrite,
+        Id::TeamsPhotos,
+        Id::SendReadReceipts,
+        Id::SendTyping,
+        Id::DownloadImages,
+    ];
+
+    /// The word the window sends back: `table.key` as in `settings.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Id::Theme => "gui.theme",
+            Id::Radius => "gui.radius",
+            Id::TimeFormat => "layout.time_format",
+            Id::DateOrder => "layout.date_order",
+            Id::NotifEnabled => "notifications.enabled",
+            Id::NotifPreview => "notifications.preview",
+            Id::NotifSound => "notifications.sound",
+            Id::CacheMaxMb => "media.cache_max_mb",
+            Id::RetentionDays => "media.retention_days",
+            Id::MaxFileMb => "media.max_file_mb",
+            Id::FilesRead => "teams.files_read",
+            Id::FilesWrite => "teams.files_write",
+            Id::TeamsPhotos => "teams.photos",
+            Id::SendReadReceipts => "whatsapp.send_read_receipts",
+            Id::SendTyping => "whatsapp.send_typing",
+            Id::DownloadImages => "whatsapp.download_images",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Id> {
+        Id::ALL.into_iter().find(|i| i.key() == key)
+    }
+
+    fn table_key(self) -> (&'static str, &'static str) {
+        self.key().split_once('.').unwrap_or(("", ""))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// On or off.
+    Toggle,
+    /// One of a few words, side by side.
+    Choice,
+    /// A whole number typed in a box, applied with Enter.
+    Number,
+    /// A whole number moved on a track.
+    Slider,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Toggle => "toggle",
+            Kind::Choice => "choice",
+            Kind::Number => "number",
+            Kind::Slider => "slider",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: Id,
+    pub name: &'static str,
+    /// One line under the name.
+    pub note: &'static str,
+    pub kind: Kind,
+    /// "on" / "off", the chosen label, or the number as text.
+    pub value: String,
+    /// The labels of a Choice, in the order they are shown.
+    pub options: Vec<&'static str>,
+}
+
+pub const MSG_CACHE: &str = "INVALID - use a whole number from 1 to 100000";
+pub const MSG_DAYS: &str = "INVALID - use a whole number from 1 to 3650";
+pub const MSG_FILE: &str = "INVALID - use a whole number from 1 to 2048";
+
+// Spelling in `settings.toml` and the label the window shows for it.
+const THEME_LABELS: [(&str, &str); 3] =
+    [("dark", "Dark"), ("light", "Light"), ("system", "System")];
+const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
+const DATE_LABELS: [(&str, &str); 3] = [
+    ("dmy", "DD/MM/YY"),
+    ("mdy", "MM/DD/YY"),
+    ("ymd", "YYYY-MM-DD"),
+];
+const PREVIEW_LABELS: [(&str, &str); 3] = [("off", "Off"), ("sender", "Sender"), ("full", "Full")];
+
+fn labels(table: &[(&'static str, &'static str)]) -> Vec<&'static str> {
+    table.iter().map(|(_, l)| *l).collect()
+}
+
+fn label_for(table: &[(&'static str, &'static str)], spelling: &str) -> &'static str {
+    table
+        .iter()
+        .find(|(s, _)| *s == spelling)
+        .map_or("", |(_, l)| *l)
+}
+
+fn spelling_for(table: &[(&'static str, &'static str)], label: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(_, l)| l.eq_ignore_ascii_case(label.trim()))
+        .map(|(s, _)| *s)
+}
+
+fn on_off(on: bool) -> String {
+    if on { "on" } else { "off" }.to_string()
+}
+
+fn toggle(id: Id, name: &'static str, note: &'static str, on: bool) -> Row {
+    Row {
+        id,
+        name,
+        note,
+        kind: Kind::Toggle,
+        value: on_off(on),
+        options: Vec::new(),
+    }
+}
+
+fn number(id: Id, name: &'static str, note: &'static str, value: String) -> Row {
+    Row {
+        id,
+        name,
+        note,
+        kind: Kind::Number,
+        value,
+        options: Vec::new(),
+    }
+}
+
+fn choice(
+    id: Id,
+    name: &'static str,
+    note: &'static str,
+    table: &[(&'static str, &'static str)],
+    current: &str,
+) -> Row {
+    Row {
+        id,
+        name,
+        note,
+        kind: Kind::Choice,
+        value: label_for(table, current).to_string(),
+        options: labels(table),
+    }
+}
+
+/// The rows of `page`. Teams has only its toggles here: the three setup values are the app's.
+/// Keys and About have no rows.
+pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
+    match page {
+        Page::Appearance => vec![
+            choice(
+                Id::Theme,
+                "Theme",
+                "System follows Windows.",
+                &THEME_LABELS,
+                GUI_THEMES
+                    .iter()
+                    .find(|(_, t)| *t == s.gui.theme)
+                    .map_or("system", |(n, _)| n),
+            ),
+            Row {
+                id: Id::Radius,
+                name: "Corner radius",
+                note: "Every corner in the app. 0 is square.",
+                kind: Kind::Slider,
+                value: s.gui.radius.to_string(),
+                options: Vec::new(),
+            },
+        ],
+        Page::Layout => vec![
+            choice(
+                Id::TimeFormat,
+                "Time format",
+                "24h or 12h.",
+                &TIME_LABELS,
+                TIME_FORMATS
+                    .iter()
+                    .find(|(_, t)| *t == s.layout.time_format)
+                    .map_or("24h", |(n, _)| n),
+            ),
+            choice(
+                Id::DateOrder,
+                "Date order",
+                "Day, month and year.",
+                &DATE_LABELS,
+                DATE_ORDERS
+                    .iter()
+                    .find(|(_, d)| *d == s.layout.date_order)
+                    .map_or("dmy", |(n, _)| n),
+            ),
+        ],
+        Page::Notifications => vec![
+            toggle(
+                Id::NotifEnabled,
+                "Enabled",
+                "Desktop toasts for new messages.",
+                s.notifications.enabled,
+            ),
+            choice(
+                Id::NotifPreview,
+                "Preview",
+                "Off or Sender: no message text in toasts.",
+                &PREVIEW_LABELS,
+                NOTIFY_PREVIEWS
+                    .iter()
+                    .find(|(_, p)| *p == s.notifications.preview)
+                    .map_or("full", |(n, _)| n),
+            ),
+            toggle(
+                Id::NotifSound,
+                "Sound",
+                "Play a sound.",
+                s.notifications.sound,
+            ),
+        ],
+        Page::Media => vec![
+            number(
+                Id::CacheMaxMb,
+                "Cache size (MB)",
+                "1 to 100000. Used at the next download or start.",
+                s.media.cache_max_mb.to_string(),
+            ),
+            number(
+                Id::RetentionDays,
+                "Keep files (days)",
+                "1 to 3650. Used at the next download or start.",
+                s.media.retention_days.to_string(),
+            ),
+            number(
+                Id::MaxFileMb,
+                "Largest file (MB)",
+                "1 to 2048, not above the cache size.",
+                s.media.max_file_mb.to_string(),
+            ),
+        ],
+        Page::Teams => vec![
+            toggle(
+                Id::FilesRead,
+                "File downloads",
+                "Needs a new sign-in.",
+                s.teams.files_read,
+            ),
+            toggle(
+                Id::FilesWrite,
+                "Sending files",
+                "Through your OneDrive. Needs a new sign-in.",
+                s.teams.files_write,
+            ),
+            toggle(
+                Id::TeamsPhotos,
+                "Profile photos",
+                "Needs a new sign-in.",
+                s.teams.photos,
+            ),
+        ],
+        Page::WhatsApp => vec![
+            toggle(
+                Id::SendReadReceipts,
+                "Send read receipts",
+                "On: others see when you read.",
+                s.whatsapp.send_read_receipts,
+            ),
+            toggle(
+                Id::SendTyping,
+                "Send typing",
+                "On: others see when you type.",
+                s.whatsapp.send_typing,
+            ),
+            toggle(
+                Id::DownloadImages,
+                "Download images",
+                "On: pictures load when a chat opens.",
+                s.whatsapp.download_images,
+            ),
+        ],
+        Page::Keys | Page::About => Vec::new(),
+    }
+}
+
+/// The page that holds a setting, for the tests and for opening the right one.
+#[cfg(test)]
+pub fn page_of(id: Id) -> Page {
+    Page::ALL
+        .into_iter()
+        .find(|p| rows(*p, &Settings::default()).iter().any(|r| r.id == id))
+        .unwrap_or(Page::About)
+}
+
+type Done = Result<(Settings, Vec<SettingEdit>), String>;
+
+fn on(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "on" | "true" => Ok(true),
+        "off" | "false" => Ok(false),
+        other => Err(format!("INVALID - '{other}' is not on or off")),
+    }
+}
+
+fn whole(value: &str, low: u64, high: u64, message: &str) -> Result<u64, String> {
+    value
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (low..=high).contains(n))
+        .ok_or_else(|| message.to_string())
+}
+
+fn edit(table: &str, key: &str, v: SettingValue) -> Vec<SettingEdit> {
+    vec![SettingEdit::set(table, key, v)]
+}
+
+/// Applies one change to `s`: the new settings plus the file edit, or the sentence to show under
+/// the control. `value` is "on" or "off", a choice's label, or a number as typed.
+pub fn change(s: &Settings, id: Id, value: &str) -> Done {
+    let mut n = s.clone();
+    let (table, key) = id.table_key();
+    let spelled = |labels: &[(&'static str, &'static str)]| {
+        spelling_for(labels, value)
+            .ok_or_else(|| format!("INVALID - '{}' is not a choice", value.trim()))
+    };
+    let edits = match id {
+        Id::Theme => {
+            let sp = spelled(&THEME_LABELS)?;
+            let (_, theme) = GUI_THEMES
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such theme")?;
+            n.gui.theme = theme;
+            edit(table, key, theme.to_setting())
+        }
+        Id::Radius => {
+            let r = whole(
+                value,
+                0,
+                u64::from(GUI_RADIUS_MAX),
+                "INVALID - use a whole number from 0 to 10",
+            )?;
+            n.gui.radius = r as u8;
+            edit(table, key, SettingValue::Int(r as i64))
+        }
+        Id::TimeFormat => {
+            let sp = spelled(&TIME_LABELS)?;
+            let (_, v) = TIME_FORMATS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such format")?;
+            n.layout.time_format = v;
+            edit(table, key, v.to_setting())
+        }
+        Id::DateOrder => {
+            let sp = spelled(&DATE_LABELS)?;
+            let (_, v) = DATE_ORDERS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such order")?;
+            n.layout.date_order = v;
+            edit(table, key, v.to_setting())
+        }
+        Id::NotifPreview => {
+            let sp = spelled(&PREVIEW_LABELS)?;
+            let (_, v) = NOTIFY_PREVIEWS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such preview")?;
+            n.notifications.preview = v;
+            edit(table, key, v.to_setting())
+        }
+        Id::NotifEnabled => {
+            n.notifications.enabled = on(value)?;
+            edit(table, key, SettingValue::Bool(n.notifications.enabled))
+        }
+        Id::NotifSound => {
+            n.notifications.sound = on(value)?;
+            edit(table, key, SettingValue::Bool(n.notifications.sound))
+        }
+        Id::CacheMaxMb => {
+            let v = whole(value, 1, 100_000, MSG_CACHE)?;
+            if v < s.media.max_file_mb {
+                return Err(format!(
+                    "INVALID - must not be below the largest file ({} MB)",
+                    s.media.max_file_mb
+                ));
+            }
+            n.media.cache_max_mb = v;
+            edit(table, key, SettingValue::Int(v as i64))
+        }
+        Id::RetentionDays => {
+            let v = whole(value, 1, 3650, MSG_DAYS)?;
+            n.media.retention_days = v as u32;
+            edit(table, key, SettingValue::Int(v as i64))
+        }
+        Id::MaxFileMb => {
+            let v = whole(value, 1, 2048, MSG_FILE)?;
+            if v > s.media.cache_max_mb {
+                return Err(format!(
+                    "INVALID - must not be above the cache size ({} MB)",
+                    s.media.cache_max_mb
+                ));
+            }
+            n.media.max_file_mb = v;
+            edit(table, key, SettingValue::Int(v as i64))
+        }
+        Id::FilesRead => {
+            n.teams.files_read = on(value)?;
+            edit(table, key, SettingValue::Bool(n.teams.files_read))
+        }
+        Id::FilesWrite => {
+            n.teams.files_write = on(value)?;
+            edit(table, key, SettingValue::Bool(n.teams.files_write))
+        }
+        Id::TeamsPhotos => {
+            n.teams.photos = on(value)?;
+            edit(table, key, SettingValue::Bool(n.teams.photos))
+        }
+        Id::SendReadReceipts => {
+            n.whatsapp.send_read_receipts = on(value)?;
+            edit(
+                table,
+                key,
+                SettingValue::Bool(n.whatsapp.send_read_receipts),
+            )
+        }
+        Id::SendTyping => {
+            n.whatsapp.send_typing = on(value)?;
+            edit(table, key, SettingValue::Bool(n.whatsapp.send_typing))
+        }
+        Id::DownloadImages => {
+            n.whatsapp.download_images = on(value)?;
+            edit(table, key, SettingValue::Bool(n.whatsapp.download_images))
+        }
+    };
+    Ok((n, edits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chatcli_core::settings::{DateOrder, GuiTheme, NotifyPreview, TimeFormat};
+
+    fn run(s: &Settings, id: Id, v: &str) -> (Settings, Vec<SettingEdit>) {
+        change(s, id, v).expect("change ok")
+    }
+
+    fn err(s: &Settings, id: Id, v: &str) -> String {
+        change(s, id, v).expect_err("change refused")
+    }
+
+    #[test]
+    fn every_setting_is_on_exactly_one_page_and_its_key_round_trips() {
+        for id in Id::ALL {
+            assert_eq!(Id::from_key(id.key()), Some(id));
+            let pages: Vec<Page> = Page::ALL
+                .into_iter()
+                .filter(|p| rows(*p, &Settings::default()).iter().any(|r| r.id == id))
+                .collect();
+            assert_eq!(pages.len(), 1, "{id:?}");
+        }
+        assert_eq!(Id::from_key("nope"), None);
+        for p in Page::ALL {
+            assert_eq!(Page::from_title(p.title()), Some(p));
+        }
+        assert_eq!(page_of(Id::SendTyping), Page::WhatsApp);
+    }
+
+    #[test]
+    fn the_rows_read_the_settings_they_show() {
+        let mut s = Settings::default();
+        s.gui.theme = GuiTheme::Light;
+        s.gui.radius = 7;
+        s.layout.time_format = TimeFormat::H12;
+        s.layout.date_order = DateOrder::Ymd;
+        s.notifications.preview = NotifyPreview::Sender;
+        s.notifications.sound = false;
+        s.media.cache_max_mb = 500;
+        s.teams.photos = true;
+        s.whatsapp.send_typing = false;
+        let value = |p: Page, id: Id| {
+            rows(p, &s)
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| r.value)
+                .unwrap()
+        };
+        assert_eq!(value(Page::Appearance, Id::Theme), "Light");
+        assert_eq!(value(Page::Appearance, Id::Radius), "7");
+        assert_eq!(value(Page::Layout, Id::TimeFormat), "12h");
+        assert_eq!(value(Page::Layout, Id::DateOrder), "YYYY-MM-DD");
+        assert_eq!(value(Page::Notifications, Id::NotifPreview), "Sender");
+        assert_eq!(value(Page::Notifications, Id::NotifSound), "off");
+        assert_eq!(value(Page::Media, Id::CacheMaxMb), "500");
+        assert_eq!(value(Page::Teams, Id::TeamsPhotos), "on");
+        assert_eq!(value(Page::WhatsApp, Id::SendTyping), "off");
+        let theme = &rows(Page::Appearance, &s)[0];
+        assert_eq!(
+            (theme.kind, theme.options.clone()),
+            (Kind::Choice, vec!["Dark", "Light", "System"])
+        );
+        assert!(rows(Page::Keys, &s).is_empty() && rows(Page::About, &s).is_empty());
+    }
+
+    #[test]
+    fn choices_are_set_by_label_and_written_as_the_file_spells_them() {
+        let s = Settings::default();
+        let (n, e) = run(&s, Id::Theme, "Dark");
+        assert_eq!(n.gui.theme, GuiTheme::Dark);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set("gui", "theme", SettingValue::str("dark"))]
+        );
+        let (n, e) = run(&s, Id::DateOrder, "YYYY-MM-DD");
+        assert_eq!(n.layout.date_order, DateOrder::Ymd);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "layout",
+                "date_order",
+                SettingValue::str("ymd")
+            )]
+        );
+        let (n, _) = run(&s, Id::TimeFormat, "12h");
+        assert_eq!(n.layout.time_format, TimeFormat::H12);
+        let (n, e) = run(&s, Id::NotifPreview, "sender");
+        assert_eq!(n.notifications.preview, NotifyPreview::Sender);
+        assert_eq!(e[0].table, "notifications");
+        assert!(err(&s, Id::Theme, "Purple").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn toggles_and_the_radius_write_their_own_key() {
+        let s = Settings::default();
+        let (n, e) = run(&s, Id::SendTyping, "off");
+        assert!(!n.whatsapp.send_typing);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "whatsapp",
+                "send_typing",
+                SettingValue::Bool(false)
+            )]
+        );
+        let (n, _) = run(&n, Id::SendTyping, "on");
+        assert!(n.whatsapp.send_typing);
+        let (n, e) = run(&s, Id::Radius, "10");
+        assert_eq!(n.gui.radius, 10);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set("gui", "radius", SettingValue::Int(10))]
+        );
+        assert_eq!(run(&s, Id::Radius, "0").0.gui.radius, 0);
+        for bad in ["11", "-1", "x", "", "2.5"] {
+            assert!(err(&s, Id::Radius, bad).starts_with("INVALID"), "{bad}");
+        }
+        assert!(err(&s, Id::NotifSound, "maybe").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn media_numbers_keep_the_terminals_ranges_and_the_cache_rule() {
+        let s = Settings::default();
+        let (n, e) = run(&s, Id::CacheMaxMb, " 500 ");
+        assert_eq!(n.media.cache_max_mb, 500);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "media",
+                "cache_max_mb",
+                SettingValue::Int(500)
+            )]
+        );
+        assert_eq!(err(&s, Id::CacheMaxMb, "0"), MSG_CACHE);
+        assert_eq!(err(&s, Id::CacheMaxMb, "100001"), MSG_CACHE);
+        assert_eq!(err(&s, Id::CacheMaxMb, "12x"), MSG_CACHE);
+        assert_eq!(err(&s, Id::CacheMaxMb, ""), MSG_CACHE);
+        assert_eq!(err(&s, Id::RetentionDays, "3651"), MSG_DAYS);
+        assert_eq!(
+            run(&s, Id::RetentionDays, "3650").0.media.retention_days,
+            3650
+        );
+        assert_eq!(err(&s, Id::MaxFileMb, "2049"), MSG_FILE);
+        // The largest file never goes above the cache, nor the cache below it.
+        assert!(err(&s, Id::MaxFileMb, "201").contains("cache size (200 MB)"));
+        assert!(err(&s, Id::CacheMaxMb, "24").contains("largest file (25 MB)"));
+        assert_eq!(run(&s, Id::MaxFileMb, "200").0.media.max_file_mb, 200);
+    }
+
+    #[test]
+    fn every_setting_takes_a_valid_value_and_writes_exactly_one_edit() {
+        let s = Settings::default();
+        for id in Id::ALL {
+            let r = rows(page_of(id), &s)
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            let value = match r.kind {
+                Kind::Toggle => "off".to_string(),
+                Kind::Choice => r.options[0].to_string(),
+                Kind::Number | Kind::Slider => r.value.clone(),
+            };
+            let (_, edits) = run(&s, id, &value);
+            assert_eq!(edits.len(), 1, "{id:?}");
+            let (table, key) = id.key().split_once('.').unwrap();
+            assert_eq!(
+                (edits[0].table.as_str(), edits[0].key.as_str()),
+                (table, key)
+            );
+        }
+    }
+}

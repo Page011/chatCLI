@@ -1,0 +1,570 @@
+//! The whole client on the demo backends, in a window with no screen: sign in, open a chat,
+//! read it only once the window has focus, send a message, then reply to it, react (and take
+//! the reaction back), edit and delete it (after the question), open and close the settings, and
+//! use the quick switcher. The timers are real, so this takes a few seconds.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use chatcli_core::model::{MessageState, Network};
+use chatcli_launch::Session;
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
+
+use crate::app::GuiApp;
+use crate::driver::Shell;
+use crate::ui::{MainWindow, MsgRow};
+
+const CHAT: &str = "demo-teams-0";
+const TADA: &str = "\u{1F389}";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    SignIn,
+    WaitChats,
+    WaitHistory,
+    Unfocused,
+    WaitRead,
+    WaitPending,
+    WaitSent,
+    // Reply.
+    Selected,
+    ReplyBar,
+    WaitReply,
+    // React.
+    PickerOpen,
+    WaitReact,
+    WaitUnreact,
+    // Edit.
+    EditBar,
+    WaitEdit,
+    // Delete.
+    Asked,
+    WaitDelete,
+    // Settings and the switcher.
+    Settings,
+    Back,
+    SwitcherOpen,
+    SwitcherFound,
+    SwitcherPicked,
+    SwitcherEsc,
+    Done,
+}
+
+fn key(win: &MainWindow, key: Key) {
+    win.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    win.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
+/// Presses and releases keys: one per character.
+fn type_text(win: &MainWindow, text: &str) {
+    for c in text.chars() {
+        let t: slint::SharedString = c.into();
+        win.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+        win.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: t });
+    }
+}
+
+fn unread(shell: &Shell) -> u32 {
+    let app = shell.app();
+    app.ns(Network::Teams)
+        .data
+        .chats
+        .iter()
+        .find(|c| c.id == CHAT)
+        .map_or(u32::MAX, |c| c.unread)
+}
+
+/// The last message of yours (the demo also sends a message of its own some seconds after the
+/// sign-in, so the last row is not always yours).
+fn my_last(win: &MainWindow) -> Option<MsgRow> {
+    win.get_messages()
+        .iter()
+        .filter(|r| r.kind == "msg" && r.mine)
+        .last()
+}
+
+/// One key press towards having message `mine` selected. True once it is. The demo's own
+/// message can arrive after yours, so the newest message is not always the one wanted.
+fn steer(win: &MainWindow, mine: &str) -> bool {
+    let sel = win.get_selected();
+    if sel.as_str() == mine {
+        return true;
+    }
+    let ids: Vec<String> = win
+        .get_messages()
+        .iter()
+        .filter(|r| r.kind == "msg")
+        .map(|r| r.id.to_string())
+        .collect();
+    let at = |id: &str| ids.iter().position(|i| i == id);
+    if sel.is_empty() || at(sel.as_str()) > at(mine) {
+        key(win, Key::UpArrow);
+    } else {
+        key(win, Key::DownArrow);
+    }
+    false
+}
+
+fn row_of(win: &MainWindow, id: &str) -> Option<MsgRow> {
+    win.get_messages()
+        .iter()
+        .find(|r| r.kind == "msg" && r.id == id)
+}
+
+#[test]
+fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: false,
+            threading: true,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _in_runtime = rt.enter();
+    let session = Session::demo(false).expect("the demo starts");
+    let Session {
+        ctx,
+        events,
+        commands,
+        stop,
+    } = session;
+
+    let window = MainWindow::new().expect("a window");
+    let shell = Shell::new(
+        &window,
+        GuiApp::from_ctx(&ctx, chatcli_core::model::now_ms()),
+        commands,
+    );
+    shell.start(&window, events);
+    window.show().expect("shown");
+
+    let failures: Rc<RefCell<Vec<String>>> = Rc::default();
+    let phase = Rc::new(Cell::new(Phase::SignIn));
+    let since = Rc::new(Cell::new(Instant::now()));
+    let began = Instant::now();
+    // The message id the current step works on, kept between phases.
+    let mine: Rc<RefCell<String>> = Rc::default();
+    let timer = Timer::default();
+    {
+        let (shell, window, failures, phase, since, mine) = (
+            shell.clone(),
+            window.as_weak(),
+            failures.clone(),
+            phase.clone(),
+            since.clone(),
+            mine.clone(),
+        );
+        timer.start(TimerMode::Repeated, Duration::from_millis(25), move || {
+            let Some(win) = window.upgrade() else { return };
+            let go = |p: Phase| {
+                phase.set(p);
+                since.set(Instant::now());
+            };
+            let fail = |text: String| {
+                failures.borrow_mut().push(text);
+                let _ = slint::quit_event_loop();
+            };
+            let rows = || win.get_messages().iter().collect::<Vec<_>>();
+            // A step that needs the screen to settle first.
+            let waited = |ms: u64| since.get().elapsed() >= Duration::from_millis(ms);
+            let timed_out = |s: u64| since.get().elapsed() > Duration::from_secs(s);
+            if began.elapsed() > Duration::from_secs(60) {
+                fail(format!("stuck in {:?}", phase.get()));
+                return;
+            }
+            match phase.get() {
+                Phase::SignIn => {
+                    if win.get_screen() != "signin" && shell.app().screen() != "signin" {
+                        return;
+                    }
+                    // Enter on the sign-in screen is the Sign in button.
+                    key(&win, Key::Return);
+                    go(Phase::WaitChats);
+                }
+                Phase::WaitChats => {
+                    if shell.app().ns(Network::Teams).data.chats.is_empty() {
+                        return;
+                    }
+                    if win.get_chats().row_count() < 8 {
+                        return fail("the list did not show the chats".into());
+                    }
+                    if unread(&shell) != 2 {
+                        return fail(format!(
+                            "the chat starts with 2 unread, not {}",
+                            unread(&shell)
+                        ));
+                    }
+                    shell.pick_chat(CHAT);
+                    go(Phase::WaitHistory);
+                }
+                Phase::WaitHistory => {
+                    let held = shell
+                        .app()
+                        .ns(Network::Teams)
+                        .data
+                        .messages
+                        .get(CHAT)
+                        .map_or(0, Vec::len);
+                    if held < 8 {
+                        return;
+                    }
+                    if win.get_screen() != "chat" {
+                        return fail(format!("screen is {}", win.get_screen()));
+                    }
+                    if !rows().iter().any(|r| r.kind == "new") {
+                        return fail("no NEW line before the first unread message".into());
+                    }
+                    if unread(&shell) != 2 {
+                        return fail("an unfocused window read the chat".into());
+                    }
+                    go(Phase::Unfocused);
+                }
+                Phase::Unfocused => {
+                    // Well past the 2 s read timer: still unread, nothing is armed.
+                    if !waited(2_600) {
+                        return;
+                    }
+                    if unread(&shell) != 2 {
+                        return fail("the chat was read while the window had no focus".into());
+                    }
+                    shell.set_focus(true);
+                    go(Phase::WaitRead);
+                }
+                Phase::WaitRead => {
+                    if unread(&shell) == 0 {
+                        if !waited(1_800) {
+                            return fail("read before the two seconds were up".into());
+                        }
+                        win.invoke_send("hello e2e".into());
+                        go(Phase::WaitPending);
+                    } else if timed_out(5) {
+                        fail("focusing the window did not read the chat".into());
+                    }
+                }
+                Phase::WaitPending => {
+                    match rows().pop() {
+                        Some(r) if r.mine && r.state == "pending" => go(Phase::WaitSent),
+                        other => fail(format!(
+                            "the sent message is not pending: {:?}",
+                            other.map(|r| (r.sender, r.state))
+                        )),
+                    }
+                    if !win.get_draft().is_empty() {
+                        fail("the message box kept its text after Enter".into());
+                    }
+                }
+                Phase::WaitSent => {
+                    let last = my_last(&win);
+                    if let Some(r) = last.filter(|r| r.state.is_empty()) {
+                        *mine.borrow_mut() = r.id.to_string();
+                        // Up in the empty box selects the newest message.
+                        key(&win, Key::UpArrow);
+                        go(Phase::Selected);
+                    } else if timed_out(4) {
+                        fail("the send was never confirmed".into());
+                    }
+                }
+                Phase::Selected => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_selected().is_empty() {
+                        return fail("Up did not select a message".into());
+                    }
+                    let id = mine.borrow().clone();
+                    if !steer(&win, &id) {
+                        since.set(Instant::now());
+                        return;
+                    }
+                    let Some(last) = row_of(&win, &id).filter(|r| r.selected) else {
+                        return fail("the selected message is not marked".into());
+                    };
+                    if !(last.can_reply && last.can_react && last.can_edit && last.can_delete) {
+                        return fail("the demo allows every action on your own message".into());
+                    }
+                    // R replies.
+                    type_text(&win, "r");
+                    go(Phase::ReplyBar);
+                }
+                Phase::ReplyBar => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_target() != "reply" || !win.get_selected().is_empty() {
+                        return fail(format!(
+                            "R did not start a reply: {:?} {:?}",
+                            win.get_target(),
+                            win.get_selected()
+                        ));
+                    }
+                    win.invoke_send("an answer".into());
+                    go(Phase::WaitReply);
+                }
+                Phase::WaitReply => {
+                    let reply = win
+                        .get_messages()
+                        .iter()
+                        .find(|r| r.mine && r.state.is_empty() && r.reply_text == "hello e2e");
+                    if let Some(r) = reply {
+                        if !win.get_target().is_empty() {
+                            return fail("the reply stayed after it was sent".into());
+                        }
+                        *mine.borrow_mut() = r.id.to_string();
+                        go(Phase::PickerOpen);
+                    } else if timed_out(4) {
+                        fail(format!(
+                            "the reply never came back quoting the message: {:?}",
+                            my_last(&win).map(|r| (r.state, r.reply_sender, r.reply_text))
+                        ));
+                    }
+                }
+                Phase::PickerOpen => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_picker_open() && !steer(&win, mine.borrow().as_str()) {
+                        since.set(Instant::now());
+                        return;
+                    }
+                    // E opens the picker; typing searches; Enter reacts with the first hit.
+                    if !win.get_picker_open() {
+                        type_text(&win, "e");
+                        return;
+                    }
+                    if win.get_picker_recent().row_count() + win.get_picker_rest().row_count() == 0
+                    {
+                        return fail("the picker shows no emoji".into());
+                    }
+                    type_text(&win, "tada");
+                    key(&win, Key::Return);
+                    go(Phase::WaitReact);
+                }
+                Phase::WaitReact => {
+                    let last = row_of(&win, mine.borrow().as_str());
+                    if last.as_ref().is_some_and(|r| {
+                        r.reactions.row_count() == 1
+                            && r.reactions
+                                .row_data(0)
+                                .is_some_and(|x| x.mine && x.emoji == TADA)
+                    }) {
+                        if win.get_picker_open() {
+                            return fail("the picker stayed open after choosing".into());
+                        }
+                        // A click on the chip takes it back.
+                        win.invoke_message_react(mine.borrow().as_str().into(), TADA.into());
+                        go(Phase::WaitUnreact);
+                    } else if timed_out(4) {
+                        fail(format!(
+                            "the reaction never showed: {:?}",
+                            last.map(|r| r.reactions.row_count())
+                        ));
+                    }
+                }
+                Phase::WaitUnreact => {
+                    if row_of(&win, mine.borrow().as_str())
+                        .is_some_and(|r| r.reactions.row_count() == 0)
+                    {
+                        go(Phase::EditBar);
+                    } else if timed_out(4) {
+                        fail("clicking your reaction did not take it back".into());
+                    }
+                }
+                Phase::EditBar => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_target() != "edit" {
+                        // C edits the selected message.
+                        if steer(&win, mine.borrow().as_str()) {
+                            type_text(&win, "c");
+                        }
+                        since.set(Instant::now());
+                        return;
+                    }
+                    if win.get_draft() != "an answer" {
+                        return fail(format!("the edit box holds {:?}", win.get_draft()));
+                    }
+                    win.invoke_send("an answer, edited".into());
+                    go(Phase::WaitEdit);
+                }
+                Phase::WaitEdit => {
+                    if row_of(&win, mine.borrow().as_str()).is_some_and(|r| r.edited) {
+                        if !win.get_target().is_empty() || !win.get_draft().is_empty() {
+                            return fail("the edit left text or a bar behind".into());
+                        }
+                        go(Phase::Asked);
+                    } else if timed_out(4) {
+                        fail("the edit never showed".into());
+                    }
+                }
+                Phase::Asked => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_prompt_open() {
+                        // X asks first.
+                        if steer(&win, mine.borrow().as_str()) {
+                            type_text(&win, "x");
+                        }
+                        since.set(Instant::now());
+                        return;
+                    }
+                    if win.get_prompt_title() != "Delete for everyone?" {
+                        return fail(format!("the question says {:?}", win.get_prompt_title()));
+                    }
+                    let deleted = |shell: &Shell| {
+                        shell
+                            .app()
+                            .ns(Network::Teams)
+                            .data
+                            .messages
+                            .get(CHAT)
+                            .is_some_and(|l| l.iter().any(|m| m.state == MessageState::Deleted))
+                    };
+                    if deleted(&shell) {
+                        return fail("the message went before the question was answered".into());
+                    }
+                    key(&win, Key::Return);
+                    go(Phase::WaitDelete);
+                }
+                Phase::WaitDelete => {
+                    let gone = shell
+                        .app()
+                        .ns(Network::Teams)
+                        .data
+                        .messages
+                        .get(CHAT)
+                        .is_some_and(|l| l.iter().any(|m| m.state == MessageState::Deleted));
+                    if gone {
+                        if win.get_prompt_open() {
+                            return fail("the question stayed after Enter".into());
+                        }
+                        // Settings: F2 opens them, the conversation is no longer on screen, Esc
+                        // brings it back.
+                        key(&win, Key::F2);
+                        go(Phase::Settings);
+                    } else if timed_out(4) {
+                        fail("the delete never happened".into());
+                    }
+                }
+                Phase::Settings => {
+                    if !waited(300) {
+                        return;
+                    }
+                    if !win.get_settings_open() || shell.app().visible(Network::Teams) {
+                        return fail("F2 did not open the settings".into());
+                    }
+                    key(&win, Key::Escape);
+                    go(Phase::Back);
+                }
+                Phase::Back => {
+                    if !waited(300) {
+                        return;
+                    }
+                    if win.get_settings_open() || !shell.app().visible(Network::Teams) {
+                        return fail("Esc did not close the settings".into());
+                    }
+                    // A plain k types into the message box and opens nothing.
+                    type_text(&win, "k");
+                    go(Phase::SwitcherOpen);
+                }
+                Phase::SwitcherOpen => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if !win.get_switcher_open() && win.get_draft() == "k" {
+                        // Ctrl+K opens it.
+                        win.window().dispatch_event(WindowEvent::KeyPressed {
+                            text: Key::Control.into(),
+                        });
+                        type_text(&win, "k");
+                        win.window().dispatch_event(WindowEvent::KeyReleased {
+                            text: Key::Control.into(),
+                        });
+                        return;
+                    }
+                    if !win.get_switcher_open() {
+                        return fail(format!(
+                            "a plain k must type, and Ctrl+K open the switcher: draft {:?}",
+                            win.get_draft()
+                        ));
+                    }
+                    // Typing filters chats on both networks.
+                    type_text(&win, "sam");
+                    go(Phase::SwitcherFound);
+                }
+                Phase::SwitcherFound => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let found: Vec<_> = win
+                        .get_switch_rows()
+                        .iter()
+                        .filter(|r| r.kind == "chat")
+                        .collect();
+                    if found.len() != 1 || found[0].title != "Sam Sample" {
+                        return fail(format!(
+                            "typing sam should find Sam Sample alone: {:?}",
+                            found
+                                .iter()
+                                .map(|r| r.title.to_string())
+                                .collect::<Vec<_>>()
+                        ));
+                    }
+                    win.window().take_snapshot().expect("the switcher draws");
+                    key(&win, Key::Return);
+                    go(Phase::SwitcherPicked);
+                }
+                Phase::SwitcherPicked => {
+                    if !waited(200) {
+                        return;
+                    }
+                    let open = shell.app().ns(Network::Teams).open.clone();
+                    if win.get_switcher_open() || open.as_deref() == Some(CHAT) || open.is_none() {
+                        return fail(format!(
+                            "Enter did not open Sam Sample: open {open:?}, switcher {}",
+                            win.get_switcher_open()
+                        ));
+                    }
+                    // Ctrl+K again, and Esc closes it.
+                    win.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: Key::Control.into(),
+                    });
+                    type_text(&win, "k");
+                    win.window().dispatch_event(WindowEvent::KeyReleased {
+                        text: Key::Control.into(),
+                    });
+                    go(Phase::SwitcherEsc);
+                }
+                Phase::SwitcherEsc => {
+                    if !waited(200) {
+                        return;
+                    }
+                    if win.get_switcher_open() {
+                        key(&win, Key::Escape);
+                        return;
+                    }
+                    go(Phase::Done);
+                    let _ = slint::quit_event_loop();
+                }
+                Phase::Done => {}
+            }
+        });
+    }
+    slint::run_event_loop().expect("the loop runs");
+    drop(timer);
+    rt.block_on(stop.run());
+    assert!(failures.borrow().is_empty(), "{:?}", failures.borrow());
+    assert_eq!(phase.get(), Phase::Done);
+}

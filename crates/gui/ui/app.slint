@@ -1,0 +1,330 @@
+import { Theme } from "theme.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine } from "data.slint";
+import { Rail, Sidebar } from "sidebar.slint";
+import { Conversation } from "conversation.slint";
+import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu } from "panels.slint";
+import { Icon, PrimaryButton } from "parts.slint";
+import "fonts/InterVariable.ttf";
+
+export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, AboutLine }
+
+// What a second copy, a failed start or a bad argument shows: one line and a button.
+export component ProblemWindow inherits Window {
+    title: "chatcli";
+    preferred-width: 420px;
+    preferred-height: 160px;
+    background: Theme.app;
+    default-font-size: 13px;
+    default-font-family: "Inter Variable";
+    in property <string> message;
+    callback dismiss();
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        alignment: center;
+        Text {
+            text: root.message;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton { label: "Close"; focused: true; clicked => { root.dismiss(); } }
+        }
+    }
+}
+
+// The app owns every open/closed state and every selection: this window shows what it is told
+// and reports what the user did, through callbacks. Nothing here decides.
+export component MainWindow inherits Window {
+    title: "chatcli";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Theme.app;
+    default-font-size: 13px;
+    default-font-family: "Inter Variable";
+
+    // Which pane fills the right side: "chat", "signin" or "empty" (no chat picked yet).
+    in property <string> screen: "empty";
+    in property <[NetTab]> nets;
+    in property <string> active;
+    in property <NetTab> net;
+    in property <[ChatRow]> chats;
+    in property <string> current;
+    in property <string> chat-title;
+    in property <string> chat-subtitle;
+    in property <[MsgRow]> messages;
+    in property <string> typing;
+    in-out property <string> draft;
+    in property <int> pin-token;
+    // Bumped when the message box should take the focus back (something closed).
+    in property <int> focus-token;
+    // The reply or edit waiting in the message box, and the message the keyboard is on.
+    in property <string> target;
+    in property <string> target-name;
+    in property <string> selected;
+    in property <int> select-dir;
+    // Set just before older messages are added above the ones shown; see the conversation.
+    in-out property <bool> anchoring;
+    // Connection trouble, one line, only while it lasts.
+    in property <string> banner;
+    in property <image> qr;
+    in property <string> signin-mode: "signin";
+    in property <string> signin-reason;
+    // The latest notice. It stays in place while it fades.
+    in property <string> notice;
+    in property <bool> notice-error;
+    in property <bool> notice-visible;
+
+    in property <bool> settings-open;
+    in property <string> settings-page: "Appearance";
+    in property <[PrefRow]> pref-rows;
+    in property <TeamsForm> teams;
+    in property <string> teams-status;
+    in property <string> teams-tone: "neutral";
+    in property <[AboutLine]> about;
+
+    in property <bool> switcher-open;
+    in property <[SwitchRow]> switch-rows;
+
+    in property <bool> picker-open;
+    in property <[EmojiRow]> picker-recent;
+    in property <[EmojiRow]> picker-rest;
+    in property <string> picker-heading;
+    in property <string> picker-name;
+
+    in property <bool> menu-open;
+    in property <[MenuRow]> menu-rows;
+    in property <length> menu-x;
+    in property <length> menu-y;
+
+    in property <bool> prompt-open;
+    in property <string> prompt-title;
+    in property <string> prompt-body;
+    in property <string> prompt-yes;
+
+    callback net-picked(string);
+    callback chat-picked(string);
+    callback send(string);
+    callback draft-edited(string);
+    callback older();
+    callback sign-in();
+    callback link(string);
+    callback message-action(string, string);
+    callback message-react(string, string);
+    callback select-up();
+    callback select-move(int);
+    callback select-exit();
+    callback cancel-target();
+
+    callback settings-toggle();
+    callback settings-page-picked(string);
+    callback pref-changed(string, string);
+    callback teams-edited(int, string);
+    callback teams-save();
+
+    callback switcher-toggle();
+    callback switcher-query(string);
+    callback switcher-move(int);
+    callback switcher-accept();
+    callback switcher-pick(int);
+    callback switcher-close();
+
+    callback picker-query(string);
+    callback picker-step(int, int);
+    callback picker-accept();
+    callback picker-pick(int);
+    callback picker-close();
+
+    callback menu-requested(string, length, length);
+    callback menu-picked(string);
+    callback menu-closed();
+
+    callback prompt-accepted();
+    callback prompt-rejected();
+
+    // Keys that belong to the window (Esc, Ctrl+K, F2, Ctrl+S, Enter to sign in) reach this when
+    // no text box has the focus, or when the one that has it does not use them. A text box takes
+    // the focus when its pane appears; when no text box is on screen this holds it.
+    function hold-keys() { keys.focus(); }
+    init => { root.hold-keys(); }
+    changed screen => { if (self.screen != "chat") { root.hold-keys(); } }
+    changed settings-open => { if (self.settings-open || root.screen != "chat") { root.hold-keys(); } }
+    changed focus-token => { if (root.screen != "chat" || root.settings-open) { root.hold-keys(); } }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            // The topmost thing closes first.
+            if (e.text == Key.Escape) {
+                if (root.prompt-open) { root.prompt-rejected(); return accept; }
+                if (root.picker-open) { root.picker-close(); return accept; }
+                if (root.menu-open) { root.menu-closed(); return accept; }
+                if (root.switcher-open) { root.switcher-close(); return accept; }
+                if (root.settings-open) { root.settings-toggle(); return accept; }
+            }
+            if (e.text == "k" && e.modifiers.control && root.screen != "signin" && !root.settings-open && !root.prompt-open) {
+                root.switcher-toggle();
+                return accept;
+            }
+            if (e.text == "s" && e.modifiers.control && root.settings-open && root.settings-page == "Teams") {
+                root.teams-save();
+                return accept;
+            }
+            if (e.text == Key.F2) {
+                root.settings-toggle();
+                return accept;
+            }
+            if (e.text == Key.Return && root.screen == "signin" && root.signin-mode == "signin" && !root.settings-open) {
+                root.sign-in();
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            Rail {
+                nets: root.nets;
+                active: root.active;
+                settings-open: root.settings-open;
+                picked(key) => { root.net-picked(key); }
+                settings => { root.settings-toggle(); }
+            }
+            if root.settings-open: Settings {
+                page: root.settings-page;
+                rows: root.pref-rows;
+                teams: root.teams;
+                teams-status: root.teams-status;
+                teams-tone: root.teams-tone;
+                about: root.about;
+                page-picked(p) => { root.settings-page-picked(p); }
+                pref-changed(id, v) => { root.pref-changed(id, v); }
+                teams-edited(i, t) => { root.teams-edited(i, t); }
+                teams-save => { root.teams-save(); }
+            }
+            if !root.settings-open: Sidebar {
+                net: root.net;
+                chats: root.screen == "signin" ? [] : root.chats;
+                current: root.current;
+                empty-text: root.screen == "signin" ? "Sign in to see your chats." : "No chats yet.";
+                can-search: root.screen != "signin";
+                picked(id) => { root.chat-picked(id); }
+                find => { root.switcher-toggle(); }
+                menu(id, x, y) => { root.menu-requested(id, x, y); }
+            }
+            if !root.settings-open: VerticalLayout {
+                if root.banner != "": Rectangle {
+                    height: 30px;
+                    background: Theme.warn.with-alpha(0.12);
+                    accessible-role: text;
+                    accessible-label: root.banner;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.warn.with-alpha(0.5); }
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        spacing: Theme.s2;
+                        Icon { kind: "alert"; width: 14px; height: 14px; y: 8px; tint: Theme.warn; }
+                        Text { text: root.banner; font-size: Theme.fs-sm; font-weight: 500; color: Theme.warn; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if root.screen == "chat": Conversation {
+                        title: root.chat-title;
+                        subtitle: root.chat-subtitle;
+                        messages: root.messages;
+                        typing: root.typing;
+                        target: root.target;
+                        target-name: root.target-name;
+                        selected: root.selected;
+                        select-dir: root.select-dir;
+                        focus-token: root.focus-token;
+                        draft <=> root.draft;
+                        pin-token: root.pin-token;
+                        anchoring <=> root.anchoring;
+                        link(u) => { root.link(u); }
+                        send(t) => { root.send(t); }
+                        draft-edited(t) => { root.draft-edited(t); }
+                        older => { root.older(); }
+                        action(id, word) => { root.message-action(id, word); }
+                        react(id, emoji) => { root.message-react(id, emoji); }
+                        select-up => { root.select-up(); }
+                        select-move(d) => { root.select-move(d); }
+                        select-exit => { root.select-exit(); }
+                        cancel-target => { root.cancel-target(); }
+                    }
+                    if root.screen == "signin": SignIn {
+                        net: root.net;
+                        qr: root.qr;
+                        mode: root.signin-mode;
+                        reason: root.signin-reason;
+                        sign-in => { root.sign-in(); }
+                        open-settings => { root.settings-page-picked(root.net.label); root.settings-toggle(); }
+                    }
+                    if root.screen == "empty": Rectangle {
+                        background: Theme.main;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            Text { text: "Pick a chat"; font-size: Theme.fs-xl; font-weight: 600; letter-spacing: -0.2px; color: Theme.text; horizontal-alignment: center; }
+                            Text { text: "Or press Ctrl+K to jump to one."; font-size: Theme.fs-md; color: Theme.text-faint; horizontal-alignment: center; }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 24px;
+                    background: Theme.main;
+                    accessible-role: text;
+                    accessible-label: root.notice;
+                    Text {
+                        opacity: root.notice-visible ? 1 : 0;
+                        animate opacity { duration: 400ms; }
+                        x: Theme.s4;
+                        width: parent.width - 2 * Theme.s4;
+                        text: root.notice;
+                        font-size: Theme.fs-sm;
+                        font-weight: root.notice-error ? 600 : 400;
+                        color: root.notice-error ? Theme.danger-text : Theme.text-dim;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+    if root.menu-open: ChatMenu {
+        rows: root.menu-rows;
+        at-x: root.menu-x;
+        at-y: root.menu-y;
+        picked(id) => { root.menu-picked(id); }
+        closed => { root.menu-closed(); }
+    }
+    if root.switcher-open: Switcher {
+        rows: root.switch-rows;
+        query-edited(t) => { root.switcher-query(t); }
+        move(d) => { root.switcher-move(d); }
+        chosen => { root.switcher-accept(); }
+        pick(i) => { root.switcher-pick(i); }
+        close => { root.switcher-close(); }
+    }
+    if root.picker-open: EmojiPicker {
+        recent: root.picker-recent;
+        rest: root.picker-rest;
+        rest-heading: root.picker-heading;
+        name: root.picker-name;
+        query-edited(t) => { root.picker-query(t); }
+        step(dx, dy) => { root.picker-step(dx, dy); }
+        chosen => { root.picker-accept(); }
+        pick(i) => { root.picker-pick(i); }
+        close => { root.picker-close(); }
+    }
+    if root.prompt-open: PromptDialog {
+        title: root.prompt-title;
+        body: root.prompt-body;
+        yes: root.prompt-yes;
+        accepted => { root.prompt-accepted(); }
+        rejected => { root.prompt-rejected(); }
+    }
+}

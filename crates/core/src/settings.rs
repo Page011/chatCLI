@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 8] = [
     "keys",
     "theme",
     "layout",
@@ -23,6 +23,7 @@ const SECTIONS: [&str; 7] = [
     "media",
     "teams",
     "whatsapp",
+    "gui",
 ];
 const LAYOUT_KEYS: [&str; 8] = [
     "sidebar_width",
@@ -44,6 +45,7 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
+const GUI_KEYS: [&str; 2] = ["theme", "radius"];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
 /// read these, so a name can never be written that would not load.
@@ -71,6 +73,13 @@ pub const NOTIFY_PREVIEWS: [(&str, NotifyPreview); 3] = [
     ("sender", NotifyPreview::Sender),
     ("full", NotifyPreview::Full),
 ];
+pub const GUI_THEMES: [(&str, GuiTheme); 3] = [
+    ("system", GuiTheme::System),
+    ("dark", GuiTheme::Dark),
+    ("light", GuiTheme::Light),
+];
+/// Corner radius of the window app, in pixels.
+pub const GUI_RADIUS_MAX: u8 = 10;
 pub const IMAGE_PROTOCOLS: [(&str, ImageProtocol); 6] = [
     ("auto", ImageProtocol::Auto),
     ("sixel", ImageProtocol::Sixel),
@@ -89,6 +98,7 @@ pub struct Settings {
     pub media: MediaSettings,
     pub teams: TeamsSettings,
     pub whatsapp: WhatsAppSettings,
+    pub gui: GuiSettings,
 }
 
 /// Raw: `chatcli_tui` validates action names, key strings and contexts.
@@ -288,6 +298,32 @@ impl Default for WhatsAppSettings {
             send_read_receipts: true,
             send_typing: true,
             download_images: true,
+        }
+    }
+}
+
+/// Which colours the window app uses. The terminal app ignores `[gui]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuiTheme {
+    /// Follows the operating system's light or dark setting.
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuiSettings {
+    pub theme: GuiTheme,
+    /// 0..=`GUI_RADIUS_MAX` pixels: every corner in the window.
+    pub radius: u8,
+}
+
+impl Default for GuiSettings {
+    fn default() -> Self {
+        GuiSettings {
+            theme: GuiTheme::default(),
+            radius: 2,
         }
     }
 }
@@ -501,6 +537,7 @@ pub fn parse(text: &str, path: &Path) -> LoadReport {
             &mut problems,
             whatsapp_section,
         ),
+        gui: load_section(text, "gui", table_of("gui"), &mut problems, gui_section),
     };
 
     // One warning for everything chatcli does not know: typos are the common cause.
@@ -519,6 +556,7 @@ pub fn parse(text: &str, path: &Path) -> LoadReport {
         ("media", &MEDIA_KEYS[..]),
         ("teams", &TEAMS_KEYS[..]),
         ("whatsapp", &WHATSAPP_KEYS[..]),
+        ("gui", &GUI_KEYS[..]),
     ] {
         if let Some(t) = table_of(name) {
             unknown.extend(
@@ -744,6 +782,20 @@ fn whatsapp_section(t: &Table, _text: &str) -> Result<WhatsAppSettings, Bad> {
     })
 }
 
+fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
+    let d = GuiSettings::default();
+    Ok(GuiSettings {
+        theme: choice(t, "theme", d.theme, &GUI_THEMES)?,
+        radius: number(
+            t,
+            "radius",
+            u64::from(d.radius),
+            0,
+            u64::from(GUI_RADIUS_MAX),
+        )? as u8,
+    })
+}
+
 fn flag(t: &Table, key: &str, default: bool) -> Result<bool, Bad> {
     match t.get(key) {
         None => Ok(default),
@@ -954,6 +1006,12 @@ impl PickerPlace {
 impl NotifyPreview {
     pub fn to_setting(self) -> SettingValue {
         SettingValue::str(spelling(&NOTIFY_PREVIEWS, self))
+    }
+}
+
+impl GuiTheme {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&GUI_THEMES, self))
     }
 }
 
@@ -1332,6 +1390,83 @@ download_images = false
         for (name, p) in PICKER_PLACES {
             assert_eq!(p.to_setting(), SettingValue::str(name), "written as read");
         }
+    }
+
+    #[test]
+    fn gui_defaults_follow_the_system_with_a_two_pixel_radius() {
+        let g = Settings::default().gui;
+        assert_eq!((g.theme, g.radius), (GuiTheme::System, 2));
+        let r = load("[gui]\n");
+        assert_eq!(r.settings.gui, g);
+        assert!(r.problems.is_empty());
+    }
+
+    #[test]
+    fn gui_takes_a_theme_and_a_radius_in_range() {
+        for (name, theme) in GUI_THEMES {
+            let r = load(&format!("[gui]\ntheme = \"{name}\"\nradius = 10\n"));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!((r.settings.gui.theme, r.settings.gui.radius), (theme, 10));
+            assert_eq!(
+                theme.to_setting(),
+                SettingValue::str(name),
+                "written as read"
+            );
+        }
+        assert_eq!(load("[gui]\nradius = 0\n").settings.gui.radius, 0);
+    }
+
+    #[test]
+    fn a_bad_gui_value_is_one_error_and_the_defaults_with_other_sections_kept() {
+        for bad in [
+            "theme = \"auto\"",
+            "theme = true",
+            "radius = 11",
+            "radius = -1",
+            "radius = \"3\"",
+            "radius = 2.5",
+        ] {
+            let r = load(&format!("[notifications]\nsound = false\n\n[gui]\n{bad}\n"));
+            let e = errors(&r);
+            assert_eq!(e.len(), 1, "{bad}: {:?}", r.problems);
+            assert_eq!(e[0].section, "gui");
+            assert_eq!(e[0].line, Some(5), "{bad}");
+            assert_eq!(r.settings.gui, GuiSettings::default(), "{bad}");
+            assert!(!r.settings.notifications.sound, "other sections still load");
+        }
+        let r = load("[gui]\nradius = 11\n");
+        assert_eq!(
+            errors(&r)[0].text(),
+            "settings.toml line 2: [gui] radius: use a whole number from 0 to 10. Using the defaults for [gui]."
+        );
+    }
+
+    #[test]
+    fn gui_is_a_known_section_and_an_unknown_gui_key_is_a_warning() {
+        assert!(load("[gui]\ntheme = \"dark\"\n").problems.is_empty());
+        let r = load("[gui]\nthem = \"dark\"\n");
+        assert_eq!(r.problems.len(), 1);
+        assert!(r.problems[0].message.contains("[gui] them"));
+    }
+
+    #[test]
+    fn gui_values_save_one_key_at_a_time_and_load_back() {
+        let out = edited(
+            "[layout]\ndensity = \"compact\"\n",
+            &[
+                set("gui", "theme", GuiTheme::Light.to_setting()),
+                set("gui", "radius", SettingValue::Int(6)),
+            ],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(
+            (r.settings.gui.theme, r.settings.gui.radius),
+            (GuiTheme::Light, 6)
+        );
+        assert_eq!(r.settings.layout.density, Density::Compact);
+        let back = edited(&out, &[SettingEdit::remove("gui", "theme")]);
+        assert_eq!(load(&back).settings.gui.theme, GuiTheme::System);
     }
 
     #[test]
