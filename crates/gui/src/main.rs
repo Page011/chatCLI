@@ -9,11 +9,13 @@ mod away;
 mod bind;
 mod clip;
 mod clock;
+mod compose;
 mod dialog;
 mod driver;
 #[cfg(test)]
 mod e2e;
 mod emoji;
+mod find;
 mod markup;
 mod pics;
 mod prefs;

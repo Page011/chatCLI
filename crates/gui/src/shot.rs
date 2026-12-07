@@ -1,8 +1,8 @@
 //! `CHATCLI_GUI_SHOT=<prefix>` with `--demo`: signs the demo's Teams in, opens its first chat,
 //! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
 //! for each scene (the chat, its pictures and files, files waiting in the message box, a file
-//! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher),
-//! then quits. For looking at the window without a screen grab.
+//! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher, the
+//! members panel of a group, the `@` and `:` lists, the Ctrl+F search), then quits. For looking at the window without a screen grab.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chatcli_core::model::{MessageState, Network};
+use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::app::{GuiApp, MsgAction, Out};
@@ -19,13 +20,20 @@ use crate::ui::{MainWindow, Theme};
 
 /// The demo chat with links, a reply, reactions and a file.
 const CHAT: &str = "demo-teams-0";
+/// The demo's group chat.
+const GROUP: &str = "demo-teams-1";
 /// Time for a freshly opened chat to be laid out before it is photographed.
 const SETTLE: Duration = Duration::from_millis(1_200);
 /// Time for a scene to draw, and for the colours to change.
 const DRAW: Duration = Duration::from_millis(700);
 const GIVE_UP: Duration = Duration::from_secs(60);
+/// The search scene types this into the open box, once the panel is up.
+const FIND_QUERY: &str = "page two";
+/// The path scene types this into the open path box.
+const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
+const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 8] = [
+const SCENES: [&str; 13] = [
     "chat",
     "files",
     "cards",
@@ -34,6 +42,11 @@ const SCENES: [&str; 8] = [
     "appearance",
     "picker",
     "switcher",
+    "members",
+    "mention",
+    "emoji",
+    "find",
+    "path",
 ];
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
@@ -77,7 +90,11 @@ fn clear(app: &mut GuiApp) {
     app.picker_close();
     app.switcher_close();
     app.menu_close();
+    app.find_close();
+    app.members_hide();
     app.set_settings_open(false);
+    // An empty box, with no list over it.
+    app.fill_draft(Network::Teams, "");
 }
 
 /// The message of the demo chat that has a file called `name`.
@@ -122,7 +139,15 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
                 }
             }
         }
-        "cards" => app.attach_paths(make_files(files)),
+        "cards" => {
+            // The files are tiny and local: looked at here instead of on the worker, so the
+            // scene is whole when it is shot.
+            app.attach_paths(make_files(files));
+            for job in app.take_inspects() {
+                let cards = crate::attach::cards_for(&job.paths);
+                app.cards_ready(job, cards);
+            }
+        }
         "drop" => {
             let good = files.join("Quarterly report.pdf");
             app.hover_file(good);
@@ -156,6 +181,20 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             app.switcher_show();
             app.switcher_query("a");
         }
+        "members" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.members_toggle(Network::Teams));
+        }
+        "mention" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.fill_draft(Network::Teams, "Can you check this, @sa"));
+        }
+        "emoji" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.fill_draft(Network::Teams, "Thanks :sm"));
+        }
+        // The query is typed into the box by `start`, as a person would, so the box shows it.
+        "find" => app.find_open(),
         _ => {}
     }
     out
@@ -165,6 +204,7 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
     let (window, shell) = (window.as_weak(), shell.clone());
     let step = Cell::new(Step::SignIn);
     let scene = Cell::new(0usize);
+    let typed = Cell::new(false);
     let since = Cell::new(Instant::now());
     let began = Instant::now();
     let timer = Rc::new(Timer::default());
@@ -214,9 +254,27 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                 let which = SCENES[scene.get()];
                 theme.set_mode("dark".into());
                 shell.act(|app| setup(app, which, &files));
+                // The one-line path box is the window's own state, not the app's.
+                win.set_path_open(which == "path");
+                typed.set(false);
                 next(Step::Dark);
             }
             Step::Dark => {
+                let typing = match SCENES[scene.get()] {
+                    "find" => FIND_QUERY,
+                    "path" => PATH_TEXT,
+                    _ => "",
+                };
+                if !typing.is_empty() && !typed.get() && since.get().elapsed() > TYPE_AFTER {
+                    typed.set(true);
+                    for c in typing.chars() {
+                        let text: slint::SharedString = c.into();
+                        win.window()
+                            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                        win.window()
+                            .dispatch_event(WindowEvent::KeyReleased { text });
+                    }
+                }
                 let wait = if SLOW.contains(&SCENES[scene.get()]) {
                     SLOW_DRAW
                 } else {

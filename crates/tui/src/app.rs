@@ -313,8 +313,8 @@ pub struct App {
     /// when the file could not be read: the page then refuses to edit them, so a save never
     /// replaces a file the user has to fix by hand.
     teams_config: Option<Config>,
-    /// `config.json` as it should be saved, waiting for the run loop.
-    config_save: Option<Config>,
+    /// Teams setup changes waiting for the run loop to write.
+    config_save: Vec<(TeamsField, Option<String>)>,
     /// The guided tour, while it plays or shows its last step.
     tour: Option<Tour>,
 }
@@ -456,7 +456,7 @@ impl App {
             file_problems: Vec::new(),
             setting_edits: Vec::new(),
             teams_config: Some(Config::default()),
-            config_save: None,
+            config_save: Vec::new(),
             tour: None,
         }
     }

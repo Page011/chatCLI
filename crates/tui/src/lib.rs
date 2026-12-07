@@ -105,14 +105,17 @@ fn save_pending(app: &mut App, path: &std::path::Path) -> bool {
 
 /// Writes `config.json` when a Teams setup row changed, or says why it was not saved. No path
 /// (the demo) keeps the change for this session only. True when there was anything to save.
+/// The file is read again and only the changed values written, so a setup run since start-up
+/// is not undone.
 fn save_config(app: &mut App, path: Option<Result<PathBuf>>) -> bool {
-    let Some(config) = app.take_config_save() else {
+    let changes = app.take_config_save();
+    if changes.is_empty() {
         return false;
-    };
+    }
     let Some(path) = path else {
         return false;
     };
-    if let Err(e) = path.and_then(|p| chatcli_core::config::save_to(&p, &config)) {
+    if let Err(e) = path.and_then(|p| chatcli_core::config::save_changes(&p, &changes)) {
         app.settings_save_failed(&format!("NOT SAVED - {e}"));
     }
     true
@@ -885,6 +888,24 @@ mod tests {
         let saved = chatcli_core::config::load_from(&path).unwrap();
         assert_eq!(saved.teams_client_id.as_deref(), Some(id));
         assert!(!super::save_config(&mut app, Some(Ok(path.clone()))));
+
+        // A setup run elsewhere wrote a tenant after this screen started: saving the ID keeps it.
+        chatcli_core::config::save_to(
+            &path,
+            &chatcli_core::config::Config {
+                teams_tenant_id: Some("contoso.onmicrosoft.com".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut second = app_with_a_teams_id(id);
+        assert!(super::save_config(&mut second, Some(Ok(path.clone()))));
+        let merged = chatcli_core::config::load_from(&path).unwrap();
+        assert_eq!(merged.teams_client_id.as_deref(), Some(id));
+        assert_eq!(
+            merged.teams_tenant_id.as_deref(),
+            Some("contoso.onmicrosoft.com")
+        );
 
         std::fs::remove_file(&path).unwrap();
         let mut demo = app_with_a_teams_id(id);

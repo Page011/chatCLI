@@ -20,7 +20,9 @@ use chatcli_client::reader::Reader;
 use chatcli_client::state::{NetData, MEMBERS_MAX};
 use chatcli_client::text::{clean_line, clean_msg};
 use chatcli_client::{chats, typing};
-use chatcli_core::model::{ChatKind, ChatMessage, Command, Event, MessageState, Network, Status};
+use chatcli_core::model::{
+    ChatKind, ChatMessage, Command, Event, MessageState, Network, PersonRef, Status,
+};
 use chatcli_core::runtime::{Notifier, StartupNotice, Toast, UiCtx};
 use chatcli_core::settings::Settings;
 use chatcli_core::store::Store;
@@ -28,17 +30,21 @@ use chatcli_core::{limits, log};
 
 use crate::attach::Card;
 use crate::clock::{Clock, Fmt};
+use crate::compose;
 use crate::emoji;
+use crate::find::Find;
 use crate::pics::NetMedia;
 use crate::prefs::{Id, Page};
 use crate::view;
 
 mod chatlist;
+mod finder;
 mod media;
 mod message;
+mod popups;
 mod settings;
 
-pub use media::{CardItem, Decode, DecodeJob, OpenJob};
+pub use media::{CardItem, Decode, DecodeJob, InspectJob, OpenJob};
 pub use message::MsgAction;
 pub use settings::{Files, TeamsView};
 
@@ -141,6 +147,11 @@ pub struct NetState {
     targets: HashMap<String, Target>,
     /// Files chosen for a chat's next message.
     cards: HashMap<String, Vec<Card>>,
+    /// People chosen from the `@` list into a chat's message box; the ones whose `@name` still
+    /// stands in the text go out with the send.
+    mentions: HashMap<String, Vec<PersonRef>>,
+    /// Why a chat's members could not be read (shown in the members panel).
+    members_error: HashMap<String, String>,
     /// Downloads, pictures and profile photos.
     pub media: NetMedia,
     /// Moves when something the message rows show changes (a message, the selection, what the
@@ -163,6 +174,8 @@ impl NetState {
             sel_dir: 0,
             targets: HashMap::new(),
             cards: HashMap::new(),
+            mentions: HashMap::new(),
+            members_error: HashMap::new(),
             media: NetMedia::default(),
             msgs_rev: 0,
         }
@@ -184,7 +197,7 @@ impl NetState {
         self.new_line.as_ref().and_then(|n| n.before.as_deref())
     }
 
-    fn open_is_group(&self) -> bool {
+    pub fn open_is_group(&self) -> bool {
         let open = self.open.as_deref();
         self.data
             .chats
@@ -222,6 +235,21 @@ pub struct GuiApp {
     next_client: u64,
     prompt: Option<Prompt>,
     picker: Option<Picker>,
+    /// The `@name` or `:shortcode` list above the message box, and whether Esc closed it (it
+    /// stays closed until the text is edited again).
+    popup: Option<compose::Popup>,
+    popup_closed: bool,
+    /// Where the cursor is in the open chat's message box, in bytes.
+    box_cursor: usize,
+    /// The members panel is shown (kept while chats change, for the session).
+    members_open: bool,
+    /// Ctrl+F: the open search panel, the number of panels opened, whether a query is running,
+    /// and the store connection the worker reads with.
+    find: Option<Find>,
+    find_boxes: u64,
+    find_running: bool,
+    find_worker: bool,
+    find_reader: Option<chatcli_core::store::Store>,
     /// Emoji used lately, newest first (the store keeps them for both front ends).
     recents: Vec<String>,
     menu: Option<ChatMenu>,
@@ -246,6 +274,8 @@ pub struct GuiApp {
     /// for the driver, which does them and answers.
     decodes: Vec<DecodeJob>,
     open_files: Vec<OpenJob>,
+    /// Chosen files to look at on a worker: the disk can be a network drive that is not there.
+    inspects: Vec<media::InspectJob>,
     copy: Option<(Network, String)>,
     trash: Vec<PathBuf>,
     /// Client id of a send -> the clipboard picture it carries, deleted when the send is over.
@@ -256,6 +286,8 @@ pub struct GuiApp {
     /// Bumped when the message box must take its text from the app (a chat was opened, a
     /// message was sent) and when the conversation must scroll to the newest message.
     pub draft_epoch: u64,
+    /// Bumped when the message box must put its cursor where the app says (`draft_cursor`).
+    pub cursor_epoch: u64,
     pub pin_epoch: u64,
 }
 
@@ -290,6 +322,15 @@ impl GuiApp {
             next_client: 0,
             prompt: None,
             picker: None,
+            popup: None,
+            popup_closed: false,
+            box_cursor: 0,
+            members_open: false,
+            find: None,
+            find_boxes: 0,
+            find_running: false,
+            find_worker: false,
+            find_reader: None,
             recents: Vec::new(),
             menu: None,
             switcher: None,
@@ -306,12 +347,14 @@ impl GuiApp {
             hovered: Vec::new(),
             decodes: Vec::new(),
             open_files: Vec::new(),
+            inspects: Vec::new(),
             copy: None,
             trash: Vec::new(),
             temp_for: HashMap::new(),
             media_sig: None,
             focus_epoch: 0,
             draft_epoch: 0,
+            cursor_epoch: 0,
             pin_epoch: 0,
         }
     }
@@ -360,6 +403,11 @@ impl GuiApp {
 
     pub fn active(&self) -> Network {
         self.active
+    }
+
+    /// The cursor of the open chat's message box, in bytes, as the app last set or heard it.
+    pub fn box_cursor(&self) -> usize {
+        self.box_cursor
     }
 
     pub fn clock(&self) -> Clock {
@@ -439,6 +487,8 @@ impl GuiApp {
             self.menu = None;
             self.picker = None;
             self.switcher = None;
+            self.find = None;
+            self.popup = None;
         }
         if !open && self.settings_open {
             self.focus_epoch += 1;
@@ -458,6 +508,7 @@ impl GuiApp {
         }
         self.active = n;
         self.settings_open = false;
+        self.popup = None;
         self.draft_epoch += 1;
         self.pin_epoch += 1;
         self.sync_read_timers();
@@ -653,6 +704,7 @@ impl GuiApp {
             }
             Event::Capabilities { network, .. }
             | Event::Status(network, _)
+            | Event::Members { network, .. }
             | Event::Avatar { network, .. } => Some((*network, None)),
             _ => None,
         };
@@ -805,8 +857,12 @@ impl GuiApp {
                 reason,
                 fallback_url,
             } => self.media_failed(network, chat_id, message_id, index, reason, fallback_url),
-            // Group members have no place in the window yet.
-            Event::Members { .. } => {}
+            Event::Members {
+                network,
+                chat_id,
+                members,
+                error,
+            } => out.extend(self.members_arrived(network, chat_id, members, error)),
         }
         if let Some((n, chat)) = touched {
             self.ns_mut(n).msgs_rev += 1;
@@ -868,6 +924,10 @@ impl GuiApp {
             self.draft_epoch += 1;
             self.pin_epoch += 1;
             self.remember_chat(n, id);
+            self.box_cursor = self.ns(n).draft().len();
+            self.cursor_epoch += 1;
+            self.popup = None;
+            self.popup_closed = false;
         }
         let ns = self.ns_mut(n);
         let mut out: Out = ns.reader.commit(id).map(|c| (n, c)).into_iter().collect();
@@ -879,6 +939,10 @@ impl GuiApp {
         } else {
             // Not on screen: nothing was read. It counts as read 2 s after it is shown.
             ns.reader.previewing = true;
+        }
+        // The members panel stays open from chat to chat: this group's members are asked for.
+        if first_open && self.members_open {
+            out.extend(self.ask_members(n));
         }
         out
     }
@@ -915,6 +979,14 @@ impl GuiApp {
             Some(Target::Reply(q)) => Some(q),
             _ => None,
         };
+        // Only the people whose `@name` still stands in the text are mentioned.
+        let mentions = self
+            .ns_mut(n)
+            .mentions
+            .remove(&chat_id)
+            .map(|chosen| compose::mentions_in(&chosen, &text))
+            .unwrap_or_default();
+        self.popup = None;
         self.next_client += 1;
         // The clock makes ids unique across runs: Teams stores a failed send under this id, and
         // a repeat of "local-1" would overwrite the earlier run's NOT SENT message.
@@ -929,6 +1001,7 @@ impl GuiApp {
             text: text.clone(),
             state: MessageState::Pending,
             reply_to: reply_to.clone(),
+            mentions: mentions.clone(),
             ..ChatMessage::blank(n)
         };
         let ns = self.ns_mut(n);
@@ -943,7 +1016,7 @@ impl GuiApp {
                 text,
                 client_id,
                 reply_to,
-                mentions: Vec::new(),
+                mentions,
             },
         )];
         if paused {
@@ -956,6 +1029,8 @@ impl GuiApp {
             ));
         }
         self.draft_epoch += 1;
+        self.cursor_epoch += 1;
+        self.box_cursor = 0;
         self.pin_epoch += 1;
         out
     }
@@ -964,6 +1039,14 @@ impl GuiApp {
     /// empty box tells WhatsApp you are typing, at most once every 5 s per chat and only with
     /// `[whatsapp] send_typing` on.
     pub fn draft_edited(&mut self, n: Network, text: &str) -> Out {
+        let mut out = self.draft_typing(n, text);
+        // An edit opens the lists again, even after Esc closed one.
+        self.popup_closed = false;
+        out.extend(self.refresh_popup(n));
+        out
+    }
+
+    fn draft_typing(&mut self, n: Network, text: &str) -> Out {
         let now = self.now_ms;
         let enabled = self.settings.whatsapp.send_typing && n == Network::WhatsApp;
         let ns = self.ns_mut(n);

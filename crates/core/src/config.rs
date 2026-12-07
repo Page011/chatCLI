@@ -51,6 +51,23 @@ pub fn save_to(path: &Path, config: &Config) -> Result<()> {
     write_atomic(path, &text)
 }
 
+/// Applies Teams setup changes to `config.json` as it is on disk right now and writes it, so a
+/// `chatcli teams setup` or a second window that ran since this one started is not undone. The
+/// file is read again here, never the copy a screen has held since it opened. A broken file is
+/// an error, never overwritten. Returns the config as it now stands, written only when a value
+/// really changed.
+pub fn save_changes(path: &Path, changes: &[(TeamsField, Option<String>)]) -> Result<Config> {
+    let mut config = load_from(path)?;
+    let mut changed = false;
+    for (field, value) in changes {
+        changed |= field.set(&mut config, value.clone());
+    }
+    if changed {
+        save_to(path, &config)?;
+    }
+    Ok(config)
+}
+
 /// Writes a temp file then renames it, so a crash mid-write cannot leave half a file. The temp
 /// file is this save's own (process id + counter, created exclusively): CLI setup commands run
 /// without the instance lock, so two saves at once must never share one temp file, or one would
@@ -211,6 +228,40 @@ mod tests {
             !is_tenant("common"),
             "a named tenant is required, not the multi-tenant alias"
         );
+    }
+
+    #[test]
+    fn save_changes_keeps_what_another_run_wrote_since() {
+        let dir = std::env::temp_dir().join(format!("chatcli-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // A second run saved a tenant after this screen read the file.
+        let other = Config {
+            teams_tenant_id: Some("contoso.onmicrosoft.com".into()),
+            ..Config::default()
+        };
+        save_to(&path, &other).unwrap();
+        let id = "00000000-0000-0000-0000-000000000001";
+        let now = save_changes(&path, &[(TeamsField::ClientId, Some(id.into()))]).unwrap();
+        assert_eq!(now.teams_client_id.as_deref(), Some(id));
+        assert_eq!(
+            load_from(&path).unwrap().teams_tenant_id.as_deref(),
+            Some("contoso.onmicrosoft.com"),
+            "the field this save did not touch survives"
+        );
+        // Nothing to change: the file is not rewritten.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        save_changes(&path, &[(TeamsField::ClientId, Some(id.into()))]).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+        // A broken file is an error and stays as it is.
+        std::fs::write(&path, "{ broken").unwrap();
+        assert!(save_changes(&path, &[(TeamsField::Tenant, None)]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

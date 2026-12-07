@@ -4,7 +4,10 @@
 //! use the quick switcher. Then pictures and files: a picture loads and shows as a thumbnail,
 //! a failed one and an executable say so, files dropped on the window become cards (a folder
 //! says it cannot go), Enter sends the good one after the OneDrive question, with its upload progress, and the message's
-//! "more" menu copies its text. The timers are real, so this takes a few seconds.
+//! "more" menu copies its text. Last, a group: the members panel, an `@` pick that is sent as a
+//! mention, a `:sm` pick, the emoji button, and Ctrl+F finding a word in a chat of the other
+//! network that was never opened, which the jump then reads from the store and selects. The
+//! timers are real, so this takes a few seconds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,6 +25,9 @@ use crate::ui::{FileCard, MainWindow, MsgRow};
 use crate::winstate::Drag;
 
 const CHAT: &str = "demo-teams-0";
+/// The demo's group chat on Teams, and the first chat of its WhatsApp (never opened here).
+const GROUP: &str = "demo-teams-1";
+const WA_CHAT: &str = "demo-whatsapp-0";
 const TADA: &str = "\u{1F389}";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +76,20 @@ enum Phase {
     Uploaded,
     MenuOpen,
     Done,
+    // A group: members, @, :, the emoji button.
+    GroupOpen,
+    MembersShown,
+    MentionList,
+    MentionPicked,
+    MentionSent,
+    EmojiList,
+    EmojiPicked,
+    EmojiButton,
+    // Ctrl+F and the jump.
+    FindOpen,
+    FindResults,
+    FindJumped,
+    FindSettled,
 }
 
 /// A clipboard that keeps what is copied to it, so the run never touches the real one.
@@ -119,6 +139,17 @@ fn type_text(win: &MainWindow, text: &str) {
         win.window()
             .dispatch_event(WindowEvent::KeyReleased { text: t });
     }
+}
+
+/// Ctrl and a letter, as the keyboard sends them.
+fn ctrl(win: &MainWindow, letter: &str) {
+    win.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(win, letter);
+    win.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
 }
 
 fn unread(shell: &Shell) -> u32 {
@@ -841,6 +872,269 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if win.get_notice() != "Copied." {
                         return fail(format!("the copy says {:?}", win.get_notice()));
                     }
+                    go(Phase::GroupOpen);
+                }
+                Phase::GroupOpen => {
+                    // The group's own chat, with the message box ready for typing.
+                    if shell.app().ns(Network::Teams).open.as_deref() != Some(GROUP) {
+                        shell.pick_chat(GROUP);
+                        // WhatsApp links in the background (a few seconds): the search jump at
+                        // the end needs it, and the quick switcher above wanted it signed out.
+                        shell.sign_in(Network::WhatsApp);
+                        shell.act(|app| {
+                            app.switcher_show();
+                            app.switcher_close();
+                            Vec::new()
+                        });
+                        since.set(Instant::now());
+                        return;
+                    }
+                    if !waited(600) || !win.get_chat_group() {
+                        if timed_out(5) {
+                            fail("the group chat shows no members button".into());
+                        }
+                        return;
+                    }
+                    win.invoke_members_toggle();
+                    go(Phase::MembersShown);
+                }
+                Phase::MembersShown => {
+                    if !win.get_members_open() || win.get_members_state() != "ready" {
+                        if timed_out(5) {
+                            fail(format!(
+                                "the members panel: open {}, state {:?}",
+                                win.get_members_open(),
+                                win.get_members_state()
+                            ));
+                        }
+                        return;
+                    }
+                    if win.get_members().row_count() != 6 || win.get_members_count() != 6 {
+                        return fail(format!("{} members listed", win.get_members().row_count()));
+                    }
+                    if win.get_chat_subtitle() != "6 members" {
+                        return fail(format!("the header says {:?}", win.get_chat_subtitle()));
+                    }
+                    win.window().take_snapshot().expect("the panel draws");
+                    // `@sa` in the message box lists Sam and Riley (their surname).
+                    type_text(&win, "@sa");
+                    go(Phase::MentionList);
+                }
+                Phase::MentionList => {
+                    if !win.get_popup_open() {
+                        if timed_out(4) {
+                            fail(format!("@sa opened no list: draft {:?}", win.get_draft()));
+                        }
+                        return;
+                    }
+                    let rows = win.get_popup_rows();
+                    if win.get_popup_title() != "Mention"
+                        || rows.row_data(0).is_none_or(|r| r.label != "Sam Sample")
+                    {
+                        return fail(format!("the mention list is {:?}", win.get_popup_title()));
+                    }
+                    win.window().take_snapshot().expect("the list draws");
+                    // Enter picks (it does not send), Tab would too.
+                    key(&win, Key::Return);
+                    go(Phase::MentionPicked);
+                }
+                Phase::MentionPicked => {
+                    if win.get_draft() != "@Sam Sample " {
+                        if timed_out(4) {
+                            fail(format!("the pick left the box with {:?}", win.get_draft()));
+                        }
+                        return;
+                    }
+                    if win.get_popup_open() {
+                        return fail("the list stayed open after the pick".into());
+                    }
+                    let pending = shell
+                        .app()
+                        .ns(Network::Teams)
+                        .data
+                        .messages
+                        .get(GROUP)
+                        .is_some_and(|l| l.iter().any(|m| m.state == MessageState::Pending));
+                    if pending {
+                        return fail("Enter sent the message instead of picking".into());
+                    }
+                    type_text(&win, "hi");
+                    go(Phase::MentionSent);
+                }
+                Phase::MentionSent => {
+                    if win.get_draft() != "@Sam Sample hi" {
+                        if timed_out(4) {
+                            fail(format!("the box holds {:?}", win.get_draft()));
+                        }
+                        return;
+                    }
+                    win.invoke_send(win.get_draft());
+                    // The pending copy carries the mention the send was made with.
+                    let app = shell.app();
+                    let mentioned = app.ns(Network::Teams).data.messages[GROUP]
+                        .iter()
+                        .rev()
+                        .find(|m| m.from_me && m.text == "@Sam Sample hi")
+                        .map(|m| {
+                            m.mentions
+                                .iter()
+                                .map(|p| p.name.clone())
+                                .collect::<Vec<_>>()
+                        });
+                    drop(app);
+                    if mentioned.as_deref() != Some(&["Sam Sample".to_string()][..]) {
+                        return fail(format!("the sent message's mentions: {mentioned:?}"));
+                    }
+                    type_text(&win, ":sm");
+                    go(Phase::EmojiList);
+                }
+                Phase::EmojiList => {
+                    if !win.get_popup_open() {
+                        if timed_out(4) {
+                            fail(format!(":sm opened no list: draft {:?}", win.get_draft()));
+                        }
+                        return;
+                    }
+                    if win.get_popup_title() != "Emoji" {
+                        return fail(format!("the list is {:?}", win.get_popup_title()));
+                    }
+                    win.window().take_snapshot().expect("the list draws");
+                    key(&win, Key::Return);
+                    go(Phase::EmojiPicked);
+                }
+                Phase::EmojiPicked => {
+                    let draft = win.get_draft();
+                    if draft.is_empty() || draft.starts_with(':') {
+                        if timed_out(4) {
+                            fail(format!("the emoji pick left {draft:?}"));
+                        }
+                        return;
+                    }
+                    if draft.is_ascii() || win.get_popup_open() {
+                        return fail(format!("the box holds {draft:?} after the pick"));
+                    }
+                    // The emoji button opens the picker; the chosen emoji goes in at the cursor.
+                    win.invoke_emoji_compose();
+                    go(Phase::EmojiButton);
+                }
+                Phase::EmojiButton => {
+                    if !win.get_picker_open() {
+                        if timed_out(4) {
+                            fail("the emoji button opened no picker".into());
+                        }
+                        return;
+                    }
+                    type_text(&win, "tada");
+                    key(&win, Key::Return);
+                    go(Phase::FindOpen);
+                }
+                Phase::FindOpen => {
+                    if win.get_picker_open() || !win.get_draft().ends_with(TADA) {
+                        if timed_out(4) {
+                            fail(format!(
+                                "the picked emoji did not land: {:?}",
+                                win.get_draft()
+                            ));
+                        }
+                        return;
+                    }
+                    if shell.app().ns(Network::WhatsApp).data.chats.is_empty() {
+                        if timed_out(10) {
+                            fail("the WhatsApp demo never came online".into());
+                        }
+                        return;
+                    }
+                    // The chat the jump goes to was never opened: nothing of it is held.
+                    if shell
+                        .app()
+                        .ns(Network::WhatsApp)
+                        .data
+                        .holds(WA_CHAT, "demo-whatsapp-0-lab1")
+                    {
+                        return fail("the WhatsApp chat was held before the jump".into());
+                    }
+                    ctrl(&win, "f");
+                    go(Phase::FindResults);
+                }
+                Phase::FindResults => {
+                    if !win.get_find_open() {
+                        if timed_out(4) {
+                            fail("Ctrl+F opened no search".into());
+                        }
+                        return;
+                    }
+                    if mine.borrow().as_str() != "typed" {
+                        if win.get_find_state() != "empty" {
+                            return fail(format!("a new search says {:?}", win.get_find_state()));
+                        }
+                        type_text(&win, "handbook");
+                        *mine.borrow_mut() = "typed".to_string();
+                        since.set(Instant::now());
+                        return;
+                    }
+                    if win.get_find_state() != "results" {
+                        if timed_out(6) {
+                            fail(format!(
+                                "the search never answered: {:?}",
+                                win.get_find_state()
+                            ));
+                        }
+                        return;
+                    }
+                    let rows = win.get_find_rows();
+                    if rows.row_count() != 2 || win.get_find_note() != "2 results" {
+                        return fail(format!(
+                            "{} hits, {:?}",
+                            rows.row_count(),
+                            win.get_find_note()
+                        ));
+                    }
+                    // Newest first: WhatsApp's chat is more recent than Teams'.
+                    let first = rows.row_data(0);
+                    if first.is_none_or(|r| r.network != "WhatsApp" || !r.selected) {
+                        return fail("the first hit is not the WhatsApp one, chosen".into());
+                    }
+                    win.window().take_snapshot().expect("the panel draws");
+                    key(&win, Key::Return);
+                    go(Phase::FindJumped);
+                }
+                Phase::FindJumped => {
+                    let app = shell.app();
+                    let ns = app.ns(Network::WhatsApp);
+                    // At once, from the store: before the chat's own history needs to arrive.
+                    let ok = app.active() == Network::WhatsApp
+                        && ns.open.as_deref() == Some(WA_CHAT)
+                        && ns.data.holds(WA_CHAT, "demo-whatsapp-0-lab1");
+                    drop(app);
+                    if !ok {
+                        if timed_out(4) {
+                            fail("Enter did not open the WhatsApp chat on the hit".into());
+                        }
+                        return;
+                    }
+                    if win.get_find_open() || win.get_active() != "whatsapp" {
+                        return fail("the panel stayed or the tab did not change".into());
+                    }
+                    if win.get_selected() != "demo-whatsapp-0-lab1" {
+                        return fail(format!("selected {:?}", win.get_selected()));
+                    }
+                    go(Phase::FindSettled);
+                }
+                Phase::FindSettled => {
+                    // The chat's own history arrives and the selection stays on the hit, shown.
+                    if !waited(1_500) {
+                        return;
+                    }
+                    if win.get_selected() != "demo-whatsapp-0-lab1" {
+                        return fail(format!("the selection moved to {:?}", win.get_selected()));
+                    }
+                    if !rows()
+                        .iter()
+                        .any(|r| r.id == "demo-whatsapp-0-lab1" && r.selected)
+                    {
+                        return fail("the hit's row is not marked".into());
+                    }
+                    win.window().take_snapshot().expect("the chat draws");
                     let _ = slint::quit_event_loop();
                 }
             }
@@ -851,5 +1145,5 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
     rt.block_on(stop.run());
     let _ = std::fs::remove_dir_all(&files);
     assert!(failures.borrow().is_empty(), "{:?}", failures.borrow());
-    assert_eq!(phase.get(), Phase::Done);
+    assert_eq!(phase.get(), Phase::FindSettled);
 }

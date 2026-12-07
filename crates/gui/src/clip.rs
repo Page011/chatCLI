@@ -48,11 +48,11 @@ impl Clipboard for System {
 
     fn image(&mut self) -> Option<Rgba> {
         let img = self.open().ok()?.get_image().ok()?;
-        Some(Rgba {
-            w: u32::try_from(img.width).ok()?,
-            h: u32::try_from(img.height).ok()?,
-            bytes: img.bytes.into_owned(),
-        })
+        Some(rgba_of(
+            u32::try_from(img.width).ok()?,
+            u32::try_from(img.height).ok()?,
+            img.bytes,
+        ))
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
@@ -60,6 +60,17 @@ impl Clipboard for System {
             .set_text(text)
             .map_err(|e| format!("could not copy ({e})"))
     }
+}
+
+/// The picture as `Rgba`. One over the size limit keeps no pixels: it is refused from its
+/// width and height, so the copy of a huge clipboard picture is never made.
+fn rgba_of(w: u32, h: u32, bytes: std::borrow::Cow<'_, [u8]>) -> Rgba {
+    let bytes = if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        Vec::new()
+    } else {
+        bytes.into_owned()
+    };
+    Rgba { w, h, bytes }
 }
 
 /// Ctrl+V: saves a copied picture as a PNG named `paste-<ms>.png` in `dir` and returns where.
@@ -190,6 +201,15 @@ mod tests {
         assert!(err.starts_with("IMAGE TOO LARGE"), "{err}");
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_huge_clipboard_picture_is_not_copied_and_a_normal_one_is() {
+        let pixels = vec![7u8; 16];
+        let big = rgba_of(5001, 5000, std::borrow::Cow::Borrowed(&pixels));
+        assert_eq!((big.w, big.h, big.bytes.len()), (5001, 5000, 0));
+        let ok = rgba_of(2, 2, std::borrow::Cow::Borrowed(&pixels));
+        assert_eq!(ok.bytes, pixels);
     }
 
     #[test]

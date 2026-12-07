@@ -56,12 +56,13 @@ impl MsgAction {
     }
 }
 
-/// The reaction picker while it is open, over one message.
+/// The emoji picker while it is open: over one message (a reaction), or from the message box
+/// (`message_id` None: the emoji goes into the draft at the cursor).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Picker {
     pub network: Network,
     pub chat_id: String,
-    pub message_id: String,
+    pub message_id: Option<String>,
     pub query: String,
     /// Index into the items the query gives.
     pub sel: usize,
@@ -137,7 +138,7 @@ impl GuiApp {
         self.ns(n).sel_dir
     }
 
-    fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
+    pub(super) fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
         let ns = self.ns_mut(n);
         if ns.sel_msg != id {
             ns.sel_msg = id;
@@ -258,7 +259,7 @@ impl GuiApp {
                     .insert(chat_id, Target::Reply(quote_of(&m)));
                 self.set_selected(n, None, 0);
             }
-            MsgAction::React => self.open_picker(n, &chat_id, &m.id),
+            MsgAction::React => self.open_picker(n, &chat_id, Some(&m.id)),
             MsgAction::Edit => {
                 self.cancel_target(n);
                 let ns = self.ns_mut(n);
@@ -483,7 +484,7 @@ impl GuiApp {
     }
 
     /// Moves an emoji to the front of the recents, in memory and (best effort) in the store.
-    fn remember_emoji(&mut self, emoji: &str) {
+    pub(super) fn remember_emoji(&mut self, emoji: &str) {
         emoji::touch_recent(&mut self.recents, emoji);
         if let Some(store) = &self.store {
             if let Err(e) = store.touch_recent_emoji(emoji, self.now_ms) {
@@ -492,15 +493,29 @@ impl GuiApp {
         }
     }
 
-    fn open_picker(&mut self, n: Network, chat_id: &str, message_id: &str) {
+    fn open_picker(&mut self, n: Network, chat_id: &str, message_id: Option<&str>) {
         self.menu = None;
+        self.popup = None;
         self.picker = Some(Picker {
             network: n,
             chat_id: chat_id.to_string(),
-            message_id: message_id.to_string(),
+            message_id: message_id.map(str::to_string),
             query: String::new(),
             sel: 0,
         });
+    }
+
+    /// The message box's emoji button and Ctrl+E: the picker opens, and the emoji chosen goes
+    /// into the draft at the cursor.
+    pub fn compose_emoji(&mut self, n: Network) {
+        let Some(chat_id) = self.ns(n).open.clone() else {
+            return;
+        };
+        if self.screen() == "chat" && !self.settings_open {
+            self.switcher = None;
+            self.find = None;
+            self.open_picker(n, &chat_id, None);
+        }
     }
 
     /// The emoji the picker shows now, empty when it is closed.
@@ -560,9 +575,15 @@ impl GuiApp {
             return Vec::new();
         };
         self.focus_epoch += 1;
-        match items.get(index) {
-            Some(pick) => self.react(p.network, &p.message_id, &pick.emoji.clone()),
-            None => Vec::new(),
+        let Some(pick) = items.get(index) else {
+            return Vec::new();
+        };
+        match &p.message_id {
+            Some(id) => self.react(p.network, id, &pick.emoji.clone()),
+            None => {
+                self.insert_emoji(p.network, &pick.emoji);
+                Vec::new()
+            }
         }
     }
 

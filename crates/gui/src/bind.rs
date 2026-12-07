@@ -9,10 +9,12 @@ use crate::markup;
 use crate::pics::{NetMedia, Picture};
 use crate::prefs;
 use crate::ui::{
-    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, MenuRow, MsgRow, NetTab, PrefRow, Reaction,
-    SwitchRow, TeamsForm,
+    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, MemberRow, MenuRow, MsgRow,
+    NetTab, PopupRow, PrefRow, Reaction, SwitchRow, TeamsForm,
 };
-use crate::view::{ChatItem, EmojiItem, MsgItem, Rgb, SwitchItem, TabView};
+use crate::view::{
+    ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
+};
 
 /// The picture as the window draws it.
 fn image_of(p: &Picture) -> Image {
@@ -57,8 +59,14 @@ pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
     }
 }
 
-pub fn switch_row(r: &SwitchItem) -> SwitchRow {
+pub fn switch_row(r: &SwitchItem, media: Option<&NetMedia>) -> SwitchRow {
+    let photo = media
+        .and_then(|m| m.photos.get(&r.person))
+        .filter(|_| r.photo);
     SwitchRow {
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        keys: r.keys.into(),
         kind: r.kind.into(),
         index: r.index,
         title: r.title.as_str().into(),
@@ -77,6 +85,40 @@ pub fn emoji_row(e: &EmojiItem) -> EmojiRow {
         name: e.name.as_str().into(),
         index: e.index,
         selected: e.selected,
+    }
+}
+
+pub fn popup_row(l: &PopupLine) -> PopupRow {
+    PopupRow {
+        label: l.label.as_str().into(),
+        detail: l.detail.as_str().into(),
+        index: l.index,
+        selected: l.selected,
+    }
+}
+
+pub fn member_row(m: &MemberItem, media: &NetMedia) -> MemberRow {
+    let photo = media.photos.get(&m.id).filter(|_| m.photo);
+    MemberRow {
+        name: m.name.as_str().into(),
+        initials: m.initials.as_str().into(),
+        tint: color(m.tint),
+        photo: photo.map(image_of).unwrap_or_default(),
+        has_photo: photo.is_some(),
+        you: m.you,
+    }
+}
+
+pub fn find_row(f: &FindItem) -> FindRow {
+    FindRow {
+        index: f.index,
+        chat: f.chat.as_str().into(),
+        network: f.network.into(),
+        sender: f.sender.as_str().into(),
+        time: f.time.as_str().into(),
+        rich: markup::highlighted(&f.snippet),
+        plain: f.plain.as_str().into(),
+        selected: f.selected,
     }
 }
 

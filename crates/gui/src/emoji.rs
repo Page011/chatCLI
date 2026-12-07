@@ -102,6 +102,84 @@ pub fn items(recents: &[String], query: &str) -> Vec<Pick> {
         .collect()
 }
 
+/// Suggestions the `:shortcode` list shows at most.
+pub const SUGGESTIONS: usize = 8;
+
+/// An emoji whose shortcode matched what was typed after a colon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub emoji: &'static str,
+    pub shortcode: String,
+}
+
+fn is_code_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')
+}
+
+/// The text after a `:` that the cursor is at the end of, when it should open the list: a colon
+/// at the start of a word, then at least two shortcode characters. `10:30`, `https://x` and
+/// `a:b` have a letter or digit in front of the colon, so they never match.
+pub fn shortcode_query(before_cursor: &str) -> Option<&str> {
+    let tail_start = before_cursor
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_code_char(c))
+        .last()
+        .map_or(before_cursor.len(), |(i, _)| i);
+    let query = &before_cursor[tail_start..];
+    let head = before_cursor[..tail_start].strip_suffix(':')?;
+    if query.chars().count() < 2 {
+        return None;
+    }
+    // Before the colon: the start, a space, an opening bracket or quote, or a non-ASCII
+    // character (an emoji typed just before). A letter, digit or `/` means a time, a URL or a
+    // word with a colon in it.
+    let ok = match head.chars().next_back() {
+        None => true,
+        Some(p) => p.is_whitespace() || "([{\"'<>*~,;".contains(p) || !p.is_ascii(),
+    };
+    ok.then_some(query)
+}
+
+/// Emoji whose shortcode starts with `query`, or has a word (between underscores) that does,
+/// best first: exact, then prefix, then word start; shorter shortcodes before longer ones; ties
+/// in the table's own order. A match in the middle of a word (`lithuania` for `thu`) is noise.
+pub fn suggest(query: &str, limit: usize) -> Vec<Suggestion> {
+    let q = query.to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, usize, usize, &'static Emoji, &'static str)> = Vec::new();
+    for (order, e) in base_emojis().enumerate() {
+        let best = e
+            .shortcodes()
+            .filter_map(|sc| {
+                let rank = if sc == q {
+                    0
+                } else if sc.starts_with(&q) {
+                    1
+                } else if sc.split('_').any(|w| w.starts_with(&q)) {
+                    2
+                } else {
+                    return None;
+                };
+                Some((rank, sc.len(), sc))
+            })
+            .min();
+        if let Some((rank, len, sc)) = best {
+            hits.push((rank, len, order, e, sc));
+        }
+    }
+    hits.sort_by_key(|h| (h.0, h.1, h.2));
+    hits.into_iter()
+        .take(limit)
+        .map(|h| Suggestion {
+            emoji: h.3.as_str(),
+            shortcode: h.4.to_string(),
+        })
+        .collect()
+}
+
 /// Puts `emoji` first in a recents list, drops its older copy, keeps `RECENT_MAX`.
 pub fn touch_recent(recents: &mut Vec<String>, emoji: &str) {
     recents.retain(|e| e != emoji);
@@ -190,6 +268,53 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(lower, upper);
+    }
+
+    #[test]
+    fn a_colon_at_a_word_start_and_two_characters_open_the_list() {
+        assert_eq!(shortcode_query(":thu"), Some("thu"));
+        assert_eq!(shortcode_query("hello :thu"), Some("thu"));
+        assert_eq!(shortcode_query("(:smile"), Some("smile"));
+        assert_eq!(shortcode_query("\"hi :+1"), Some("+1"));
+        assert_eq!(shortcode_query("\u{1F600}:sm"), Some("sm"));
+        assert_eq!(shortcode_query("line one\n:ok"), Some("ok"));
+        for text in [
+            "10:30",
+            "at 10:30",
+            "https://x",
+            "http://example.com:8080",
+            "note:thu",
+            "a:b",
+            "std::vec",
+            ":",
+            ":t",
+            "hello :t",
+            "hello ",
+            "hello :thu ",
+            ":thu:",
+            "",
+        ] {
+            assert_eq!(shortcode_query(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn shortcodes_rank_exact_then_prefix_then_word_start_and_skip_skin_tones() {
+        let s = suggest("thu", SUGGESTIONS);
+        assert_eq!(s[0].emoji, "\u{1F44D}");
+        assert_eq!(s[0].shortcode, "thumbsup");
+        let smile = suggest("smile", 30);
+        assert_eq!(smile[0].shortcode, "smile", "exact first");
+        let thu = suggest("thu", 30);
+        assert!(!thu.iter().any(|x| x.shortcode == "lithuania"));
+        assert!(suggest("zzzzqqq", 8).is_empty() && suggest("", 8).is_empty());
+        assert_eq!(suggest("o", 3).len(), 3, "limit");
+        assert_eq!(suggest("THU", 3)[0].shortcode, "thumbsup");
+        assert_eq!(suggest("+1", 3)[0].emoji, "\u{1F44D}");
+        for s in suggest("hand", 100) {
+            let e = emojis::get(s.emoji).expect("a known emoji");
+            assert!(e.skin_tone().is_none_or(|t| t == SkinTone::Default));
+        }
     }
 
     #[test]

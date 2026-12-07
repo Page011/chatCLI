@@ -157,6 +157,8 @@ impl GuiApp {
     pub fn switcher_show(&mut self) {
         self.menu = None;
         self.picker = None;
+        self.find = None;
+        self.popup = None;
         self.switcher = Some(SwitcherState::default());
     }
 
@@ -285,6 +287,10 @@ impl GuiApp {
                     time: String::new(),
                     initials: String::new(),
                     tint: (0, 0, 0),
+                    keys: "",
+                    net: None,
+                    person: String::new(),
+                    photo: false,
                     selected: false,
                 },
                 switcher::Row::Entry(i) => match &entries[i] {
@@ -295,7 +301,14 @@ impl GuiApp {
                         bold,
                     } => {
                         let chat = self.chat(*network, id);
+                        let ns = self.ns(*network);
+                        let person =
+                            chat.map_or_else(String::new, |c| view::direct_person(c, &ns.data));
                         SwitchItem {
+                            photo: !person.is_empty() && ns.media.photos.get(&person).is_some(),
+                            person,
+                            net: Some(*network),
+                            keys: "",
                             kind: "chat",
                             index: i as i32,
                             title: title.clone(),
@@ -303,7 +316,7 @@ impl GuiApp {
                             detail: format!(
                                 "{}  {}",
                                 network.label(),
-                                chat.map_or("", |c| c.last_preview.as_str())
+                                chat.map_or_else(String::new, view::preview_line)
                             ),
                             time: chat
                                 .and_then(|c| c.last_ts)
@@ -313,7 +326,7 @@ impl GuiApp {
                             selected: i == sel,
                         }
                     }
-                    Entry::Command { name, bold, .. } => SwitchItem {
+                    Entry::Command { name, bold, action } => SwitchItem {
                         kind: "command",
                         index: i as i32,
                         title: name.clone(),
@@ -322,6 +335,15 @@ impl GuiApp {
                         time: String::new(),
                         initials: String::new(),
                         tint: (0, 0, 0),
+                        // Settings is the one command with a key of its own.
+                        keys: if *action == Action::Settings {
+                            "F2"
+                        } else {
+                            ""
+                        },
+                        net: None,
+                        person: String::new(),
+                        photo: false,
                         selected: i == sel,
                     },
                 },

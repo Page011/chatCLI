@@ -32,6 +32,8 @@ export component Icon inherits Path {
         : kind == "close" ? "M 6 6 L 18 18 M 18 6 L 6 18"
         : kind == "retry" ? "M 20 12 A 8 8 0 1 1 17.7 6.3 M 20 4 L 20 8.5 L 15.5 8.5"
         : kind == "file" ? "M 14 3 L 6 3 L 6 21 L 18 21 L 18 7 Z M 14 3 L 14 7 L 18 7"
+        : kind == "image" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 4 16 L 9 11 L 14 16 L 17 13 L 20 16 M 15.5 9.5 A 1 1 0 1 1 13.5 9.5 A 1 1 0 1 1 15.5 9.5"
+        : kind == "lock" ? "M 6 11 L 18 11 L 18 21 L 6 21 Z M 8.5 11 L 8.5 7.5 A 3.5 3.5 0 0 1 15.5 7.5 L 15.5 11"
         : "";
 }
 
@@ -216,7 +218,7 @@ export component PrimaryButton inherits Rectangle {
         alignment: center;
         spacing: 8px;
         Text { text: root.label; color: root.enabled ? Theme.on-accent : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; vertical-alignment: center; }
-        if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.65); font-size: Theme.fs-sm; vertical-alignment: center; }
+        if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.95); font-size: Theme.fs-sm; vertical-alignment: center; }
     }
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     if focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
