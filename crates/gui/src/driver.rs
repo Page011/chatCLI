@@ -1,0 +1,1436 @@
+//! Joins the app to the window: backend events arrive in batches on the UI thread, what the
+//! user does reaches the app, the app's commands go to the backends, and the window is brought
+//! up to date after each. Timers (the reader's deadlines, folded toasts, the notice fade, the
+//! clock) are one `slint::Timer` re-armed to the app's next deadline, plus a one-second tick and
+//! a two-second look at whether the Windows session is still there.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use chatcli_core::log;
+use chatcli_core::model::{now_ms, CommandTx, Event, EventRx, Network, Status};
+use chatcli_core::runtime::UiCtx;
+use chatcli_core::settings::GuiTheme;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
+use tokio::time::{timeout_at, Instant};
+
+use crate::app::{CardItem, Decode, DecodeJob, GuiApp, InspectJob, MsgAction, OpenJob, Out};
+use crate::away;
+use crate::bind::{self, PrefItem};
+use crate::clip::{self, Clipboard};
+use crate::clock::Fmt;
+use crate::dialog;
+use crate::find;
+use crate::motion;
+use crate::pics::{self, Picture};
+use crate::prefs::Page;
+use crate::qr;
+use crate::relay::{self, Line};
+use crate::ui::{
+    AboutLine, Attachment, ChatRow, EmojiRow, FindRow, MainWindow, MemberRow, MenuRow, MsgRow,
+    NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
+};
+use crate::view::{
+    self, BodyCache, ChatItem, EmojiItem, FindItem, Kind, Look, MemberItem, MsgItem, PopupLine,
+    SwitchItem, TabView,
+};
+use crate::winstate::{self, Change, Drag};
+
+/// Most events handed to the window in one go, and how long the pump waits for more.
+const BATCH_MAX: usize = 256;
+const BATCH_WINDOW: Duration = Duration::from_millis(16);
+
+/// How often a focused window asks whether the Windows session is still there.
+const AWAY_POLL: Duration = Duration::from_secs(2);
+
+/// The next group of backend events: the first one that arrives, then any that follow within
+/// `window`, up to `max`. None once the channel is closed and drained.
+pub async fn next_batch(events: &mut EventRx, max: usize, window: Duration) -> Option<Vec<Event>> {
+    let mut batch = vec![events.recv().await?];
+    let until = Instant::now() + window;
+    while batch.len() < max {
+        match timeout_at(until, events.recv()).await {
+            Ok(Some(ev)) => batch.push(ev),
+            _ => break,
+        }
+    }
+    Some(batch)
+}
+
+thread_local! {
+    /// The shell the pump delivers to: the UI thread's own.
+    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
+}
+
+/// Reads `events` on the runtime and hands each batch to the UI thread.
+fn spawn_pump(mut events: EventRx) {
+    tokio::spawn(async move {
+        while let Some(batch) = next_batch(&mut events, BATCH_MAX, BATCH_WINDOW).await {
+            let delivered = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.handle_batch(batch);
+                    }
+                });
+            });
+            if delivered.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// What decides whether the message rows must be built again: another chat, a change to its
+/// messages or to how they read, a different layout, or the day turning (Today, Yesterday).
+#[derive(Debug, Clone, PartialEq)]
+struct MsgSig {
+    chat: Option<(Network, String)>,
+    rev: u64,
+    fmt: Fmt,
+    day: Option<chrono::NaiveDate>,
+}
+
+/// What the models show now, as plain rows, so the next refresh changes only what differs.
+#[derive(Default)]
+struct Shown {
+    tabs: Vec<TabView>,
+    chats: Vec<ChatItem>,
+    messages: Vec<MsgItem>,
+    /// What the message rows were built from.
+    msg_sig: Option<MsgSig>,
+    /// The chat the messages belong to: another chat is a new list, shown from its bottom.
+    messages_of: Option<(Network, String)>,
+    /// The oldest message held for that chat: a different one means older messages were added
+    /// above, and the view must move with them.
+    oldest: Option<String>,
+    switch: Vec<SwitchItem>,
+    picker_recent: Vec<EmojiItem>,
+    picker_rest: Vec<EmojiItem>,
+    menu: Vec<(&'static str, &'static str)>,
+    popup: Vec<PopupLine>,
+    members: Vec<MemberItem>,
+    find: Vec<FindItem>,
+    prefs: Vec<PrefItem>,
+    relay_lines: Vec<Line>,
+    about: Vec<(&'static str, String)>,
+    draft_epoch: u64,
+    cursor_epoch: u64,
+    pin_epoch: u64,
+    focus_epoch: u64,
+    /// The theme, radius and motion last given to the window, so the window's own copy (a
+    /// screenshot's) is not overwritten on every refresh.
+    look: Option<(GuiTheme, u8, bool)>,
+    qr_code: String,
+    qr: Image,
+    cards: Vec<CardItem>,
+}
+
+pub struct Shell {
+    me: Weak<Shell>,
+    window: slint::Weak<MainWindow>,
+    app: RefCell<GuiApp>,
+    commands: HashMap<Network, CommandTx>,
+    tabs: Rc<VecModel<NetTab>>,
+    chats: Rc<VecModel<ChatRow>>,
+    messages: Rc<VecModel<MsgRow>>,
+    switch: Rc<VecModel<SwitchRow>>,
+    picker_recent: Rc<VecModel<EmojiRow>>,
+    picker_rest: Rc<VecModel<EmojiRow>>,
+    menu: Rc<VecModel<MenuRow>>,
+    popup: Rc<VecModel<PopupRow>>,
+    members: Rc<VecModel<MemberRow>>,
+    find: Rc<VecModel<FindRow>>,
+    prefs: Rc<VecModel<PrefRow>>,
+    relay_lines: Rc<VecModel<RelayLine>>,
+    about: Rc<VecModel<AboutLine>>,
+    attachments: Rc<VecModel<Attachment>>,
+    shown: RefCell<Shown>,
+    cache: RefCell<BodyCache>,
+    /// Window changes that could not be applied at once (the app was busy).
+    pending: RefCell<Vec<Change>>,
+    /// Drag and drop events that could not be applied at once.
+    drags: RefCell<Vec<Drag>>,
+    /// Where copied text goes. The system's, opened on first use and kept open.
+    clipboard: RefCell<Box<dyn Clipboard>>,
+    /// The worker that reads and scales pictures, started on first use.
+    decoder: RefCell<Option<mpsc::Sender<DecodeJob>>>,
+    /// The worker that looks at chosen files, started on first use. One, so the cards keep the
+    /// order the files were chosen in.
+    inspector: RefCell<Option<mpsc::Sender<InspectJob>>>,
+    /// The file dialog is open: another + or Ctrl+O waits for it.
+    picking: Cell<bool>,
+    /// "Restart now" was pressed: the window closes and `run` says so.
+    restart: Cell<bool>,
+    away_seen: Cell<bool>,
+    /// The system's animation switch as last read: at start and whenever the window gains focus
+    /// (nothing tells a window when it changes).
+    system_motion: Cell<Option<bool>>,
+    deadline: Timer,
+    tick: Timer,
+    away_timer: Timer,
+}
+
+impl Shell {
+    pub fn new(
+        window: &MainWindow,
+        mut app: GuiApp,
+        commands: HashMap<Network, CommandTx>,
+    ) -> Rc<Shell> {
+        // Searches read the store on a worker thread, so typing never waits on the disk.
+        app.use_find_worker();
+        let shell = Rc::new_cyclic(|me| Shell {
+            me: me.clone(),
+            window: window.as_weak(),
+            app: RefCell::new(app),
+            commands,
+            tabs: Rc::new(VecModel::default()),
+            chats: Rc::new(VecModel::default()),
+            messages: Rc::new(VecModel::default()),
+            switch: Rc::new(VecModel::default()),
+            picker_recent: Rc::new(VecModel::default()),
+            picker_rest: Rc::new(VecModel::default()),
+            menu: Rc::new(VecModel::default()),
+            popup: Rc::new(VecModel::default()),
+            members: Rc::new(VecModel::default()),
+            find: Rc::new(VecModel::default()),
+            prefs: Rc::new(VecModel::default()),
+            relay_lines: Rc::new(VecModel::default()),
+            about: Rc::new(VecModel::default()),
+            attachments: Rc::new(VecModel::default()),
+            shown: RefCell::new(Shown::default()),
+            cache: RefCell::new(BodyCache::default()),
+            pending: RefCell::new(Vec::new()),
+            drags: RefCell::new(Vec::new()),
+            clipboard: RefCell::new(Box::new(clip::System::default())),
+            decoder: RefCell::new(None),
+            inspector: RefCell::new(None),
+            picking: Cell::new(false),
+            restart: Cell::new(false),
+            away_seen: Cell::new(false),
+            system_motion: Cell::new(motion::system_animations()),
+            deadline: Timer::default(),
+            tick: Timer::default(),
+            away_timer: Timer::default(),
+        });
+        window.set_nets(ModelRc::from(shell.tabs.clone()));
+        window.set_chats(ModelRc::from(shell.chats.clone()));
+        window.set_messages(ModelRc::from(shell.messages.clone()));
+        window.set_switch_rows(ModelRc::from(shell.switch.clone()));
+        window.set_picker_recent(ModelRc::from(shell.picker_recent.clone()));
+        window.set_picker_rest(ModelRc::from(shell.picker_rest.clone()));
+        window.set_menu_rows(ModelRc::from(shell.menu.clone()));
+        window.set_popup_rows(ModelRc::from(shell.popup.clone()));
+        window.set_members(ModelRc::from(shell.members.clone()));
+        window.set_find_rows(ModelRc::from(shell.find.clone()));
+        window.set_pref_rows(ModelRc::from(shell.prefs.clone()));
+        window.set_relay_lines(ModelRc::from(shell.relay_lines.clone()));
+        window.set_about(ModelRc::from(shell.about.clone()));
+        window.set_attachments(ModelRc::from(shell.attachments.clone()));
+        shell
+    }
+
+    /// Wires the window's callbacks and the window events, starts the timers and the pump, and
+    /// shows the first state.
+    pub fn start(self: &Rc<Shell>, window: &MainWindow, events: EventRx) {
+        SHELL.with(|s| *s.borrow_mut() = Some(self.clone()));
+        self.wire(window);
+        let weak = self.me.clone();
+        self.tick
+            .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                if let Some(s) = weak.upgrade() {
+                    s.on_tick();
+                }
+            });
+        let weak = self.me.clone();
+        self.away_timer
+            .start(TimerMode::Repeated, AWAY_POLL, move || {
+                if let Some(s) = weak.upgrade() {
+                    s.poll_away();
+                }
+            });
+        spawn_pump(events);
+        self.refresh();
+        self.arm();
+    }
+
+    pub fn app(&self) -> std::cell::Ref<'_, GuiApp> {
+        self.app.borrow()
+    }
+
+    // ---- entry points ----
+
+    /// Runs `f` on the app, then sends its commands, shows any toasts and brings the window up
+    /// to date.
+    pub fn act(&self, f: impl FnOnce(&mut GuiApp) -> Out) {
+        self.run(f);
+    }
+
+    fn run(&self, f: impl FnOnce(&mut GuiApp) -> Out) {
+        let (out, job) = {
+            // The app is only ever borrowed inside this method and `refresh`, neither of which
+            // calls back into the window's callbacks: a failed borrow is a bug, and a dropped
+            // action is better than a crash with no window to say so.
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                log::error("gui", "an action arrived while the app was busy: dropped");
+                return;
+            };
+            app.tick(now_ms());
+            let mut out = f(&mut app);
+            // Pictures that load by themselves, and photos for the people on screen.
+            out.extend(app.media_followups());
+            app.show_toasts();
+            (out, app.take_find())
+        };
+        if let Some(job) = job {
+            spawn_find(job);
+        }
+        let restart = self
+            .app
+            .try_borrow_mut()
+            .is_ok_and(|mut app| app.take_restart());
+        if restart {
+            self.restart.set(true);
+            let _ = slint::quit_event_loop();
+        }
+        self.send(out);
+        self.drain_queues();
+        self.refresh();
+        self.arm();
+    }
+
+    /// Does what the app queued and cannot do itself: reads pictures and looks at chosen files
+    /// on workers, hands files to their app on one, copies text, deletes clipboard pictures that
+    /// are no longer needed. The answers go back to the app.
+    fn drain_queues(&self) {
+        let (decodes, inspects, opens, copy, trash, demo, paste_root) = {
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                return;
+            };
+            (
+                app.take_decodes(),
+                app.take_inspects(),
+                app.take_open_files(),
+                app.take_copy(),
+                app.take_trash(),
+                app.is_demo(),
+                app.paste_root(),
+            )
+        };
+        let (relay_copy, relay_check) = match self.app.try_borrow_mut() {
+            Ok(mut app) => (app.take_relay_copy(), app.take_relay_check()),
+            Err(_) => (None, None),
+        };
+        if let Some(ops) = relay_check {
+            // The checks ask the network: not on this thread.
+            relay::run_check(ops, |checks| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    SHELL.with(|s| {
+                        if let Some(shell) = s.borrow().clone() {
+                            shell.run(|app| {
+                                app.relay_checked(checks);
+                                Vec::new()
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        // The text of a setup step or a secret goes to the clipboard here and is dropped at the
+        // end of this block: the app keeps it no longer than it takes to get here.
+        if let Some((key, text)) = relay_copy {
+            let result = self.clipboard.borrow_mut().set_text(&text);
+            if let Ok(mut app) = self.app.try_borrow_mut() {
+                app.relay_copy_done(key, result);
+            }
+        }
+        if decodes.is_empty()
+            && inspects.is_empty()
+            && opens.is_empty()
+            && copy.is_none()
+            && trash.is_empty()
+        {
+            return;
+        }
+        let lost: Vec<DecodeJob> = decodes
+            .into_iter()
+            .filter_map(|job| self.decoder().send(job).err().map(|e| e.0))
+            .collect();
+        let unchecked: Vec<InspectJob> = inspects
+            .into_iter()
+            .filter_map(|job| self.inspector().send(job).err().map(|e| e.0))
+            .collect();
+        // The system's open can wait on a slow drive or a program that starts: not on this thread.
+        if !opens.is_empty() {
+            spawn_opens(opens, demo);
+        }
+        let copied = copy.map(|(n, text)| (n, self.clipboard.borrow_mut().set_text(&text)));
+        if !trash.is_empty() {
+            if let Ok(dir) = paste_dir(paste_root) {
+                for p in &trash {
+                    if !clip::remove_pasted(p, &dir) {
+                        log::error("gui", "a pasted picture was not deleted");
+                    }
+                }
+            }
+        }
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
+        for job in lost {
+            deliver_decoded(
+                &mut app,
+                job,
+                Err("PREVIEW FAILED - the picture worker stopped".to_string()),
+            );
+        }
+        for job in unchecked {
+            let n = job.network;
+            app.push_notice(n, "CANNOT CHECK FILES - the file worker stopped", true);
+        }
+        if let Some((n, result)) = copied {
+            app.copy_done(n, result);
+        }
+    }
+
+    /// The channel to the worker that looks at chosen files, which starts with the first one.
+    fn inspector(&self) -> mpsc::Sender<InspectJob> {
+        self.inspector
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let (tx, rx) = mpsc::channel::<InspectJob>();
+                std::thread::spawn(move || inspect_loop(rx));
+                tx
+            })
+            .clone()
+    }
+
+    /// The channel to the worker that reads pictures, which starts with the first picture.
+    fn decoder(&self) -> mpsc::Sender<DecodeJob> {
+        self.decoder
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let (tx, rx) = mpsc::channel::<DecodeJob>();
+                std::thread::spawn(move || decode_loop(rx));
+                tx
+            })
+            .clone()
+    }
+
+    /// The search worker answered: the app takes it, and sends the next text waiting.
+    fn found(&self, id: u64, seq: u64, result: Result<find::Found, String>) {
+        self.run(|app| {
+            app.find_done(id, seq, result);
+            Vec::new()
+        });
+    }
+
+    /// The gap row of the conversation came into view: the next page of the gap is read. Not
+    /// inside the row's own creation, which happens while the window is being drawn.
+    fn load_gap(&self) {
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            shell.run(|app| {
+                let n = app.active();
+                app.fill_gap(n);
+                Vec::new()
+            });
+        });
+    }
+
+    /// A picture was read (or could not be): the app takes it.
+    fn decoded(&self, job: DecodeJob, result: Result<Picture, String>) {
+        self.run(|app| {
+            deliver_decoded(app, job, result);
+            Vec::new()
+        });
+    }
+
+    /// Ctrl+V: a worker looks at the clipboard for a picture, and the app hears if it found
+    /// one. Text on the clipboard is left to the message box, which pastes it itself.
+    fn paste_picture(&self) {
+        let (n, chat) = {
+            let app = self.app.borrow();
+            let n = app.active();
+            (n, app.ns(n).open.clone())
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        let root = self.app.borrow().paste_root();
+        std::thread::spawn(move || {
+            let result = paste_dir(root)
+                .and_then(|dir| clip::save_picture(&mut clip::System::default(), &dir, now_ms()));
+            let _ = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.run(|app| {
+                            app.clipboard_done(n, &chat, result);
+                            Vec::new()
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    /// The + button and Ctrl+O: the system's file dialog, opened from the event loop and not
+    /// from inside the click, since it waits for the user.
+    fn pick_files(&self) {
+        // No file dialog here: the one-line path box opens instead.
+        if !dialog::available() {
+            if let Some(win) = self.window.upgrade() {
+                win.set_path_open(true);
+            }
+            return;
+        }
+        // A second press before the timer ran, or while the dialog is open, would queue another.
+        if self.picking.replace(true) {
+            return;
+        }
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some(win) = shell.window.upgrade() else {
+                shell.picking.set(false);
+                return;
+            };
+            let paths = dialog::pick_files(&win);
+            shell.picking.set(false);
+            if !paths.is_empty() {
+                shell.run(|app| {
+                    app.attach_paths(paths);
+                    Vec::new()
+                });
+            }
+        });
+    }
+
+    /// A file is dragged over the window, leaves it, or is dropped on it. Handled as a focus
+    /// change is: the app learns it at once, inside the event, and the window is brought up to
+    /// date on the next turn of the loop. A file arrives as its own event each.
+    pub fn dragged(&self, drag: Drag) {
+        match self.app.try_borrow_mut() {
+            Ok(mut app) => apply_drag(&mut app, drag),
+            Err(_) => self.drags.borrow_mut().push(drag),
+        }
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let pending: Vec<Drag> = shell.drags.take();
+            shell.run(|app| {
+                for d in pending {
+                    apply_drag(app, d);
+                }
+                Vec::new()
+            });
+        });
+    }
+
+    /// Swaps the clipboard the window copies to (a test's fake).
+    #[cfg(test)]
+    pub fn set_clipboard(&self, clipboard: Box<dyn Clipboard>) {
+        *self.clipboard.borrow_mut() = clipboard;
+    }
+
+    fn send(&self, out: Out) {
+        for (n, cmd) in out {
+            let sent = self
+                .commands
+                .get(&n)
+                .is_some_and(|tx| tx.send(cmd.clone()).is_ok());
+            if !sent {
+                if let Ok(mut app) = self.app.try_borrow_mut() {
+                    app.command_undelivered(n, &cmd);
+                }
+            }
+        }
+    }
+
+    pub fn handle_batch(&self, batch: Vec<Event>) {
+        self.run(|app| {
+            batch
+                .into_iter()
+                .flat_map(|ev| app.handle_event(ev))
+                .collect()
+        });
+    }
+
+    fn on_tick(&self) {
+        let changed = self
+            .app
+            .try_borrow_mut()
+            .is_ok_and(|mut app| app.tick(now_ms()));
+        if changed {
+            self.run(|_| Vec::new());
+        }
+    }
+
+    fn on_deadline(&self) {
+        self.run(|app| app.fire_timers());
+    }
+
+    /// Asks whether the Windows session is locked or disconnected (a lock sends the window no
+    /// focus change) and tells the app when the answer changed. Only while the window has
+    /// focus: with no focus nothing is read anyway.
+    fn poll_away(&self) {
+        let focused = self.app.try_borrow().is_ok_and(|a| a.focused());
+        if !focused && !self.away_seen.get() {
+            return;
+        }
+        let now = away::is_away();
+        if now != self.away_seen.get() {
+            self.away_seen.set(now);
+            self.run(|app| {
+                app.set_away(now);
+                Vec::new()
+            });
+        }
+    }
+
+    /// A focus or size event of the window. The app learns it at once, inside the event, so
+    /// nothing queued behind it can read with the old answer; the window is brought up to date
+    /// on the next turn of the loop, not inside winit's event callback.
+    fn window_changed(&self, change: Change) {
+        let applied = self
+            .app
+            .try_borrow_mut()
+            .map(|mut app| apply_change(&mut app, change))
+            .is_ok();
+        if !applied {
+            self.pending.borrow_mut().push(change);
+        }
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let pending: Vec<Change> = shell.pending.take();
+            shell.run(|app| {
+                for c in pending {
+                    apply_change(app, c);
+                }
+                Vec::new()
+            });
+            if change == Change::Focus(true) {
+                shell.poll_away();
+                shell.system_motion.set(motion::system_animations());
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn set_focus(&self, focused: bool) {
+        self.run(|app| {
+            app.set_focus(focused);
+            Vec::new()
+        });
+    }
+
+    pub fn pick_net(&self, key: &str) {
+        if let Some(n) = Network::from_key(key) {
+            self.run(|app| {
+                app.set_active(n);
+                Vec::new()
+            });
+        }
+    }
+
+    pub fn pick_chat(&self, id: &str) {
+        self.run(|app| {
+            let n = app.active();
+            app.open_chat(n, id)
+        });
+    }
+
+    pub fn sign_in(&self, n: Network) {
+        self.run(|app| app.login(n));
+    }
+
+    fn wire(self: &Rc<Shell>, window: &MainWindow) {
+        macro_rules! on {
+            ($setter:ident, |$s:ident $(, $arg:ident)*| $body:expr) => {{
+                let weak = self.me.clone();
+                window.$setter(move |$($arg),*| {
+                    if let Some($s) = weak.upgrade() {
+                        $body
+                    }
+                });
+            }};
+        }
+        // A callback that acts on the app for the active network and sends what comes back.
+        macro_rules! act {
+            ($setter:ident, |$app:ident, $n:ident $(, $arg:ident)*| $body:expr) => {
+                on!($setter, |s $(, $arg)*| s.run(|$app| {
+                    let $n = $app.active();
+                    $body
+                }))
+            };
+        }
+        on!(on_net_picked, |s, key| s.pick_net(&key));
+        on!(on_chat_picked, |s, id| s.pick_chat(&id));
+        act!(on_send, |app, n, text| app.send(n, &text));
+        act!(on_draft_edited, |app, n, text| app.draft_edited(n, &text));
+        act!(on_older, |app, n| app.older(n));
+        on!(on_sign_in, |s| {
+            let n = s.app().active();
+            s.sign_in(n);
+        });
+        on!(on_link, |s, url| s.run(|app| {
+            app.ask_link(&url);
+            Vec::new()
+        }));
+
+        act!(on_message_action, |app, n, id, word| {
+            match MsgAction::from_word(&word) {
+                Some(a) => app.message_action(n, &id, a),
+                None => Vec::new(),
+            }
+        });
+        act!(on_message_react, |app, n, id, emoji| app
+            .react(n, &id, &emoji));
+        act!(on_file_clicked, |app, n, id, i| app.file_clicked(
+            n,
+            &id,
+            usize::try_from(i).unwrap_or(usize::MAX)
+        ));
+        act!(on_file_browser, |app, n, id, i| {
+            app.file_browser(n, &id, usize::try_from(i).unwrap_or(usize::MAX));
+            Vec::new()
+        });
+        act!(on_message_menu_requested, |app, n, id, x, y| {
+            app.message_menu_open(n, &id, x, y);
+            Vec::new()
+        });
+        on!(on_attach_pick, |s| s.pick_files());
+        on!(on_attach_path, |s, text| s.run(|app| {
+            app.attach_typed_path(&text);
+            Vec::new()
+        }));
+        on!(on_attach_remove, |s, i| s.run(|app| {
+            app.remove_card(usize::try_from(i).unwrap_or(usize::MAX));
+            Vec::new()
+        }));
+        on!(on_paste_requested, |s| s.paste_picture());
+        {
+            let weak = self.me.clone();
+            window.on_mention_backspace(move || {
+                let Some(s) = weak.upgrade() else {
+                    return false;
+                };
+                let took = Cell::new(false);
+                s.run(|app| {
+                    took.set(app.mention_backspace());
+                    Vec::new()
+                });
+                took.get()
+            });
+        }
+        act!(on_select_up, |app, n| {
+            app.select_newest(n);
+            Vec::new()
+        });
+        act!(on_select_move, |app, n, d| {
+            app.select_step(n, d as isize);
+            Vec::new()
+        });
+        act!(on_select_exit, |app, n| {
+            app.select_clear(n);
+            Vec::new()
+        });
+        act!(on_cancel_target, |app, n| {
+            app.cancel_target(n);
+            Vec::new()
+        });
+        on!(on_gap, |s| s.load_gap());
+        act!(on_draft_cursor_moved, |app, n, at| app
+            .draft_cursor(n, usize::try_from(at).unwrap_or(0)));
+        act!(on_members_toggle, |app, n| app.members_toggle(n));
+        act!(on_emoji_compose, |app, n| {
+            app.compose_emoji(n);
+            Vec::new()
+        });
+        on!(on_popup_move, |s, d| s.run(|app| {
+            app.popup_step(d as isize);
+            Vec::new()
+        }));
+        on!(on_popup_accept, |s| s.run(|app| app.popup_accept()));
+        on!(on_popup_pick, |s, i| s.run(|app| {
+            app.popup_pick(usize::try_from(i).unwrap_or(usize::MAX))
+        }));
+        on!(on_popup_close, |s| s.run(|app| {
+            app.popup_close();
+            Vec::new()
+        }));
+
+        on!(on_find_opened, |s| s.run(|app| {
+            app.find_open();
+            Vec::new()
+        }));
+        on!(on_find_query, |s, t| s.run(|app| {
+            app.find_query(&t);
+            Vec::new()
+        }));
+        on!(on_find_move, |s, d| s.run(|app| {
+            app.find_step(d as isize);
+            Vec::new()
+        }));
+        on!(on_find_accept, |s| s.run(|app| app.find_accept()));
+        on!(on_find_pick, |s, i| s.run(|app| {
+            app.find_pick(usize::try_from(i).unwrap_or(usize::MAX))
+        }));
+        on!(on_find_close, |s| s.run(|app| {
+            app.find_close();
+            Vec::new()
+        }));
+
+        on!(on_settings_toggle, |s| s.run(|app| {
+            let open = app.settings_open();
+            app.set_settings_open(!open);
+            Vec::new()
+        }));
+        on!(on_settings_page_picked, |s, title| s.run(|app| {
+            if let Some(p) = Page::from_title(&title) {
+                app.set_page(p);
+            }
+            Vec::new()
+        }));
+        on!(on_pref_changed, |s, id, v| s
+            .run(|app| app.set_pref(&id, &v)));
+        on!(on_teams_edited, |s, i, t| s.run(|app| {
+            app.teams_edited(usize::try_from(i).unwrap_or(usize::MAX), &t);
+            Vec::new()
+        }));
+        on!(on_teams_save, |s| s.run(|app| app.teams_save()));
+        on!(on_relay_copy, |s, key| s.run(|app| {
+            app.relay_copy(&key);
+            Vec::new()
+        }));
+        on!(on_relay_make, |s| s.run(|app| {
+            app.relay_make();
+            Vec::new()
+        }));
+        on!(on_relay_rotate, |s| s.run(|app| {
+            app.relay_rotate_ask();
+            Vec::new()
+        }));
+        on!(on_relay_check, |s| s.run(|app| {
+            app.relay_check();
+            Vec::new()
+        }));
+        on!(on_relay_restart, |s| s.run(|app| {
+            app.relay_restart();
+            Vec::new()
+        }));
+        on!(on_relay_done, |s| s.run(|app| {
+            app.relay_done();
+            Vec::new()
+        }));
+
+        on!(on_switcher_toggle, |s| s.run(|app| {
+            if app.switcher_open() {
+                app.switcher_close();
+            } else {
+                app.switcher_show();
+            }
+            Vec::new()
+        }));
+        on!(on_switcher_query, |s, t| s.run(|app| {
+            app.switcher_query(&t);
+            Vec::new()
+        }));
+        on!(on_switcher_move, |s, d| s.run(|app| {
+            app.switcher_step(d as isize);
+            Vec::new()
+        }));
+        on!(on_switcher_accept, |s| s.run(|app| app.switcher_accept()));
+        on!(on_switcher_pick, |s, i| s.run(|app| {
+            app.switcher_pick(usize::try_from(i).unwrap_or(usize::MAX))
+        }));
+        on!(on_switcher_close, |s| s.run(|app| {
+            app.switcher_close();
+            Vec::new()
+        }));
+
+        on!(on_picker_query, |s, t| s.run(|app| {
+            app.picker_query(&t);
+            Vec::new()
+        }));
+        on!(on_picker_step, |s, dx, dy| s.run(|app| {
+            app.picker_step(dx as isize, dy as isize);
+            Vec::new()
+        }));
+        on!(on_picker_accept, |s| s.run(|app| app.picker_accept()));
+        on!(on_picker_pick, |s, i| s.run(|app| {
+            app.picker_pick(usize::try_from(i).unwrap_or(usize::MAX))
+        }));
+        on!(on_picker_close, |s| s.run(|app| {
+            app.picker_close();
+            Vec::new()
+        }));
+
+        act!(on_menu_requested, |app, n, id, x, y| {
+            app.menu_open(n, &id, x, y);
+            Vec::new()
+        });
+        on!(on_menu_picked, |s, word| s.run(|app| app.menu_pick(&word)));
+        on!(on_menu_closed, |s| s.run(|app| {
+            app.menu_close();
+            Vec::new()
+        }));
+
+        on!(on_prompt_accepted, |s| s.run(|app| app.prompt_yes()));
+        on!(on_prompt_rejected, |s| s.run(|app| app.prompt_no()));
+
+        // Focus and minimising decide whether a chat counts as seen. Until winit says the
+        // window has focus it has none, so a read is never sent on a guess.
+        let weak = self.me.clone();
+        window.window().on_winit_window_event(move |_, ev| {
+            if let Some(shell) = weak.upgrade() {
+                if let Some(change) = winstate::change_of(ev) {
+                    shell.window_changed(change);
+                }
+                if let Some(drag) = winstate::drag_of(ev) {
+                    shell.dragged(drag);
+                }
+            }
+            EventResult::Propagate
+        });
+    }
+
+    // ---- the window ----
+
+    /// Sets the one timer to the earliest of the app's deadlines (or stops it).
+    fn arm(&self) {
+        let app = self.app.borrow();
+        let next = [
+            app.next_deadline(),
+            app.notice_deadline(),
+            app.relay_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        match next {
+            Some(at) => {
+                let wait = u64::try_from((at - now_ms()).max(1)).unwrap_or(1);
+                let weak = self.me.clone();
+                self.deadline.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(wait),
+                    move || {
+                        if let Some(s) = weak.upgrade() {
+                            s.on_deadline();
+                        }
+                    },
+                );
+            }
+            None => self.deadline.stop(),
+        }
+    }
+
+    /// Gives the window the theme and corner radius of the settings, and tells the app which
+    /// colours are on now (the system's, when the setting follows it).
+    fn sync_look(&self, win: &MainWindow) {
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
+        let motion = motion::enabled(app.settings().gui.motion, self.system_motion.get());
+        let look = (app.gui_theme(), app.settings().gui.radius, motion);
+        let mut shown = self.shown.borrow_mut();
+        if shown.look != Some(look) {
+            shown.look = Some(look);
+            let theme = win.global::<Theme>();
+            theme.set_mode(
+                match look.0 {
+                    GuiTheme::System => "system",
+                    GuiTheme::Dark => "dark",
+                    GuiTheme::Light => "light",
+                }
+                .into(),
+            );
+            theme.set_radius(f32::from(look.1));
+            theme.set_motion_on(look.2);
+        }
+        app.set_dark(win.global::<Theme>().get_dark());
+    }
+
+    /// Brings every property and model of the window up to date with the app.
+    pub fn refresh(&self) {
+        let Some(win) = self.window.upgrade() else {
+            return;
+        };
+        self.sync_look(&win);
+        let app = self.app.borrow();
+        let mut shown = self.shown.borrow_mut();
+        let (clock, fmt) = (app.clock(), app.fmt());
+        let active = app.active();
+        let ns = app.ns(active);
+
+        let tabs: Vec<TabView> = Network::ALL
+            .iter()
+            .map(|n| view::tab(&app.ns(*n).data, app.ns(*n).reconnecting()))
+            .collect();
+        let current = tabs.iter().find(|t| t.key == active.key()).cloned();
+        let teams_tab = tabs.iter().find(|t| t.key == Network::Teams.key()).cloned();
+        bind::sync(&self.tabs, &mut shown.tabs, tabs, bind::net_tab);
+        if let Some(t) = current {
+            win.set_net(bind::net_tab(&t));
+        }
+        win.set_active(active.key().into());
+        win.set_screen(app.screen().into());
+        win.set_banner(view::banner(&ns.data.status, ns.reconnecting()).into());
+
+        let media = &ns.media;
+        bind::sync(
+            &self.chats,
+            &mut shown.chats,
+            view::chat_items(&ns.data, &clock, fmt, app.show_hidden(), media),
+            |c| bind::chat_row(c, media),
+        );
+        let open = ns.open.clone().unwrap_or_default();
+        win.set_current(open.as_str().into());
+        let title = ns
+            .data
+            .chats
+            .iter()
+            .find(|c| c.id == open)
+            .map(|c| c.title.as_str());
+        win.set_chat_title(title.unwrap_or_default().into());
+        win.set_chat_subtitle(view::subtitle(&ns.data, &open).into());
+        win.set_typing(view::typing_line(&ns.data, &open).into());
+
+        // Another chat is another list: it is shown from its bottom, with nothing carried over.
+        let key = ns.open.clone().map(|id| (active, id));
+        let oldest = ns
+            .open
+            .as_ref()
+            .and_then(|id| ns.data.messages.get(id))
+            .and_then(|list| list.first())
+            .map(|m| m.id.clone());
+        if shown.messages_of != key {
+            shown.messages_of = key.clone();
+            shown.oldest = None;
+            shown.messages.clear();
+            shown.msg_sig = None;
+            self.cache.borrow_mut().clear();
+            self.messages.set_vec(Vec::new());
+        } else if shown.oldest.is_some() && shown.oldest != oldest {
+            win.set_anchoring(true);
+        }
+        shown.oldest = oldest;
+        // The rows are built again only when this chat's messages (or how they read) changed:
+        // a refresh also runs for every key press and every scroll step at the top.
+        let sig = MsgSig {
+            chat: key,
+            rev: ns.msgs_rev,
+            fmt,
+            day: clock.day(clock.now_ms),
+        };
+        if shown.msg_sig.as_ref() != Some(&sig) {
+            shown.msg_sig = Some(sig);
+            let look = Look {
+                clock: &clock,
+                fmt,
+                media,
+                inline: app.settings().media.inline_images,
+                max_bytes: app.settings().media.max_file_mb.saturating_mul(1024 * 1024),
+            };
+            let mut items = ns
+                .open
+                .as_deref()
+                .map(|id| {
+                    view::message_items(
+                        &ns.data,
+                        id,
+                        ns.new_before(),
+                        app.selected(active),
+                        &mut self.cache.borrow_mut(),
+                        &look,
+                    )
+                })
+                .unwrap_or_default();
+            if !items.is_empty() {
+                items.push(MsgItem {
+                    kind: Kind::Pad,
+                    ..MsgItem::default()
+                });
+            }
+            if let Some(id) = ns.fresh.as_deref() {
+                for m in items
+                    .iter_mut()
+                    .filter(|m| m.kind == Kind::Msg && m.id == id)
+                {
+                    m.fresh = true;
+                }
+            }
+            bind::sync(&self.messages, &mut shown.messages, items, |m| {
+                bind::msg_row(m, media)
+            });
+        }
+        bind::sync(
+            &self.attachments,
+            &mut shown.cards,
+            app.cards_view(),
+            bind::attachment,
+        );
+        win.set_chat_group(ns.open_is_group());
+        win.set_dropping(app.dropping());
+        win.set_drop_block(app.drop_text().into());
+        // The selected message's row, so a jump can find it before it is drawn.
+        let row = app.selected(active).and_then(|id| {
+            shown
+                .messages
+                .iter()
+                .position(|m| m.kind == Kind::Msg && m.id == id)
+        });
+        win.set_select_row(row.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1));
+        win.set_select_rows(i32::try_from(shown.messages.len()).unwrap_or(0));
+        win.set_selected(app.selected(active).unwrap_or_default().into());
+        win.set_select_dir(app.select_dir(active));
+        let (kind, name) = app.target_bar(active);
+        win.set_target(kind.into());
+        win.set_target_name(name.as_str().into());
+
+        if shown.draft_epoch != app.draft_epoch {
+            shown.draft_epoch = app.draft_epoch;
+            win.set_draft(ns.draft().into());
+        }
+        if shown.cursor_epoch != app.cursor_epoch {
+            shown.cursor_epoch = app.cursor_epoch;
+            win.set_draft_cursor(i32::try_from(app.box_cursor()).unwrap_or(0));
+            win.set_cursor_token(win.get_cursor_token().wrapping_add(1));
+        }
+        if shown.pin_epoch != app.pin_epoch {
+            shown.pin_epoch = app.pin_epoch;
+            win.set_pin_token(win.get_pin_token().wrapping_add(1));
+        }
+        if shown.focus_epoch != app.focus_epoch {
+            shown.focus_epoch = app.focus_epoch;
+            win.set_focus_token(win.get_focus_token().wrapping_add(1));
+        }
+
+        let (mode, reason) = match &ns.data.status {
+            Status::Qr { code } => {
+                if shown.qr_code != *code {
+                    shown.qr_code.clone_from(code);
+                    shown.qr = qr::image(code);
+                }
+                win.set_qr(shown.qr.clone());
+                ("qr", String::new())
+            }
+            Status::LoggingIn => ("waiting", String::new()),
+            Status::NeedsLogin { reason } => ("signin", reason.clone().unwrap_or_default()),
+            _ => ("signin", String::new()),
+        };
+        win.set_signin_mode(mode.into());
+        win.set_signin_reason(reason.into());
+
+        match app.notice() {
+            Some(n) => {
+                let text = if n.network == active {
+                    n.text.clone()
+                } else {
+                    format!("{}: {}", n.network.label(), n.text)
+                };
+                win.set_notice(text.into());
+                win.set_notice_error(n.is_error);
+                win.set_notice_visible(true);
+            }
+            None => win.set_notice_visible(false),
+        }
+
+        // Settings.
+        win.set_settings_open(app.settings_open());
+        if app.settings_open() {
+            win.set_settings_page(app.page().title().into());
+            let rows: Vec<PrefItem> = app
+                .page_rows()
+                .into_iter()
+                .map(|row| PrefItem {
+                    error: app.pref_error(row.id).to_string(),
+                    row,
+                })
+                .collect();
+            bind::sync(&self.prefs, &mut shown.prefs, rows, bind::pref_row);
+            win.set_teams(bind::teams_form(&app.teams_view()));
+            let relay = app.relay_view();
+            win.set_relay(bind::relay_info(&relay));
+            bind::sync(
+                &self.relay_lines,
+                &mut shown.relay_lines,
+                relay.lines,
+                bind::relay_line,
+            );
+            if let Some(t) = &teams_tab {
+                win.set_teams_status(view::account_word(t.status).into());
+                win.set_teams_tone(t.tone.word().into());
+            }
+            let about = app.about_lines();
+            if shown.about != about {
+                self.about
+                    .set_vec(about.iter().map(bind::about_line).collect::<Vec<_>>());
+                shown.about = about;
+            }
+        }
+
+        // The switcher, the emoji picker, the chat menu and the question.
+        win.set_switcher_open(app.switcher_open());
+        if app.switcher_open() {
+            bind::sync(&self.switch, &mut shown.switch, app.switcher_rows(), |r| {
+                bind::switch_row(r, r.net.map(|n| &app.ns(n).media))
+            });
+        }
+        match app.picker_view() {
+            Some(p) => {
+                bind::sync(
+                    &self.picker_recent,
+                    &mut shown.picker_recent,
+                    p.recent,
+                    bind::emoji_row,
+                );
+                bind::sync(
+                    &self.picker_rest,
+                    &mut shown.picker_rest,
+                    p.rest,
+                    bind::emoji_row,
+                );
+                win.set_picker_heading(p.heading.into());
+                win.set_picker_name(p.name.as_str().into());
+                win.set_picker_open(true);
+            }
+            None => win.set_picker_open(false),
+        }
+        match app.popup_view() {
+            Some(p) => {
+                bind::sync(&self.popup, &mut shown.popup, p.rows, bind::popup_row);
+                win.set_popup_title(p.title.into());
+                win.set_popup_open(true);
+            }
+            None => win.set_popup_open(false),
+        }
+        match app.members_view(active) {
+            Some(v) => {
+                bind::sync(&self.members, &mut shown.members, v.rows, |m| {
+                    bind::member_row(m, media)
+                });
+                win.set_members_state(v.state.into());
+                win.set_members_note(v.note.as_str().into());
+                win.set_members_count(i32::try_from(v.count).unwrap_or(i32::MAX));
+                win.set_members_open(true);
+            }
+            None => win.set_members_open(false),
+        }
+        match app.find_view() {
+            Some(v) => {
+                bind::sync(&self.find, &mut shown.find, v.rows, bind::find_row);
+                win.set_find_state(v.state.into());
+                win.set_find_note(v.note.as_str().into());
+                win.set_find_open(true);
+            }
+            None => win.set_find_open(false),
+        }
+        match app.menu_view() {
+            Some((x, y, rows)) => {
+                bind::sync(&self.menu, &mut shown.menu, rows, bind::menu_row);
+                win.set_menu_x(x);
+                win.set_menu_y(y);
+                win.set_menu_label(app.menu_label().into());
+                win.set_menu_open(true);
+            }
+            None => win.set_menu_open(false),
+        }
+        match app.prompt_view() {
+            Some(p) => {
+                win.set_prompt_title(p.title.as_str().into());
+                win.set_prompt_body(p.body.as_str().into());
+                win.set_prompt_yes(p.yes.into());
+                win.set_prompt_open(true);
+            }
+            None => win.set_prompt_open(false),
+        }
+    }
+}
+
+/// Runs one search query on a thread of its own and hands the answer to the window thread. A
+/// bug in the search is an answer too, not silence.
+fn spawn_find(job: find::Job) {
+    std::thread::spawn(move || {
+        let (id, seq) = (job.id, job.seq);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+            .unwrap_or_else(|_| {
+                log::error("gui", "the search worker panicked");
+                Err("The search stopped: type again to retry.".to_string())
+            });
+        let _ = slint::invoke_from_event_loop(move || {
+            SHELL.with(|s| {
+                if let Some(shell) = s.borrow().clone() {
+                    shell.found(id, seq, result);
+                }
+            });
+        });
+    });
+}
+
+/// Where a pasted picture is saved: the demo's own folder when it has one, else the data
+/// folder's `tmp`.
+fn paste_dir(root: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    match root {
+        Some(dir) => {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create temp folder {}: {e}", dir.display()))?;
+            Ok(dir)
+        }
+        None => chatcli_core::media::temp_dir(),
+    }
+}
+
+/// Hands files to their app one at a time on a thread of its own and tells the window how each
+/// went. The demo has no real files: it only says so.
+fn spawn_opens(jobs: Vec<OpenJob>, demo: bool) {
+    std::thread::spawn(move || {
+        for job in jobs {
+            let result = if demo {
+                Ok(())
+            } else {
+                chatcli_core::open::open_file(&job.path)
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.run(|app| {
+                            app.open_done(&job, result);
+                            if demo {
+                                app.push_notice(
+                                    job.network,
+                                    "Demo: a real run opens that file in its app.",
+                                    false,
+                                );
+                            }
+                            Vec::new()
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Looks at the chosen files in the order they came and hands each batch of cards to the window
+/// thread. A path on a drive that is not there can take as long as the network does to give up:
+/// only this thread waits.
+fn inspect_loop(jobs: mpsc::Receiver<InspectJob>) {
+    for job in jobs {
+        let cards = crate::attach::cards_for(&job.paths);
+        let delivered = slint::invoke_from_event_loop(move || {
+            SHELL.with(|s| {
+                if let Some(shell) = s.borrow().clone() {
+                    shell.run(|app| {
+                        app.cards_ready(job, cards);
+                        Vec::new()
+                    });
+                }
+            });
+        });
+        if delivered.is_err() {
+            break;
+        }
+    }
+}
+
+/// What a drag over the window does to the app.
+fn apply_drag(app: &mut GuiApp, drag: Drag) {
+    match drag {
+        Drag::Over(path) => app.hover_file(path),
+        Drag::Left => app.hover_end(),
+        Drag::Dropped(path) => app.drop_file(path),
+    }
+}
+
+/// A finished picture goes to what asked for it.
+fn deliver_decoded(app: &mut GuiApp, job: DecodeJob, result: Result<Picture, String>) {
+    match job.what {
+        Decode::Thumb(key) => app.thumb_ready(job.network, key, result),
+        Decode::Photo(person) => app.photo_ready(job.network, person, result),
+    }
+}
+
+/// Reads pictures one at a time (a 25-megapixel one holds about 100 MB while it is decoded, so
+/// two together would double that) and sends each result to the window thread. A decoder bug
+/// on a hostile file is an answer, not silence.
+fn decode_loop(jobs: mpsc::Receiver<DecodeJob>) {
+    for job in jobs {
+        let result = std::panic::catch_unwind(|| match &job.what {
+            Decode::Thumb(_) => pics::decode(
+                &job.path,
+                job.max_bytes,
+                pics::THUMB_MAX_W,
+                pics::THUMB_MAX_H,
+            ),
+            Decode::Photo(_) => {
+                pics::decode(&job.path, job.max_bytes, pics::AVATAR_PX, pics::AVATAR_PX)
+            }
+        })
+        .unwrap_or_else(|_| {
+            log::error("gui", "the picture worker panicked on a file");
+            Err("PREVIEW FAILED - the picture worker stopped".to_string())
+        });
+        let delivered = slint::invoke_from_event_loop(move || {
+            SHELL.with(|s| {
+                if let Some(shell) = s.borrow().clone() {
+                    shell.decoded(job, result);
+                }
+            });
+        });
+        if delivered.is_err() {
+            break;
+        }
+    }
+}
+
+/// What a window event does to the app's idea of focus and minimising.
+fn apply_change(app: &mut GuiApp, change: Change) {
+    match change {
+        Change::Focus(f) => app.set_focus(f),
+        Change::Minimised(m) => app.set_minimized(m),
+    }
+}
+
+/// How the window ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The window was closed.
+    Closed,
+    /// "Restart now": stop everything and start the window again.
+    Restart,
+}
+
+/// Builds the window on a session's parts and runs it until it closes.
+pub fn run(
+    ctx: UiCtx,
+    events: EventRx,
+    commands: HashMap<Network, CommandTx>,
+) -> Result<Exit, String> {
+    let window = MainWindow::new().map_err(|e| format!("cannot open the window: {e}"))?;
+    let app = GuiApp::from_ctx(&ctx, now_ms());
+    let shell = Shell::new(&window, app, commands);
+    shell.start(&window, events);
+    // The screenshot walk signs in to the demo's Teams and opens a demo chat: only ever there.
+    if ctx.demo {
+        if let Some(prefix) = std::env::var_os("CHATCLI_GUI_SHOT") {
+            crate::shot::start(&window, &shell, prefix.into());
+        }
+    }
+    window.run().map_err(|e| {
+        let text = format!("the window stopped: {e}");
+        log::error("gui", &text);
+        text
+    })?;
+    Ok(if shell.restart.get() {
+        Exit::Restart
+    } else {
+        Exit::Closed
+    })
+}
