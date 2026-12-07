@@ -47,14 +47,14 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --release --locked -p chatcli
+        run: cargo build --release --locked -p chatcli -p chatcli-gui
       - name: Package
         env:
           TAG: ${{ github.ref_name }}
         run: |
           name="chatcli-${TAG}-x86_64-pc-windows-msvc"
           mkdir "$name"
-          cp target/release/chatcli.exe README.md LICENSE "$name/"
+          cp target/release/chatcli.exe target/release/chatcli-gui.exe README.md LICENSE "$name/"
           7z a -tzip "$name.zip" "$name"
           sha256sum "$name.zip" > "$name.zip.sha256"
           cat "$name.zip.sha256"

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - Window app: motion. Hover and press fade, popups, menus and dialogs fade in with a small rise, the members panel slides in, the message toolbar fades on hover, the reply bar and file cards grow in, the chosen option of a setting slides, a new message fades in (a history load never does), and a jump to a message or to the present scrolls when it is short. Quick (100 to 150 ms), never on navigation, and nothing runs while the window is at rest. New `[gui] motion = "system" | "on" | "off"` (Settings > Appearance): `system` follows Windows "Animation effects"; `off` makes every animation instant. The mouse wheel's own smoothing is Slint's and follows the Windows setting only.
@@ -138,5 +140,6 @@ First release. Early: it works day to day, with rough edges.
 - `store.db` is plain, unencrypted SQLite.
 - The executable is not code-signed.
 
-[Unreleased]: https://github.com/Page011/chatCLI/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Page011/chatCLI/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Page011/chatCLI/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Page011/chatCLI/releases/tag/v0.1.0
