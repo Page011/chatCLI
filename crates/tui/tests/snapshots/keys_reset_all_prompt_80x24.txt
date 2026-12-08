@@ -2,7 +2,7 @@
 ┌ Settings ──────┐╔ Keys - Message selection ══════════════════════════════════╗
 │Appearance      │║React               e                                       ║
 │Layout          │║Edit                c                                       ║
-│Notifications   │║Delete              x, d                                    ║
+│Notifications   │║Delete              x, d, Delete                            ║
 │Media           │║Open link           u                                       ║
 │Teams           │║Open media          o                                       ║
 │WhatsApp        │║View image          v                                       ║

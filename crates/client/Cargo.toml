@@ -8,6 +8,9 @@ license.workspace = true
 
 [dependencies]
 chatcli-core.workspace = true
+# Key chords are crossterm's key types: the terminal reads them as they come, the window app
+# converts its key events to them, so both read one keymap.
+crossterm.workspace = true
 # The demo backend draws its sample pictures (same spec as core, built once).
 image.workspace = true
 tokio.workspace = true

@@ -532,7 +532,6 @@ component MessageInput inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
     // Esc is this box's while a reply or an edit is waiting in it; otherwise it goes on up.
-    in property <bool> can-escape;
     // A list (@name or :shortcode) is open above the box: it takes Up, Down, Tab, Enter and Esc.
     in property <bool> popup-open;
     callback submit();
@@ -547,7 +546,9 @@ component MessageInput inherits Rectangle {
     callback mention-backspace() -> bool;
     // Up in an empty box: select the newest message.
     callback up();
-    callback escape();
+    // A key of the keymap that does not edit text (Esc, Tab, the emoji picker): true when the
+    // app used it. Every other key is the box's own.
+    callback key(string, bool, bool, bool) -> bool;
     // Ctrl+V or Shift+Insert: the window looks at the clipboard for a picture; the box pastes
     // text itself.
     callback paste();
@@ -590,8 +591,7 @@ component MessageInput inherits Rectangle {
                     root.up();
                     return accept;
                 }
-                if (e.text == Key.Escape && root.can-escape) {
-                    root.escape();
+                if (self.preedit-text == "" && root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
                     return accept;
                 }
                 if ((e.text == "v" && e.modifiers.control) || (e.text == Key.Insert && e.modifiers.shift)) {
@@ -690,6 +690,8 @@ export component Conversation inherits Rectangle {
     in property <int> select-dir;
     // Bumped when the message box should take the focus back.
     in property <int> focus-token;
+    // The chat list has the keys: nothing here takes the focus.
+    in property <bool> list-keys;
     in-out property <string> draft;
     // Rust bumps this to say "show the newest message" (a chat was opened, or you sent one).
     in property <int> pin-token;
@@ -730,8 +732,6 @@ export component Conversation inherits Rectangle {
     callback paste();
     callback mention-backspace() -> bool;
     callback select-up();
-    callback select-move(int);
-    callback select-exit();
     callback cancel-target();
     callback find();
     callback members();
@@ -742,11 +742,15 @@ export component Conversation inherits Rectangle {
     callback popup-pick(int);
     callback popup-close();
     callback cursor(int);
+    // A key where the keymap is read ("select" or "composer"), Slint's text, Ctrl, Alt, Shift:
+    // true when the app used it.
+    callback key(string, string, bool, bool, bool) -> bool;
     // The id of the message under the pointer ("" when none). The window uses it for nothing;
     // the tests read it.
     out property <string> hovered-id;
-    init => { input.focus-input(); }
+    init => { if (!root.list-keys) { input.focus-input(); } }
     function refocus() {
+        if (root.list-keys) { return; }
         if (root.selected != "") { sel.focus(); } else { input.focus-input(); }
     }
     // True once the selected row is in view.
@@ -813,7 +817,7 @@ export component Conversation inherits Rectangle {
             list.content-y -= top + height - list.absolute-position.y - list.visible-height;
         }
     }
-    // Takes the arrow keys, R, E, C and X while a message is selected. Not around the message
+    // Takes the keymap's selection keys while a message is selected. Not around the message
     // box: whatever the box does not use would reach it.
     sel := FocusScope {
         width: 0px;
@@ -821,14 +825,7 @@ export component Conversation inherits Rectangle {
         enabled: root.selected != "";
         key-pressed(e) => {
             if (root.selected == "") { return reject; }
-            if (e.text == Key.UpArrow) { root.select-move(-1); return accept; }
-            if (e.text == Key.DownArrow) { root.select-move(1); return accept; }
-            if (e.text == Key.Escape || e.text == "i") { root.select-exit(); return accept; }
-            if (e.text == "r") { root.action(root.selected, "reply"); return accept; }
-            if (e.text == "e") { root.action(root.selected, "react"); return accept; }
-            if (e.text == "c") { root.action(root.selected, "edit"); return accept; }
-            if (e.text == "x" || e.text == Key.Delete) { root.action(root.selected, "delete"); return accept; }
-            if (e.text == "y") { root.action(root.selected, "copy"); return accept; }
+            if (root.key("select", e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) { return accept; }
             reject
         }
     }
@@ -1037,7 +1034,6 @@ export component Conversation inherits Rectangle {
                             horizontal-stretch: 1;
                             text <=> root.draft;
                             placeholder: root.target == "edit" ? "Edit your message" : "Message " + root.title;
-                            can-escape: root.target != "";
                             popup-open: root.popup-open;
                             popup-move(d) => { root.popup-move(d); }
                             popup-accept => { root.popup-accept(); }
@@ -1046,7 +1042,7 @@ export component Conversation inherits Rectangle {
                             submit => { root.send(self.text); }
                             edited(t) => { root.draft-edited(t); }
                             up => { root.select-up(); }
-                            escape => { root.cancel-target(); }
+                            key(t, ctrl, alt, shift) => { return root.key("composer", t, ctrl, alt, shift); }
                             paste => { root.paste(); }
                             mention-backspace => { return root.mention-backspace(); }
                         }

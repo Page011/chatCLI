@@ -1,4 +1,5 @@
-//! The whole client on the demo backends, in a window with no screen: sign in, open a chat,
+//! The whole client on the demo backends, in a window with no screen: sign in, move through
+//! the chat list, the message box and a selection with the terminal's keys, open a chat,
 //! read it only once the window has focus, send a message, then reply to it, react (and take
 //! the reaction back), edit and delete it (after the question), open and close the settings, and
 //! use the quick switcher. Then pictures and files: a picture loads and shows as a thumbnail,
@@ -39,6 +40,13 @@ const RELAY_URL: &str = "https://relay.example.dev";
 enum Phase {
     SignIn,
     WaitChats,
+    // The terminal's keys: the list, the box, a selection and back, with no chat read.
+    KeysDown,
+    KeysBox,
+    KeysHistory,
+    KeysBack,
+    KeysBackAgain,
+    KeysClose,
     WaitHistory,
     Unfocused,
     WaitRead,
@@ -285,6 +293,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                 let _ = slint::quit_event_loop();
             };
             let rows = || win.get_messages().iter().collect::<Vec<_>>();
+            let chat_at = |i: usize| {
+                shell
+                    .app()
+                    .ns(Network::Teams)
+                    .data
+                    .chats
+                    .get(i)
+                    .map(|c| c.id.clone())
+            };
             // A step that needs the screen to settle first.
             let waited = |ms: u64| since.get().elapsed() >= Duration::from_millis(ms);
             let timed_out = |s: u64| since.get().elapsed() > Duration::from_secs(s);
@@ -313,6 +330,95 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                             "the chat starts with 2 unread, not {}",
                             unread(&shell)
                         ));
+                    }
+                    // The list holds the keys from the start: j j shows the second chat.
+                    if !win.get_list_keys() {
+                        return fail("the list does not hold the keys at the start".into());
+                    }
+                    type_text(&win, "jj");
+                    go(Phase::KeysDown);
+                }
+                Phase::KeysDown => {
+                    if !waited(100) {
+                        return;
+                    }
+                    if shell.app().ns(Network::Teams).open != chat_at(1) {
+                        return fail("j j did not show the second chat".into());
+                    }
+                    if !win.get_list_keys() {
+                        return fail("moving in the list gave the keys away".into());
+                    }
+                    type_text(&win, "i");
+                    go(Phase::KeysBox);
+                }
+                Phase::KeysBox => {
+                    if !waited(100) {
+                        return;
+                    }
+                    if win.get_list_keys() {
+                        return fail("i left the keys on the list".into());
+                    }
+                    type_text(&win, "hey");
+                    if win.get_draft() != "hey" {
+                        return fail(format!("typing after i: {:?}", win.get_draft()));
+                    }
+                    for _ in 0..3 {
+                        key(&win, Key::Backspace);
+                    }
+                    go(Phase::KeysHistory);
+                }
+                Phase::KeysHistory => {
+                    let held = shell
+                        .app()
+                        .ns(Network::Teams)
+                        .data
+                        .messages
+                        .get(&chat_at(1).unwrap_or_default())
+                        .map_or(0, Vec::len);
+                    if held == 0 {
+                        return;
+                    }
+                    if !win.get_draft().is_empty() {
+                        return fail("Backspace did not empty the box".into());
+                    }
+                    key(&win, Key::Escape);
+                    go(Phase::KeysBack);
+                }
+                Phase::KeysBack => {
+                    if !waited(100) {
+                        return;
+                    }
+                    if win.get_selected().is_empty() {
+                        return fail("Esc in the box did not select the newest message".into());
+                    }
+                    key(&win, Key::Escape);
+                    go(Phase::KeysBackAgain);
+                }
+                Phase::KeysBackAgain => {
+                    if !waited(100) {
+                        return;
+                    }
+                    if !win.get_selected().is_empty() || !win.get_list_keys() {
+                        return fail("Esc in a selection did not go back to the list".into());
+                    }
+                    type_text(&win, "k");
+                    if shell.app().ns(Network::Teams).open != chat_at(0) {
+                        return fail("k in the list did not show the first chat".into());
+                    }
+                    // Esc in the list closes the chat: the steps below open theirs afresh.
+                    key(&win, Key::Escape);
+                    go(Phase::KeysClose);
+                }
+                Phase::KeysClose => {
+                    if !waited(100) {
+                        return;
+                    }
+                    if shell.app().ns(Network::Teams).open.is_some() || win.get_screen() != "empty"
+                    {
+                        return fail("Esc in the list did not close the chat".into());
+                    }
+                    if unread(&shell) != 2 {
+                        return fail("the keys read a chat in an unfocused window".into());
                     }
                     shell.pick_chat(CHAT);
                     go(Phase::WaitHistory);

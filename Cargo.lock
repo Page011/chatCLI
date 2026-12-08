@@ -965,6 +965,7 @@ name = "chatcli-client"
 version = "0.2.0"
 dependencies = [
  "chatcli-core",
+ "crossterm",
  "image",
  "tokio",
  "unicode-segmentation",

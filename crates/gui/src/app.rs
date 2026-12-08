@@ -15,6 +15,7 @@ use std::sync::Arc;
 use chatcli_core::config::{Config, TeamsField};
 
 use chatcli_client::history::{clean_message, upsert_message};
+use chatcli_client::keymap::{Context, KeyChord, Keymap};
 use chatcli_client::notify::{self, Admit, Arrived, Fold, Verdict};
 use chatcli_client::reader::Reader;
 use chatcli_client::state::{NetData, MEMBERS_MAX};
@@ -24,7 +25,7 @@ use chatcli_core::model::{
     ChatKind, ChatMessage, Command, Event, MessageState, Network, PersonRef, Status,
 };
 use chatcli_core::runtime::{Notifier, StartupNotice, Toast, UiCtx};
-use chatcli_core::settings::Settings;
+use chatcli_core::settings::{Settings, Severity};
 use chatcli_core::store::Store;
 use chatcli_core::{limits, log};
 
@@ -39,12 +40,14 @@ use crate::view;
 
 mod chatlist;
 mod finder;
+mod keys;
 mod media;
 mod message;
 mod popups;
 mod relay;
 mod settings;
 
+pub use keys::{chord, context, KeyLine};
 pub use media::{CardItem, Decode, DecodeJob, InspectJob, OpenJob};
 pub use message::MsgAction;
 pub use relay::RelayView;
@@ -262,6 +265,13 @@ pub struct GuiApp {
     recents: Vec<String>,
     menu: Option<ChatMenu>,
     switcher: Option<SwitcherState>,
+    /// The terminal app's keys with the user's `[keys]` over them: one keymap for both apps.
+    keys: Keymap,
+    /// The first key of a two-key sequence, held in the context it was typed in until the next.
+    held: Option<(Context, KeyChord)>,
+    /// The keyboard is on the chat list (moving through it previews chats) rather than on the
+    /// conversation.
+    list_keys: bool,
     /// Chats opened lately, newest first, for the switcher.
     recent_chats: Vec<(Network, String)>,
     show_hidden: bool,
@@ -313,6 +323,7 @@ impl GuiApp {
             .and_then(|s| s.meta(LAST_TAB).ok().flatten())
             .and_then(|k| Network::from_key(&k))
             .unwrap_or(Network::Teams);
+        let keys = Keymap::build(&settings.keys).0;
         GuiApp {
             nets: Network::ALL.map(|n| NetState::new(n, now_ms)),
             active,
@@ -344,6 +355,10 @@ impl GuiApp {
             recents: Vec::new(),
             menu: None,
             switcher: None,
+            keys,
+            held: None,
+            // No chat is open at the start: the keys move through the list.
+            list_keys: true,
             recent_chats: Vec::new(),
             show_hidden: false,
             dark: true,
@@ -405,6 +420,10 @@ impl GuiApp {
             });
         for StartupNotice { text, is_error } in &ctx.startup_notices {
             app.push_notice(app.active, text, *is_error);
+        }
+        // Bindings the keymap refused (the terminal app reports the same ones its own way).
+        for p in Keymap::build(&ctx.settings.keys).1 {
+            app.push_notice(app.active, &p.text(), p.severity == Severity::Error);
         }
         app
     }
@@ -529,6 +548,10 @@ impl GuiApp {
         self.active = n;
         self.settings_open = false;
         self.popup = None;
+        // A tab with no chat open has nothing but its list for the keys.
+        if self.ns(n).open.is_none() {
+            self.set_list_keys(true);
+        }
         self.draft_epoch += 1;
         self.pin_epoch += 1;
         self.sync_read_timers();
@@ -913,8 +936,16 @@ impl GuiApp {
     // ---- what the user does ----
 
     /// A click on a chat: it opens in the pane, the backend is asked for it once, and it is
-    /// read when the pane can be seen.
+    /// read when the pane can be seen. The keyboard goes to the conversation.
     pub fn open_chat(&mut self, n: Network, id: &str) -> Out {
+        self.set_list_keys(false);
+        self.show_chat(n, id, true)
+    }
+
+    /// Puts a chat in the pane. `commit` false is a preview from the chat list's keys: the
+    /// reader asks the backend for it once the keys rest and counts it read after a while on
+    /// screen, as in the terminal app.
+    fn show_chat(&mut self, n: Network, id: &str, commit: bool) -> Out {
         let now = self.now_ms;
         let visible = self.visible(n);
         let first_open = self.ns(n).open.as_deref() != Some(id);
@@ -954,16 +985,19 @@ impl GuiApp {
             self.popup = None;
             self.popup_closed = false;
         }
-        let ns = self.ns_mut(n);
-        let mut out: Out = ns.reader.commit(id).map(|c| (n, c)).into_iter().collect();
-        if visible {
-            // Only when something is unread: opening a read chat costs no call.
-            if ns.data.has_unread(id) {
-                out.push((n, ns.data.mark_read(id)));
+        let mut out: Out = Vec::new();
+        if commit {
+            let ns = self.ns_mut(n);
+            out.extend(ns.reader.commit(id).map(|c| (n, c)));
+            if visible {
+                // Only when something is unread: opening a read chat costs no call.
+                if ns.data.has_unread(id) {
+                    out.push((n, ns.data.mark_read(id)));
+                }
+            } else {
+                // Not on screen: nothing was read. It counts as read 2 s after it is shown.
+                ns.reader.previewing = true;
             }
-        } else {
-            // Not on screen: nothing was read. It counts as read 2 s after it is shown.
-            ns.reader.previewing = true;
         }
         // The members panel stays open from chat to chat: this group's members are asked for.
         if first_open && self.members_open {

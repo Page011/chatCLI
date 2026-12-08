@@ -1,12 +1,12 @@
 import { Theme } from "theme.slint";
-import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow } from "data.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay } from "conversation.slint";
 import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, MembersPanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, PopupRow, MemberRow, FindRow }
+export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -61,8 +61,13 @@ export component MainWindow inherits Window {
     in property <string> typing;
     in-out property <string> draft;
     in property <int> pin-token;
-    // Bumped when the message box should take the focus back (something closed).
+    // Bumped when the message box should take the focus back (something closed), or the keys
+    // move between the chat list and the conversation.
     in property <int> focus-token;
+    // The keys are on the chat list (it previews chats as they move), not the conversation.
+    in property <bool> list-keys;
+    // The open chat's row in the list (headings count), so moving keeps it in view; -1 none.
+    in property <int> current-row: -1;
     // The reply or edit waiting in the message box, and the message the keyboard is on.
     in property <string> target;
     in property <string> target-name;
@@ -100,6 +105,7 @@ export component MainWindow inherits Window {
     in property <RelayInfo> relay;
     in property <[RelayLine]> relay-lines;
     in property <[AboutLine]> about;
+    in property <[KeyLine]> key-lines;
 
     in property <bool> switcher-open;
     in property <[SwitchRow]> switch-rows;
@@ -144,6 +150,11 @@ export component MainWindow inherits Window {
 
     callback net-picked(string);
     callback chat-picked(string);
+    // A key where the keymap is read: "list", "select" or "composer", Slint's text for the key,
+    // Ctrl, Alt, Shift. True when the app did something with it.
+    callback key(string, string, bool, bool, bool) -> bool;
+    // A click took the keys from the chat list.
+    callback keys-left();
     callback send(string);
     callback draft-edited(string);
     callback older();
@@ -160,8 +171,6 @@ export component MainWindow inherits Window {
     callback paste-requested();
     callback mention-backspace() -> bool;
     callback select-up();
-    callback select-move(int);
-    callback select-exit();
     callback cancel-target();
     callback gap();
     callback draft-cursor-moved(int);
@@ -214,11 +223,12 @@ export component MainWindow inherits Window {
     // Keys that belong to the window (Esc, Ctrl+K, F2, Ctrl+S, Enter to sign in) reach this when
     // no text box has the focus, or when the one that has it does not use them. A text box takes
     // the focus when its pane appears; when no text box is on screen this holds it.
+    // While the chat list has the keys, it holds the focus itself.
     function hold-keys() { keys.focus(); }
-    init => { root.hold-keys(); }
-    changed screen => { if (self.screen != "chat") { root.hold-keys(); } }
-    changed settings-open => { if (self.settings-open || root.screen != "chat") { root.hold-keys(); } }
-    changed focus-token => { if (root.screen != "chat" || root.settings-open) { root.hold-keys(); } }
+    init => { if (!root.list-keys) { root.hold-keys(); } }
+    changed screen => { if (self.screen != "chat" && !root.list-keys) { root.hold-keys(); } }
+    changed settings-open => { if (self.settings-open || (root.screen != "chat" && !root.list-keys)) { root.hold-keys(); } }
+    changed focus-token => { if (root.settings-open || (root.screen != "chat" && !root.list-keys)) { root.hold-keys(); } }
 
     keys := FocusScope {
         key-pressed(e) => {
@@ -279,6 +289,7 @@ export component MainWindow inherits Window {
                 relay: root.relay;
                 relay-lines: root.relay-lines;
                 about: root.about;
+                key-lines: root.key-lines;
                 page-picked(p) => { root.settings-page-picked(p); }
                 pref-changed(id, v) => { root.pref-changed(id, v); }
                 teams-edited(i, t) => { root.teams-edited(i, t); }
@@ -295,6 +306,11 @@ export component MainWindow inherits Window {
                 net: root.net;
                 chats: root.screen == "signin" ? [] : root.chats;
                 current: root.current;
+                current-row: root.current-row;
+                keys-on: root.list-keys;
+                focus-token: root.focus-token;
+                key(t, ctrl, alt, shift) => { return root.key("list", t, ctrl, alt, shift); }
+                keys-left => { root.keys-left(); }
                 empty-text: root.screen == "signin" ? "Sign in to see your chats." : "No chats yet.";
                 can-search: root.screen != "signin";
                 picked(id) => { root.chat-picked(id); }
@@ -340,6 +356,8 @@ export component MainWindow inherits Window {
                         selected: root.selected;
                         select-dir: root.select-dir;
                         focus-token: root.focus-token;
+                        list-keys: root.list-keys;
+                        key(c, t, ctrl, alt, shift) => { return root.key(c, t, ctrl, alt, shift); }
                         draft <=> root.draft;
                         attachments: root.attachments;
                         dropping: root.dropping;
@@ -362,8 +380,6 @@ export component MainWindow inherits Window {
                         paste => { root.paste-requested(); }
                         mention-backspace => { return root.mention-backspace(); }
                         select-up => { root.select-up(); }
-                        select-move(d) => { root.select-move(d); }
-                        select-exit => { root.select-exit(); }
                         cancel-target => { root.cancel-target(); }
                         gap => { root.gap(); }
                         cursor(at) => { root.draft-cursor-moved(at); }

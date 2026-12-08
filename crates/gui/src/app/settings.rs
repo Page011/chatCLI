@@ -167,6 +167,8 @@ impl GuiApp {
             || self.settings.whatsapp != new.whatsapp
             || self.settings.media != new.media;
         self.settings = Arc::new(new);
+        // The file was read again: `[keys]` edited by hand since the start apply too.
+        self.keys = chatcli_client::keymap::Keymap::build(&self.settings.keys).0;
         // Times and the rows' words follow the layout settings.
         for ns in &mut self.nets {
             ns.msgs_rev += 1;

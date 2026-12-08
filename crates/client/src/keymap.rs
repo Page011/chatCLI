@@ -7,12 +7,17 @@
 //! Typed characters, Backspace and the mouse are not actions: the app handles them itself in
 //! the contexts that take text (`Context::types_text`).
 //!
+//! Both front ends read this keymap: the terminal app with crossterm's events, the window app
+//! after converting its own key events (`chatcli-gui`, `app/keys.rs`).
+//!
 //! Terminals: Windows consoles report Shift and Alt combinations differently from Unix ones.
 //! A chord is normalised (see `KeyChord::new`) so `G`, `shift+g` and Shift+G arriving as
 //! `Char('g')` + SHIFT all compare equal.
 
 use chatcli_core::settings::{KeySettings, Settings, SettingsProblem, Severity};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
+// The window app builds chords from these without a crossterm dependency of its own.
+pub use crossterm::event::{KeyCode, KeyModifiers};
 
 /// Where a key is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -228,14 +233,14 @@ pub struct KeyChord {
 }
 
 /// The default quit key, and the one that quits when the bindings leave a context without one.
-pub(crate) const CTRL_C: KeyChord = KeyChord {
+pub const CTRL_C: KeyChord = KeyChord {
     code: KeyCode::Char('c'),
     mods: KeyModifiers::CONTROL,
 };
 
 /// The default back key, and the one that backs out when the bindings leave an overlay without
 /// one.
-pub(crate) const ESC: KeyChord = KeyChord {
+pub const ESC: KeyChord = KeyChord {
     code: KeyCode::Esc,
     mods: KeyModifiers::NONE,
 };
@@ -350,7 +355,7 @@ impl KeyChord {
 
     /// The `settings.toml` spelling of this key: the inverse of `parse_key`. None when no
     /// spelling reads back as exactly this key.
-    pub(crate) fn to_setting(self) -> Option<String> {
+    pub fn to_setting(self) -> Option<String> {
         let capital = |c: char| {
             c.is_uppercase()
                 && self
@@ -404,7 +409,7 @@ impl KeyChord {
     }
 
     /// A plain printable key or Backspace: what text boxes need for typing.
-    pub(crate) fn types_text(&self) -> bool {
+    pub fn types_text(&self) -> bool {
         let no_mods = !self
             .mods
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -412,7 +417,7 @@ impl KeyChord {
     }
 
     /// A plain printable key: it types a character in a text box.
-    pub(crate) fn prints(&self) -> bool {
+    pub fn prints(&self) -> bool {
         let no_mods = !self
             .mods
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -592,6 +597,7 @@ const OWN: &[Row] = &[
     (Context::Select, "c", Action::Edit),
     (Context::Select, "x", Action::Delete),
     (Context::Select, "d", Action::Delete),
+    (Context::Select, "delete", Action::Delete),
     (Context::Select, "u", Action::OpenLink),
     (Context::Select, "o", Action::OpenMedia),
     (Context::Select, "v", Action::ViewImage),
@@ -642,7 +648,7 @@ const EXTRA: &[(Context, Action)] = &[
 /// Where a key bound to `action` in `[keys.common]` works: quitting everywhere; the tabs, help,
 /// settings, search and the command bar outside the overlays; the editing keys in every box you
 /// type in; any other action where chatcli itself binds it.
-pub(crate) fn common_applies(action: Action, ctx: Context) -> bool {
+pub fn common_applies(action: Action, ctx: Context) -> bool {
     use Action::*;
     use Context as C;
     match action {
@@ -673,7 +679,7 @@ pub(crate) fn common_applies(action: Action, ctx: Context) -> bool {
 
 /// True when every context `action` works in is a box you type in (the cursor and delete keys):
 /// a `[keys.common]` key that types a character would then do nothing anywhere.
-pub(crate) fn only_where_you_type(action: Action) -> bool {
+pub fn only_where_you_type(action: Action) -> bool {
     let mut places = Context::ALL
         .into_iter()
         .filter(|c| *c != Context::Common && common_applies(action, *c))
@@ -682,7 +688,7 @@ pub(crate) fn only_where_you_type(action: Action) -> bool {
 }
 
 /// The keys chatcli itself gives `action` in `ctx` (no user bindings).
-pub(crate) fn default_keys(ctx: Context, action: Action) -> Vec<KeyChord> {
+pub fn default_keys(ctx: Context, action: Action) -> Vec<KeyChord> {
     rows()
         .into_iter()
         .filter(|r| r.0 == ctx && r.2 == action)
@@ -692,7 +698,7 @@ pub(crate) fn default_keys(ctx: Context, action: Action) -> Vec<KeyChord> {
 
 /// What the keys page lists for `ctx`: the built-in actions in order, then the bindable ones
 /// with no default key, then any the user's `[keys.<ctx>]` names. No action twice.
-pub(crate) fn actions_for(ctx: Context, user: &KeySettings) -> Vec<Action> {
+pub fn actions_for(ctx: Context, user: &KeySettings) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
     let mut add = |a: Action| {
         if a != Action::Unbound && !out.contains(&a) {
@@ -757,7 +763,7 @@ impl Keymap {
         self.user
     }
 
-    pub(crate) fn find(&self, ctx: Context, chord: KeyChord) -> Option<Action> {
+    pub fn find(&self, ctx: Context, chord: KeyChord) -> Option<Action> {
         self.single
             .iter()
             .find(|(c, k, _)| *c == ctx && *k == chord)
@@ -772,7 +778,7 @@ impl Keymap {
 
     /// What `[keys.common]` gives `chord` in `ctx`: only an action that applies there, and never a
     /// key that types a character in a box you type in.
-    pub(crate) fn common_for(&self, ctx: Context, chord: KeyChord) -> Option<Action> {
+    pub fn common_for(&self, ctx: Context, chord: KeyChord) -> Option<Action> {
         if ctx == Context::Common
             || (ctx.types_text() && chord.prints())
             || self.hidden.contains(&(ctx, chord))
@@ -785,7 +791,7 @@ impl Keymap {
 
     /// The single keys `action` has in exactly `ctx` (not `[keys.common]`), the first one being the one
     /// hints show. Sequences are not listed.
-    pub(crate) fn keys_in(&self, ctx: Context, action: Action) -> Vec<KeyChord> {
+    pub fn keys_in(&self, ctx: Context, action: Action) -> Vec<KeyChord> {
         self.single
             .iter()
             .filter(|(c, _, a)| *c == ctx && *a == action)
@@ -794,7 +800,7 @@ impl Keymap {
     }
 
     /// The two-key sequences `action` has in `ctx`, as display text (`g t`).
-    pub(crate) fn sequences_in(&self, ctx: Context, action: Action) -> Vec<String> {
+    pub fn sequences_in(&self, ctx: Context, action: Action) -> Vec<String> {
         self.seq
             .iter()
             .filter(|s| s.0 == ctx && s.3 == action)
@@ -804,14 +810,14 @@ impl Keymap {
 
     /// The two-key sequences live in `ctx` that start with `first` (its own and the `common` ones
     /// that work there), as display text. A single-key binding on `first` in `ctx` replaces them.
-    pub(crate) fn sequences_from(&self, ctx: Context, first: KeyChord) -> Vec<String> {
+    pub fn sequences_from(&self, ctx: Context, first: KeyChord) -> Vec<String> {
         self.seqs_from(ctx, first)
             .map(|s| format!("{} {}", s.1.display(), s.2.display()))
             .collect()
     }
 
     /// The two-key sequences `ctx`'s own table starts with `first` (not the `common` ones).
-    pub(crate) fn own_sequences_from(&self, ctx: Context, first: KeyChord) -> Vec<String> {
+    pub fn own_sequences_from(&self, ctx: Context, first: KeyChord) -> Vec<String> {
         self.seq
             .iter()
             .filter(|s| s.0 == ctx && s.1 == first)
@@ -923,7 +929,7 @@ impl Keymap {
     /// The ways out the bindings have taken away: `(quit, context)` where no key quits, and
     /// `(back, overlay)` where no key closes help, a list or a y/n question. Each is worked out
     /// through `lookup`, so a key the context binds to something else does not count.
-    pub(crate) fn missing_exits(&self) -> Vec<(Action, Context)> {
+    pub fn missing_exits(&self) -> Vec<(Action, Context)> {
         let reaches = |ctx: Context, exits: &[Action]| {
             self.single.iter().any(|(_, k, _)| {
                 self.lookup(ctx, *k)
@@ -1007,7 +1013,7 @@ impl Keymap {
 
     /// The built-in keys with the user's `[keys]` tables over them, before the ways out are
     /// checked: `build` is the one to use.
-    pub(crate) fn layer(user: &KeySettings) -> (Keymap, Vec<SettingsProblem>) {
+    pub fn layer(user: &KeySettings) -> (Keymap, Vec<SettingsProblem>) {
         let mut map = Keymap {
             single: rows()
                 .into_iter()
@@ -1185,10 +1191,7 @@ pub fn validate_keys(settings: &Settings) -> Vec<SettingsProblem> {
 }
 
 /// The candidate closest to `word`, when it is close enough to be a typo.
-pub(crate) fn closest<'a>(
-    word: &str,
-    candidates: impl Iterator<Item = &'a str>,
-) -> Option<&'a str> {
+pub fn closest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     candidates
         .map(|c| (levenshtein(word, c), c))
         .min_by_key(|(d, _)| *d)

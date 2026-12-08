@@ -329,39 +329,48 @@ fn up_in_an_empty_box_asks_to_select_but_with_text_it_only_moves_the_cursor() {
     assert_eq!(ups.get(), 1, "Up in a box with text is the cursor's");
 }
 
+/// Records every key the pane hands to the app as `context:text`, and takes the ones `took` says.
+fn record_keys(h: &Harness, took: fn(&str, &str) -> bool) -> Rc<RefCell<Vec<String>>> {
+    let keys: Rc<RefCell<Vec<String>>> = Rc::default();
+    let k = keys.clone();
+    h.on_key(move |ctx, text, _, _, _| {
+        k.borrow_mut().push(format!("{ctx}:{text}"));
+        took(&ctx, &text)
+    });
+    keys
+}
+
+fn key_text(k: Key) -> String {
+    slint::SharedString::from(k).to_string()
+}
+
 #[test]
-fn while_a_message_is_selected_the_keys_act_on_it_and_leaving_gives_the_box_its_focus_back() {
+fn while_a_message_is_selected_its_keys_go_to_the_app_and_leaving_gives_the_box_its_focus_back() {
     let h = start(Rc::new(VecModel::from(rows(0..3))));
-    let actions: Rc<RefCell<Vec<String>>> = Rc::default();
-    let moves: Rc<RefCell<Vec<String>>> = Rc::default();
-    let (a, m) = (actions.clone(), moves.clone());
-    h.on_action(move |id, w| a.borrow_mut().push(format!("{id}:{w}")));
-    h.on_select_move(move |d| m.borrow_mut().push(d.to_string()));
-    let exits = Rc::new(Cell::new(0));
-    let e = exits.clone();
-    h.on_select_exit(move || e.set(e.get() + 1));
+    let keys = record_keys(&h, |ctx, _| ctx == "select");
 
     h.set_selected("m001".into());
     settle(&h);
     press(&h, Key::UpArrow);
-    press(&h, Key::DownArrow);
-    for c in ["r", "e", "c", "x"] {
+    for c in ["j", "r", "e", "c", "x"] {
         type_text(&h, c);
     }
     press(&h, Key::Delete);
     press(&h, Key::Escape);
-    assert_eq!(moves.borrow().as_slice(), ["-1", "1"]);
+    let s = |k: Key| format!("select:{}", key_text(k));
     assert_eq!(
-        actions.borrow().as_slice(),
+        keys.borrow().as_slice(),
         [
-            "m001:reply",
-            "m001:react",
-            "m001:edit",
-            "m001:delete",
-            "m001:delete"
+            s(Key::UpArrow),
+            "select:j".to_string(),
+            "select:r".to_string(),
+            "select:e".to_string(),
+            "select:c".to_string(),
+            "select:x".to_string(),
+            s(Key::Delete),
+            s(Key::Escape),
         ]
     );
-    assert_eq!(exits.get(), 1);
     assert_eq!(h.get_draft(), "", "the keys did not type into the box");
 
     // The app clears the selection: typing goes into the box again.
@@ -372,17 +381,24 @@ fn while_a_message_is_selected_the_keys_act_on_it_and_leaving_gives_the_box_its_
 }
 
 #[test]
-fn esc_in_the_box_cancels_a_waiting_reply_and_otherwise_goes_on_up() {
+fn the_box_asks_the_app_about_keys_and_types_the_ones_it_does_not_take() {
     let h = start(Rc::new(VecModel::from(rows(0..2))));
-    let cancels = Rc::new(Cell::new(0));
-    let c = cancels.clone();
-    h.on_cancel_target(move || c.set(c.get() + 1));
+    let keys = record_keys(&h, |_, text| text == "\u{1b}");
+    type_text(&h, "jk");
     press(&h, Key::Escape);
-    assert_eq!(cancels.get(), 0, "nothing waits: Esc is not the box's");
-    h.set_target("reply".into());
-    settle(&h);
-    press(&h, Key::Escape);
-    assert_eq!(cancels.get(), 1);
+    assert_eq!(
+        h.get_draft(),
+        "jk",
+        "keys the app did not take type as usual"
+    );
+    assert_eq!(
+        keys.borrow().as_slice(),
+        [
+            "composer:j".to_string(),
+            "composer:k".to_string(),
+            format!("composer:{}", key_text(Key::Escape)),
+        ]
+    );
 }
 
 #[test]
