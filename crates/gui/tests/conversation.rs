@@ -9,6 +9,16 @@ use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, StyledText, VecModel}
 
 include!(concat!(env!("OUT_DIR"), "/harness.rs"));
 
+thread_local! {
+    /// The message layout the pane under test uses: the list, or the bubbles after `bubbles()`.
+    static BUBBLES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes the rest of this test (its thread) run the pane in the bubble layout.
+fn bubbles() {
+    BUBBLES.set(true);
+}
+
 fn row(name: &str) -> MsgRow {
     MsgRow {
         kind: "msg".into(),
@@ -26,7 +36,13 @@ fn row(name: &str) -> MsgRow {
 }
 
 fn rows(range: std::ops::Range<usize>) -> Vec<MsgRow> {
-    range.map(|i| row(&format!("m{i:03}"))).collect()
+    range
+        .map(|i| MsgRow {
+            // Every third message is yours: in the bubbles those sit on the right.
+            mine: i % 3 == 1,
+            ..row(&format!("m{i:03}"))
+        })
+        .collect()
 }
 
 /// Lets timers and change handlers run and draws a frame: the list lays out its rows when it is
@@ -56,6 +72,7 @@ fn start(messages: Rc<VecModel<MsgRow>>) -> Harness {
     );
     slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
     let h = Harness::new().unwrap();
+    h.global::<Theme>().set_bubbles(BUBBLES.get());
     h.set_messages(ModelRc::from(messages));
     h.show().unwrap();
     h.window().set_size(PhysicalSize::new(600, 500));
@@ -854,4 +871,260 @@ fn a_jump_to_a_message_in_the_middle_shows_it() {
 #[test]
 fn a_jump_to_the_newest_message_shows_it() {
     jump_shows(299);
+}
+
+// ---- the same pane in the bubble layout ----
+
+/// The same checks as above, with the pane in the bubble layout.
+macro_rules! in_bubbles {
+    ($($name:ident => $test:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                bubbles();
+                $test();
+            }
+        )*
+    };
+}
+
+in_bubbles! {
+    bubbles_start_at_the_newest_and_follow_new_messages_until_you_scroll_up
+        => the_list_starts_at_the_newest_and_follows_new_messages_until_you_scroll_up,
+    bubbles_ask_for_older_messages_at_the_top_and_a_page_arriving_does_not_ask_again
+        => reaching_the_top_asks_for_older_messages_and_a_page_arriving_does_not_ask_again,
+    bubbles_keep_the_messages_being_read_in_place_when_rows_arrive_above
+        => rows_added_above_the_view_keep_the_messages_being_read_in_place,
+    bubbles_scroll_a_selected_message_above_the_view_into_it
+        => a_selected_message_above_the_view_is_scrolled_into_it,
+    bubbles_give_the_selected_message_its_keys
+        => while_a_message_is_selected_its_keys_go_to_the_app_and_leaving_gives_the_box_its_focus_back,
+    bubbles_report_the_pointer_on_a_message
+        => the_pointer_on_a_message_is_reported_even_over_its_text,
+    bubbles_report_which_message_the_more_button_opens
+        => the_more_button_reports_which_message_it_opens_a_menu_for,
+    bubbles_keep_the_view_at_the_bottom_when_a_picture_loads
+        => a_picture_that_loads_in_the_newest_message_keeps_the_view_at_the_bottom,
+    bubbles_report_a_click_on_a_file
+        => a_file_under_a_message_reports_a_click_and_a_failed_one_offers_the_browser,
+    bubbles_jump_to_a_message_near_the_top => a_jump_to_a_message_near_the_top_shows_it,
+    bubbles_jump_to_a_message_in_the_middle => a_jump_to_a_message_in_the_middle_shows_it,
+    bubbles_jump_to_the_newest_message => a_jump_to_the_newest_message_shows_it,
+    bubbles_jump_to_present_when_the_newest_message_is_near
+        => jump_to_present_scrolls_when_the_newest_message_is_near,
+    bubbles_jump_to_present_when_the_newest_message_is_far
+        => jump_to_present_cuts_when_the_newest_message_is_far,
+}
+
+/// A message of `who` (the row's sender), yours or not.
+fn from(id: &str, who: &str, mine: bool, text: &str) -> MsgRow {
+    MsgRow {
+        mine,
+        sender: who.into(),
+        body: StyledText::from_plain_text(text),
+        ..row(id)
+    }
+}
+
+/// Every text element that says `text`, top first.
+fn texts(h: &Harness, text: &str) -> Vec<Handle> {
+    let mut found: Vec<Handle> = ElementQuery::from_root(h)
+        .match_accessible_role(i_slint_backend_testing::AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.accessible_label().is_some_and(|l| l == text))
+        .collect();
+    found.sort_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y));
+    found
+}
+
+#[test]
+fn bubbles_put_your_messages_on_the_right_and_the_others_on_the_left() {
+    bubbles();
+    let h = start(Rc::new(VecModel::from(vec![
+        from("m001", "Alex", false, "theirs"),
+        from("m002", "You", true, "mine"),
+        from("m003", "Alex", false, "theirs again"),
+    ])));
+    h.set_group(true);
+    settle(&h);
+    let times = texts(&h, "10:00");
+    assert_eq!(times.len(), 3, "the time is on every message");
+    let right = |e: &Handle| e.absolute_position().x + e.size().width;
+    assert!(
+        right(&times[0]) < 300.0 && right(&times[2]) < 300.0,
+        "theirs hug the left"
+    );
+    assert!(
+        right(&times[1]) > 560.0 && right(&times[1]) <= 600.0,
+        "yours hug the right edge: {}",
+        right(&times[1])
+    );
+}
+
+#[test]
+fn only_a_group_names_the_others_above_their_bubbles() {
+    bubbles();
+    let h = start(Rc::new(VecModel::from(vec![
+        from("m001", "Alex", false, "theirs"),
+        from("m002", "You", true, "mine"),
+    ])));
+    assert!(texts(&h, "Alex").is_empty(), "one person: no name needed");
+    h.set_group(true);
+    settle(&h);
+    assert_eq!(texts(&h, "Alex").len(), 1, "a group names the sender");
+    assert!(texts(&h, "You").is_empty(), "never your own name");
+}
+
+#[test]
+fn a_very_long_word_wraps_inside_the_bubble_on_both_sides() {
+    use i_slint_backend_testing::AccessibleRole::ListItem;
+    bubbles();
+    let word = "Supercalifragilisticexpialidocious".repeat(6);
+    let h = start(Rc::new(VecModel::from(vec![
+        from("m001", "Alex", false, &word),
+        from("m002", "You", true, &word),
+    ])));
+    for t in texts(&h, "10:00") {
+        let (p, s) = (t.absolute_position(), t.size());
+        assert!(
+            p.x >= 0.0 && p.x + s.width <= 600.0,
+            "the time stays in the pane: {p:?} {s:?}"
+        );
+    }
+    for r in ElementQuery::from_root(&h)
+        .match_accessible_role(ListItem)
+        .find_all()
+    {
+        assert!(r.size().width <= 600.0, "{:?}", r.size());
+    }
+}
+
+#[test]
+fn a_click_on_the_quote_of_a_reply_asks_to_jump_to_the_original() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    bubbles();
+    let mut quoting = from("m002", "You", true, "answer");
+    quoting.reply_id = "m001".into();
+    quoting.reply_sender = "Alex".into();
+    quoting.reply_text = "the question".into();
+    let h = start(Rc::new(VecModel::from(vec![
+        from("m001", "Alex", false, "the question"),
+        quoting,
+    ])));
+    let jumps: Rc<RefCell<Vec<String>>> = Rc::default();
+    let j = jumps.clone();
+    h.on_jump(move |id| j.borrow_mut().push(id.to_string()));
+    let quote = find(&h, Button, "Reply to Alex: the question. Go to the message")
+        .expect("the quote is a button");
+    click(&h, &quote);
+    assert_eq!(jumps.borrow().as_slice(), ["m001"]);
+}
+
+#[test]
+fn a_bubbles_row_still_names_the_sender_the_time_and_the_send_state() {
+    use i_slint_backend_testing::AccessibleRole::ListItem;
+    bubbles();
+    let mut sent = from("m001", "You", true, "mine");
+    sent.state = "delivered".into();
+    let mut failed = from("m002", "You", true, "lost");
+    failed.state = "failed".into();
+    failed.fail_reason = "refused".into();
+    let h = start(Rc::new(VecModel::from(vec![sent, failed])));
+    assert!(find(&h, ListItem, "You, 10:00, Delivered").is_some());
+    assert!(find(&h, ListItem, "You, 10:00, not sent: refused").is_some());
+}
+
+#[test]
+fn the_toolbar_hangs_off_the_bubble_away_from_the_edge_and_stays_in_the_pane() {
+    use i_slint_backend_testing::AccessibleRole::Groupbox;
+    bubbles();
+    let model = Rc::new(VecModel::from(vec![
+        from("m001", "Alex", false, "theirs"),
+        from("m002", "You", true, "mine"),
+    ]));
+    let h = start(model.clone());
+    for (at, mine) in [(0, false), (1, true)] {
+        let mut r = model.row_data(at).unwrap();
+        r.selected = true;
+        model.set_row_data(at, r.clone());
+        h.set_selected(r.id.clone());
+        motion(&h);
+        let bar = find(&h, Groupbox, "Message actions").expect("the toolbar of the selected row");
+        let (p, s) = (bar.absolute_position(), bar.size());
+        assert!(
+            p.x >= 0.0 && p.x + s.width <= 600.0,
+            "inside the pane: {p:?}"
+        );
+        let text = texts(&h, "10:00")[at].absolute_position().x;
+        // Yours: left of the bubble's text. Theirs: right of it.
+        assert_eq!(p.x < text, mine, "side of the bubble: {p:?} text at {text}");
+        r.selected = false;
+        model.set_row_data(at, r);
+        h.set_selected("".into());
+        motion(&h);
+    }
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+fn contrast(a: slint::Color, b: slint::Color) -> f64 {
+    fn lum(c: slint::Color) -> f64 {
+        let f = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.red()) + 0.7152 * f(c.green()) + 0.0722 * f(c.blue())
+    }
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Everything written on a bubble keeps 4.5:1 on its fill, in light and in dark, and the read
+/// check keeps 3:1.
+#[test]
+fn the_text_on_both_bubble_fills_keeps_its_contrast_in_light_and_dark() {
+    let h = start(Rc::new(VecModel::default()));
+    let t = h.global::<Theme>();
+    for (mode, dark) in [("light", false), ("dark", true)] {
+        t.set_mode(mode.into());
+        assert_eq!(t.get_dark(), dark);
+        let fills = [
+            ("yours", t.get_bubble_own()),
+            ("theirs", t.get_bubble_other()),
+        ];
+        let words = [
+            ("text", t.get_text()),
+            ("text-dim", t.get_text_dim()),
+            ("text-faint", t.get_text_faint()),
+            ("link", t.get_link()),
+            ("danger-text", t.get_danger_text()),
+        ];
+        for (fill_name, fill) in fills {
+            assert_eq!(fill.alpha(), 255, "{fill_name} is opaque");
+            for (name, color) in words {
+                let c = contrast(color, fill);
+                eprintln!("{mode:5} {fill_name:6} {name:12} {c:5.2}");
+                assert!(c >= 4.5, "{mode}: {name} on {fill_name} is {c:.2}:1");
+            }
+            let tick = contrast(t.get_accent(), fill);
+            eprintln!("{mode:5} {fill_name:6} {:12} {tick:5.2}", "accent mark");
+            assert!(
+                tick >= 3.0,
+                "{mode}: the read check on {fill_name} is {tick:.2}:1"
+            );
+        }
+        // The quoted message's card sits on the bubble: its two lines of text.
+        for (name, color) in [
+            ("text-dim", t.get_text_dim()),
+            ("text-faint", t.get_text_faint()),
+        ] {
+            let c = contrast(color, t.get_hover());
+            eprintln!("{mode:5} quote  {name:12} {c:5.2}");
+            assert!(c >= 4.5, "{mode}: {name} on the quote card is {c:.2}:1");
+        }
+    }
 }

@@ -8,8 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A chatcli logo and icon: the Windows exes (`chatcli.exe`, `chatcli-gui.exe`) carry it, the window and its taskbar button use it (the small sizes show two slanted bars), and the logo is above "Pick a chat" when no chat is open, on Settings > About and in the README.
 - Window app: the terminal app's keys, including your `[keys]` bindings. The chat list takes the keyboard: `j` and `k` (or the arrows) move through it and show each chat without opening it for good (it counts as read after 2 s, as in the terminal), `g` and `G` go to the first and last chat, `n` and `N` to the next and previous unread chat, Enter (or `l`) opens the chat with its newest message selected, `i` goes to its message box, `R`, `p`, `m` and `z` mark read, pin, mute and hide, and Esc closes the chat. In a selected message `j`, `k`, `g`, `G`, `r`, `e`, `c`, `x`/`d`/Delete, `y`, `o` and `u` work as in the terminal, `i` goes to the message box and Esc (or `h`) back to the chat list. Esc in the message box drops a reply or edit, then selects the newest message. Tab and Shift+Tab switch networks, `:` opens the quick switcher and `?` the Keys page, which now lists the keys from the keymap. A key binding the keymap refuses shows as a notice. The keymap moved to `chatcli-client` so both apps read one copy.
 - Message selection: Delete deletes your selected message (after the question), as `x` and `d` do.
+- Window app: a bubble layout, Settings > Layout > Message layout (`[gui] message_layout = "list" | "bubbles"`). Your messages sit on the right and the others' on the left, each in a block at most 70% of the pane wide (never over 560 px), so you see who wrote what at a glance. In a group the first message of someone else's run shows the avatar and the name above the bubble, a one-to-one chat shows neither. The time is inside every bubble with a check for the send state (the words stay in the screen-reader label), reactions hang under the bubble, a reply shows its quote as a card at the top (a click goes to the quoted message when it is loaded), pictures run edge to edge, and the hover toolbar sits at the bubble's outer top corner. Both layouts stay.
+
+### Changed
+
+- Releases have each app on its own: `chatcli-v<version>-x86_64-pc-windows-msvc.exe` (terminal) and `chatcli-gui-v<version>-x86_64-pc-windows-msvc.exe` (window), each with its `.sha256`, so you download only the one you want. The zip with both stays for winget and Scoop.
 
 ## [0.2.0] - 2026-12-07
 

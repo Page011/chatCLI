@@ -45,7 +45,7 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 3] = ["theme", "radius", "motion"];
+const GUI_KEYS: [&str; 4] = ["theme", "radius", "motion", "message_layout"];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
 /// read these, so a name can never be written that would not load.
@@ -82,6 +82,10 @@ pub const GUI_MOTIONS: [(&str, GuiMotion); 3] = [
     ("system", GuiMotion::System),
     ("on", GuiMotion::On),
     ("off", GuiMotion::Off),
+];
+pub const MESSAGE_LAYOUTS: [(&str, MessageLayout); 2] = [
+    ("list", MessageLayout::List),
+    ("bubbles", MessageLayout::Bubbles),
 ];
 /// Corner radius of the window app, in pixels.
 pub const GUI_RADIUS_MAX: u8 = 10;
@@ -327,12 +331,24 @@ pub enum GuiMotion {
     Off,
 }
 
+/// How the window app draws the messages of a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MessageLayout {
+    /// One column: avatar, name and time, then the text. The `#[default]` here is the one place
+    /// that says which layout a new install gets.
+    #[default]
+    List,
+    /// Your messages on the right and the others' on the left, each in a block.
+    Bubbles,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuiSettings {
     pub theme: GuiTheme,
     /// 0..=`GUI_RADIUS_MAX` pixels: every corner in the window.
     pub radius: u8,
     pub motion: GuiMotion,
+    pub message_layout: MessageLayout,
 }
 
 impl Default for GuiSettings {
@@ -341,6 +357,7 @@ impl Default for GuiSettings {
             theme: GuiTheme::default(),
             radius: 2,
             motion: GuiMotion::default(),
+            message_layout: MessageLayout::default(),
         }
     }
 }
@@ -811,6 +828,7 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             u64::from(GUI_RADIUS_MAX),
         )? as u8,
         motion: choice(t, "motion", d.motion, &GUI_MOTIONS)?,
+        message_layout: choice(t, "message_layout", d.message_layout, &MESSAGE_LAYOUTS)?,
     })
 }
 
@@ -1036,6 +1054,12 @@ impl GuiTheme {
 impl GuiMotion {
     pub fn to_setting(self) -> SettingValue {
         SettingValue::str(spelling(&GUI_MOTIONS, self))
+    }
+}
+
+impl MessageLayout {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&MESSAGE_LAYOUTS, self))
     }
 }
 
@@ -1454,6 +1478,28 @@ download_images = false
     }
 
     #[test]
+    fn the_message_layout_takes_the_default_unless_told_and_round_trips() {
+        let d = MessageLayout::default();
+        assert_eq!(Settings::default().gui.message_layout, d);
+        assert_eq!(load("[gui]\n").settings.gui.message_layout, d);
+        for (name, layout) in MESSAGE_LAYOUTS {
+            let r = load(&format!("[gui]\nmessage_layout = \"{name}\"\n"));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.settings.gui.message_layout, layout);
+            assert_eq!(layout.to_setting(), SettingValue::str(name));
+        }
+        let bubbles = MessageLayout::Bubbles.to_setting();
+        let out = edited(
+            "[gui]\nradius = 4\n",
+            &[set("gui", "message_layout", bubbles)],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.settings.gui.message_layout, MessageLayout::Bubbles);
+        assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
     fn a_bad_gui_value_is_one_error_and_the_defaults_with_other_sections_kept() {
         for bad in [
             "motion = \"fast\"",
@@ -1464,6 +1510,8 @@ download_images = false
             "radius = -1",
             "radius = \"3\"",
             "radius = 2.5",
+            "message_layout = \"bubble\"",
+            "message_layout = true",
         ] {
             let r = load(&format!("[notifications]\nsound = false\n\n[gui]\n{bad}\n"));
             let e = errors(&r);

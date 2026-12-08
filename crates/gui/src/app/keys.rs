@@ -6,6 +6,7 @@
 
 use chatcli_client::keymap::{Action, Context, KeyChord, KeyCode, KeyModifiers, Step};
 use chatcli_core::model::{Command, Network};
+use chatcli_core::settings::{SettingsProblem, Severity};
 
 use super::chatlist::ChatAction;
 use super::{idx, GuiApp, MsgAction, Out};
@@ -192,6 +193,23 @@ const WINDOW_KEYS: &[(&str, &str)] = &[
     ("Right-click", "Chat menu: pin, mute, hide, mark as read"),
 ];
 
+/// The one notice for the bindings the keymap refused: the problem itself when there is one,
+/// a count and where to read them when there are more (each notice replaces the one before).
+pub(super) fn refused_notice(problems: &[SettingsProblem]) -> Option<(String, bool)> {
+    let is_error = problems.iter().any(|p| p.severity == Severity::Error);
+    match problems {
+        [] => None,
+        [p] => Some((p.text(), is_error)),
+        many => Some((
+            format!(
+                "{} key bindings in settings.toml were not used. `chatcli settings check` lists them.",
+                many.len()
+            ),
+            is_error,
+        )),
+    }
+}
+
 impl GuiApp {
     /// The keyboard is on the chat list.
     pub fn list_keys(&self) -> bool {
@@ -372,7 +390,7 @@ impl GuiApp {
     }
 
     /// Esc in the chat list: the pane empties, nothing is pending for the chat.
-    fn close_chat(&mut self, n: Network) {
+    pub(crate) fn close_chat(&mut self, n: Network) {
         let ns = self.ns_mut(n);
         if ns.open.take().is_some() {
             ns.reader.close();
@@ -724,6 +742,60 @@ mod tests {
         a.keys = chatcli_client::keymap::Keymap::build(&report.settings.keys).0;
         press(&mut a, Context::List, "x");
         assert_eq!(open(&a), Some("a"));
+    }
+
+    #[test]
+    fn a_preview_joins_recent_chats_and_asks_for_members_only_once_opened() {
+        let mut a = app();
+        a.handle_event(Event::Chats(
+            N,
+            vec![
+                chat("a", 0),
+                ChatSummary {
+                    kind: chatcli_core::model::ChatKind::Group,
+                    ..chat("g", 0)
+                },
+            ],
+        ));
+        a.members_open = true;
+        let asks = |out: &Out| {
+            out.iter()
+                .filter(|(_, c)| matches!(c, Command::LoadMembers { .. }))
+                .count()
+        };
+        press(&mut a, Context::List, "j");
+        let out = press(&mut a, Context::List, "j").expect("taken");
+        assert_eq!(open(&a), Some("g"));
+        assert_eq!(asks(&out), 0, "a preview asks for no members");
+        assert!(a.recent_chats.is_empty(), "a preview is not a recent chat");
+        // Opening the previewed chat for good does both.
+        let out = press(&mut a, Context::List, "i").expect("taken");
+        assert_eq!(asks(&out), 1);
+        assert_eq!(a.recent_chats.first(), Some(&(N, "g".to_string())));
+    }
+
+    #[test]
+    fn reply_or_edit_from_the_mouse_gives_the_box_the_keys() {
+        let mut a = app();
+        press(&mut a, Context::List, "j");
+        assert!(a.list_keys());
+        a.message_action(N, "m2", MsgAction::Reply);
+        assert!(!a.list_keys());
+    }
+
+    #[test]
+    fn refused_bindings_make_one_notice() {
+        let report = chatcli_core::settings::parse(
+            "[keys.list]\nx = \"nope\"\ny = \"nada\"\n",
+            std::path::Path::new("settings.toml"),
+        );
+        let refused = chatcli_client::keymap::Keymap::build(&report.settings.keys).1;
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        let (text, _) = refused_notice(&refused).expect("a notice");
+        assert!(text.starts_with("2 key bindings"), "{text}");
+        let (one, _) = refused_notice(&refused[..1]).expect("a notice");
+        assert_eq!(one, refused[0].text());
+        assert_eq!(refused_notice(&[]), None);
     }
 
     #[test]

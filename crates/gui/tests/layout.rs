@@ -1,7 +1,8 @@
 //! A layout check on the whole window, headless: nothing may be cut off by the window's edge or
 //! by another element. Scenes with the awkward content (long titles and names, one long word or
 //! address, wide emoji) and every overlay and settings page are laid out at the smallest window,
-//! at 1280x800 and at 1920x1080, at scale 1 and 1.5, and every element that says what it is to a
+//! at 1280x800 and at 1920x1080, at scale 1 and 1.5, each in both message layouts (the list and
+//! the bubbles), and every element that says what it is to a
 //! screen reader (text, buttons, rows, boxes, switches, sliders, pictures) is held to three rules:
 //!
 //! 1. It lies inside the window, and inside the visible part of the scrolling area it sits in
@@ -172,6 +173,80 @@ fn messages() -> Vec<MsgRow> {
             progress: s("Uploading 45% of a rather large file"),
             mine: true,
             ..msg("m7", true, "Me", "Selected, with the toolbar over it")
+        },
+        // No send state here: in the list layout a state row beside a word this long is cut by
+        // the pane's edge (the word itself does not wrap).
+        MsgRow {
+            mine: true,
+            ..msg("m8", true, "Me", &format!("Mine, with a long unbroken word: {}", long_word()))
+        },
+        MsgRow {
+            mine: true,
+            state: s("read"),
+            reactions: model(vec![Reaction { emoji: s(FAMILY), count: 2, mine: true }]),
+            ..msg("m9", false, "Me", "Mine again, in the same run.")
+        },
+        MsgRow {
+            files: model(vec![FileCard {
+                name: s("photo.png"),
+                state: s("thumb"),
+                thumb_w: 640,
+                thumb_h: 360,
+                ..Default::default()
+            }]),
+            ..msg("m10", true, "Sam", "A picture with a caption")
+        },
+        MsgRow {
+            mine: true,
+            edited: true,
+            state: s("sent"),
+            reply_id: s("m3"),
+            reply_sender: s(LONG_SENDER),
+            reply_text: s(LONG_URL),
+            ..msg("m11", true, "Me", "Mine, quoting a long one.")
+        },
+    ]
+}
+
+/// A one-to-one chat, mostly yours: every send state, a picture of your own, a failed send.
+fn own_messages() -> Vec<MsgRow> {
+    let mine = |id: &str, head: bool, state: &str, text: &str| MsgRow {
+        mine: true,
+        state: s(state),
+        ..msg(id, head, "Me", text)
+    };
+    vec![
+        MsgRow {
+            kind: s("day"),
+            label: s("Today"),
+            ..Default::default()
+        },
+        msg("o1", true, "Sam", "Are you there?"),
+        mine("o2", true, "read", "Yes."),
+        mine(
+            "o3",
+            false,
+            "delivered",
+            &format!("{} and more words after it", &long_word()[..40]),
+        ),
+        mine("o4", false, "sent", "ok"),
+        MsgRow {
+            files: model(vec![FileCard {
+                name: s("mine.png"),
+                state: s("thumb"),
+                thumb_w: 900,
+                thumb_h: 200,
+                ..Default::default()
+            }]),
+            ..mine("o5", true, "delivered", "")
+        },
+        MsgRow {
+            fail_reason: s("The network refused it, and this reason is a long one on purpose"),
+            ..mine("o6", true, "failed", "This one did not go")
+        },
+        MsgRow {
+            progress: s("Uploading 45% of a rather large file"),
+            ..mine("o7", true, "pending", "Going now")
         },
     ]
 }
@@ -447,6 +522,12 @@ type Scene = (&'static str, fn(&MainWindow));
 fn scenes() -> Vec<Scene> {
     let mut v: Vec<Scene> = vec![
         ("chat", |w| base(w)),
+        ("one-to-one chat of your own messages", |w| {
+            base(w);
+            w.set_chat_group(false);
+            w.set_messages(model(own_messages()));
+            w.set_selected(s("o3"));
+        }),
         ("chat with a banner and a notice", |w| {
             base(w);
             w.set_banner(s(
@@ -1046,9 +1127,16 @@ fn count_elements(win: &MainWindow) -> usize {
 
 /// A new window for each size and scale: the headless renderer keeps the buffer it first drew
 /// into, so one window cannot be drawn at a bigger size afterwards.
-fn run_scene(name: &str, setup: fn(&MainWindow), size: (f32, f32), scale: f32) -> Vec<String> {
+fn run_scene(
+    name: &str,
+    setup: fn(&MainWindow),
+    size: (f32, f32),
+    scale: f32,
+    bubbles: bool,
+) -> Vec<String> {
     let (w, h) = size;
     let win = MainWindow::new().expect("a window");
+    win.global::<Theme>().set_bubbles(bubbles);
     setup(&win);
     win.window()
         .dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -1084,11 +1172,24 @@ fn run_scene(name: &str, setup: fn(&MainWindow), size: (f32, f32), scale: f32) -
     }
     found
         .into_iter()
-        .map(|m| format!("[{name} @ {w:.0}x{h:.0} x{scale}] {m}"))
+        .map(|m| {
+            format!(
+                "[{name} {} @ {w:.0}x{h:.0} x{scale}] {m}",
+                layout_name(bubbles)
+            )
+        })
         .collect()
 }
 
-/// Every scene at one size and scale. The headless renderer keeps the buffer it first drew into,
+fn layout_name(bubbles: bool) -> &'static str {
+    if bubbles {
+        "in bubbles"
+    } else {
+        "in a list"
+    }
+}
+
+/// Every scene at one size and scale, in both message layouts. The headless renderer keeps the buffer it first drew into,
 /// so each size and scale is a test of its own (its own thread, its own renderer).
 fn check_all(size: (f32, f32), scale: f32) {
     let backend = i_slint_backend_testing::TestingBackend::new(
@@ -1101,7 +1202,9 @@ fn check_all(size: (f32, f32), scale: f32) {
     slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
     let mut found: Vec<String> = Vec::new();
     for (name, setup) in scenes() {
-        found.extend(run_scene(name, setup, size, scale));
+        for bubbles in [false, true] {
+            found.extend(run_scene(name, setup, size, scale, bubbles));
+        }
     }
     found.sort();
     found.dedup();
@@ -1175,8 +1278,10 @@ at!(
 
 fn many_messages(n: usize) -> Vec<MsgRow> {
     let mut rows: Vec<MsgRow> = (0..n)
-        .map(|i| {
-            msg(
+        .map(|i| MsgRow {
+            // Every other one is yours, so the toolbar is tried on both sides.
+            mine: i % 2 == 1,
+            ..msg(
                 &format!("m{i}"),
                 true,
                 &format!("Sender{i}"),
@@ -1363,8 +1468,12 @@ fn check_bottom(size: (f32, f32)) {
     );
     slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
     let mut found: Vec<String> = Vec::new();
-    for (name, before, after) in bottom_states() {
+    for (bubbles, (name, before, after)) in [false, true]
+        .into_iter()
+        .flat_map(|b| bottom_states().into_iter().map(move |st| (b, st)))
+    {
         let win = MainWindow::new().expect("a window");
+        win.global::<Theme>().set_bubbles(bubbles);
         base(&win);
         let rows = std::rc::Rc::new(VecModel::from(many_messages(40)));
         win.set_messages(ModelRc::from(rows.clone()));
@@ -1384,7 +1493,12 @@ fn check_bottom(size: (f32, f32)) {
         } else {
             "Newest"
         };
-        let tag = format!("[{name} @ {:.0}x{:.0}]", size.0, size.1);
+        let tag = format!(
+            "[{name} {} @ {:.0}x{:.0}]",
+            layout_name(bubbles),
+            size.0,
+            size.1
+        );
         let Some(row) = row_named(&win, newest) else {
             found.push(format!("{tag} the newest message is not on screen"));
             continue;

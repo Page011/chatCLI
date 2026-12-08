@@ -33,6 +33,7 @@ export component Harness inherits Window {
     callback draft-edited(string);
     callback action(string, string);
     callback react(string, string);
+    callback jump(string);
     callback select-up();
     callback key(string, string, bool, bool, bool) -> bool;
     callback cancel-target();
@@ -92,6 +93,7 @@ export component Harness inherits Window {
         draft-edited(t) => { root.draft-edited(t); }
         action(id, w) => { root.action(id, w); }
         react(id, e) => { root.react(id, e); }
+        jump(id) => { root.jump(id); }
         select-up => { root.select-up(); }
         key(c, t, ctrl, alt, shift) => { return root.key(c, t, ctrl, alt, shift); }
         cancel-target => { root.cancel-target(); }

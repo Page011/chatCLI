@@ -39,12 +39,16 @@ component ReactionChip inherits Rectangle {
 // only a web address offers the browser.
 component FileItem inherits Rectangle {
     in property <FileCard> f;
+    // Inside a bubble: a picture goes edge to edge, so it keeps no border of its own.
+    in property <bool> flush;
     callback clicked();
     callback browser();
     property <bool> bad: f.state == "failed";
     property <string> line: f.state == "failed" || f.state == "blocked" || f.state == "browser" ? f.note
         : f.note != "" ? f.meta + "  -  " + f.note : f.meta;
     height: f.state == "thumb" ? f.thumb-h * 1px : 48px;
+    // What a bubble makes room for; a list row ignores it.
+    preferred-width: f.state == "thumb" ? f.thumb-w * 1px : f.browser ? 400px : 260px;
     max-width: f.state == "thumb" ? f.thumb-w * 1px : f.browser ? 460px : 340px;
     if f.state == "thumb": Rectangle {
         border-radius: Theme.radius;
@@ -53,7 +57,7 @@ component FileItem inherits Rectangle {
         accessible-label: "Picture " + f.name + ", " + f.meta + ". Click to open";
         accessible-action-default => { root.clicked(); }
         Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: contain; }
-        Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
+        if !root.flush: Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
         TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     }
     if f.state != "thumb": Rectangle {
@@ -121,9 +125,82 @@ component FileItem inherits Rectangle {
     }
 }
 
+// The actions of one message, over it while the pointer or the keyboard is on it. A button
+// exists only where the network and you may. The row sets where it sits.
+component MessageBar inherits Rectangle {
+    in property <MsgRow> m;
+    // The pointer or the keyboard is on the message.
+    in property <bool> hot;
+    // A toolbar button: the message id and "react", "reply", "edit" or "delete".
+    callback action(string, string);
+    // The "more" button: the message id and where its menu opens.
+    callback more(string, length, length);
+    out property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered || b-more.hovered;
+    width: tb.preferred-width + 4px;
+    height: 28px;
+    property <float> shown: root.hot ? 1 : 0;
+    animate shown { duration: Theme.fast; easing: ease-out; }
+    opacity: self.shown;
+    visible: self.shown > 0.01;
+    border-radius: Theme.radius;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    accessible-role: groupbox;
+    accessible-label: "Message actions";
+    tbta := TouchArea {}
+    tb := HorizontalLayout {
+        padding: 1px;
+        spacing: 0px;
+        alignment: center;
+        b-react := IconButton {
+            visible: m.can-react;
+            width: m.can-react ? 26px : 0px;
+            icon: "smile";
+            label: "React (E)";
+            size: 26px;
+            clicked => { root.action(m.id, "react"); }
+        }
+        b-reply := IconButton {
+            visible: m.can-reply;
+            width: m.can-reply ? 26px : 0px;
+            icon: "reply";
+            label: "Reply (R)";
+            size: 26px;
+            clicked => { root.action(m.id, "reply"); }
+        }
+        b-edit := IconButton {
+            visible: m.can-edit;
+            width: m.can-edit ? 26px : 0px;
+            icon: "edit";
+            label: "Edit (C)";
+            size: 26px;
+            clicked => { root.action(m.id, "edit"); }
+        }
+        b-delete := IconButton {
+            visible: m.can-delete;
+            width: m.can-delete ? 26px : 0px;
+            icon: "trash";
+            label: "Delete (X)";
+            size: 26px;
+            clicked => { root.action(m.id, "delete"); }
+        }
+        b-more := IconButton {
+            icon: "more";
+            label: "More (copy)";
+            size: 26px;
+            clicked => { root.more(m.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+        }
+    }
+}
+
 component MessageItem inherits VerticalLayout {
     in property <MsgRow> m;
+    // The open chat is a group: in the bubble layout the others' runs show who wrote them.
+    in property <bool> group;
     callback link(string);
+    // A click on the quote of a reply: the id of the quoted message.
+    callback jump(string);
     callback older();
     // The row that loads the messages a jump left out came into view, or was clicked.
     callback gap();
@@ -143,6 +220,9 @@ component MessageItem inherits VerticalLayout {
     in property <length> view-top;
     in property <length> view-bottom;
 
+    // The words for the send state: the bubbles show a check, a screen reader hears these.
+    property <string> state-word: m.state == "pending" ? "Sending" : m.state == "sent" ? "Sent"
+        : m.state == "delivered" ? "Delivered" : m.state == "read" ? "Read" : "";
     property <bool> revealed: false;
     function check-reveal() {
         if (!m.selected) { root.revealed = false; }
@@ -228,15 +308,27 @@ component MessageItem inherits VerticalLayout {
     }
     if m.kind == "msg": mrow := Rectangle {
         accessible-role: list-item;
-        accessible-label: m.sender + ", " + m.time + (m.state == "failed" ? ", not sent: " + m.fail-reason : "") + (m.selected ? ", selected" : "");
-        property <bool> hot: row-ta.has-hover || tbar.hovered || m.selected;
-        background: m.selected ? Theme.selected : row-ta.has-hover || tbar.hovered ? Theme.hover : transparent;
-        border-radius: Theme.radius;
-        // A fixed 1 px edge that is clear when not selected, so the highlight fades and nothing
-        // jumps.
-        border-width: 1px;
-        border-color: m.selected ? Theme.border-strong : transparent;
-        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+        accessible-label: m.sender + ", " + m.time + (Theme.bubbles && root.state-word != "" ? ", " + root.state-word : "") + (m.state == "failed" ? ", not sent: " + m.fail-reason : "") + (m.selected ? ", selected" : "");
+        // The pointer is on the row's toolbar (whichever layout draws it says so).
+        property <bool> bar-over: false;
+        property <bool> hot: row-ta.has-hover || bar-over || m.selected;
+        // The list layout's highlight, inset from the pane's edges so it lines up with the
+        // messages and never runs into the chat list's edge or the day line above. In the bubble
+        // layout the bubble itself shows it (its edge), and under the pointer the toolbar says
+        // which one it is.
+        if !Theme.bubbles: Rectangle {
+            x: Theme.s2;
+            y: m.head ? 6px : 0px;
+            width: parent.width - 2 * Theme.s2;
+            height: parent.height - self.y;
+            background: m.selected ? Theme.selected : row-ta.has-hover || mrow.bar-over ? Theme.hover : transparent;
+            border-radius: Theme.radius;
+            // A fixed 1 px edge that is clear when not selected, so the highlight fades and
+            // nothing jumps.
+            border-width: 1px;
+            border-color: m.selected ? Theme.border-strong : transparent;
+            animate background, border-color { duration: Theme.fast; easing: ease-out; }
+        }
         // Only a message that just arrived fades in: a history load never does.
         arrived := Entrance { active: m.fresh; }
         opacity: m.fresh && !arrived.shown ? 0 : 1;
@@ -247,180 +339,309 @@ component MessageItem inherits VerticalLayout {
             height: parent.height;
             changed has-hover => { root.hovering(self.has-hover ? m.id : ""); }
         }
-        body-col := HorizontalLayout {
-            padding-left: Theme.s4;
-            padding-right: Theme.s6;
-            padding-top: m.head ? 12px : 1px;
-            padding-bottom: 2px;
-            spacing: Theme.s3;
-            // Avatar column: the avatar on the first message of a run, the time on the rest.
-            Rectangle {
-                width: 32px;
-                horizontal-stretch: 0;
-                if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px; }
-                // The time of a continuation row shows while the row is hovered or selected.
-                if !m.head && mrow.hot: Text {
-                    x: -6px;
-                    y: 3px;
-                    width: 44px;
-                    text: m.time;
-                    font-size: Theme.fs-xs;
-                    color: Theme.text-faint;
-                    horizontal-alignment: center;
+        body-col := VerticalLayout {
+            if !Theme.bubbles: HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s6;
+                padding-top: m.head ? 12px : 1px;
+                padding-bottom: 2px;
+                spacing: Theme.s3;
+                // Avatar column: the avatar on the first message of a run, the time on the rest.
+                Rectangle {
+                    width: 32px;
+                    horizontal-stretch: 0;
+                    if m.head: Avatar { y: 2px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px; }
+                    // The time of a continuation row shows while the row is hovered or selected.
+                    if !m.head && mrow.hot: Text {
+                        x: -6px;
+                        y: 3px;
+                        width: 44px;
+                        text: m.time;
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-faint;
+                        horizontal-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    if m.head: HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: start;
+                        Text {
+                            text: m.mine ? "You" : m.sender;
+                            font-weight: 600;
+                            font-size: Theme.fs-body;
+                            color: Theme.text;
+                        }
+                        Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                    }
+                    // Reply quote: who and the first line, above the text.
+                    if m.reply-sender != "": HorizontalLayout {
+                        spacing: Theme.s2;
+                        Rectangle {
+                            width: 18px;
+                            height: 10px;
+                            y: 6px;
+                            border-width: 0px;
+                            Path {
+                                viewbox-width: 18; viewbox-height: 10;
+                                commands: "M 1 10 L 1 1 L 18 1";
+                                stroke: Theme.border-strong;
+                                stroke-width: 1.5px;
+                            }
+                        }
+                        Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; overflow: elide; max-width: 160px; min-width: 0px; }
+                        Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                    }
+                    if m.has-text: StyledText {
+                        text: m.body;
+                        default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
+                        default-font-size: Theme.fs-body;
+                        link-color: Theme.link;
+                        selectable: true;
+                        link-clicked(u) => { root.link(u); }
+                    }
+                    for f[fi] in m.files: FileItem {
+                        f: f;
+                        clicked => { root.file-clicked(m.id, fi); }
+                        browser => { root.file-browser(m.id, fi); }
+                    }
+                    // One row that scrolls sideways when it is longer than the pane.
+                    if m.reactions.length > 0 || m.edited || (m.state != "" && m.state != "failed"): Flickable {
+                        height: 22px;
+                        content-width: marks.preferred-width;
+                        accessible-role: AccessibleRole.list;
+                        accessible-orientation: horizontal;
+                        accessible-label: "Reactions and send state";
+                        marks := HorizontalLayout {
+                            x: 0px;
+                            width: max(self.preferred-width, parent.width);
+                            spacing: Theme.s1;
+                            alignment: start;
+                            for r in m.reactions: ReactionChip {
+                                r: r;
+                                clickable: m.can-react;
+                                clicked => { root.react(m.id, r.emoji); }
+                            }
+                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            if m.state == "pending": HorizontalLayout {
+                                spacing: 4px;
+                                Icon { kind: "clock"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
+                                Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            }
+                            if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            if m.state == "delivered": HorizontalLayout {
+                                spacing: 4px;
+                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
+                                Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            }
+                            if m.state == "read": HorizontalLayout {
+                                spacing: 4px;
+                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.accent; }
+                                Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    if m.state == "failed": HorizontalLayout {
+                        spacing: 4px;
+                        Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
+                        Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                    }
                 }
             }
-            VerticalLayout {
-                spacing: 3px;
-                horizontal-stretch: 1;
-                if m.head: HorizontalLayout {
-                    spacing: Theme.s2;
-                    alignment: start;
-                    Text {
-                        text: m.mine ? "You" : m.sender;
+            // The bubble layout: yours on the right, the others' on the left, each message in a
+            // block. A run is one sender's messages close in time (`head` starts one).
+            if Theme.bubbles: HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s4;
+                padding-top: m.head ? Theme.s2 : 1px;
+                padding-bottom: m.reactions.length > 0 ? 2px : 0px;
+                spacing: Theme.s2;
+                // Yours hug the right edge: the spare room goes on the left.
+                if m.mine: Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                // In a group the others' runs start with their avatar.
+                if !m.mine && root.group: Rectangle {
+                    width: 32px;
+                    horizontal-stretch: 0;
+                    if m.head: Avatar { y: 0px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    min-width: 0px;
+                    max-width: min(560px, root.width * 0.7);
+                    spacing: 2px;
+                    if root.group && !m.mine && m.head: Text {
+                        text: m.sender;
+                        font-size: Theme.fs-sm;
                         font-weight: 600;
-                        font-size: Theme.fs-body;
-                        color: Theme.text;
+                        color: Theme.text-dim;
+                        overflow: elide;
+                        min-width: 0px;
                     }
-                    Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                }
-                // Reply quote: who and the first line, above the text.
-                if m.reply-sender != "": HorizontalLayout {
-                    spacing: Theme.s2;
-                    Rectangle {
-                        width: 18px;
-                        height: 10px;
-                        y: 6px;
-                        border-width: 0px;
-                        Path {
-                            viewbox-width: 18; viewbox-height: 10;
-                            commands: "M 1 10 L 1 1 L 18 1";
-                            stroke: Theme.border-strong;
-                            stroke-width: 1.5px;
+                    HorizontalLayout {
+                        alignment: m.mine ? end : start;
+                        bub := Rectangle {
+                            background: m.mine ? Theme.bubble-own : Theme.bubble-other;
+                            border-width: 1px;
+                            // Selected: the focus colour on its edge (the list layout tints the
+                            // row instead).
+                            border-color: m.state == "failed" ? Theme.danger : m.selected ? Theme.focus : Theme.border;
+                            animate border-color { duration: Theme.fast; easing: ease-out; }
+                            border-radius: Theme.radius;
+                            // Inside a run the corners that touch the next bubble are square.
+                            border-top-left-radius: !m.mine && !m.head ? 0px : Theme.radius;
+                            border-bottom-left-radius: !m.mine && !m.run-end ? 0px : Theme.radius;
+                            border-top-right-radius: m.mine && !m.head ? 0px : Theme.radius;
+                            border-bottom-right-radius: m.mine && !m.run-end ? 0px : Theme.radius;
+                            VerticalLayout {
+                                // The border's own pixel, so a picture lies inside it.
+                                padding: 1px;
+                                // The quoted message: a click goes to it when it is loaded.
+                                if m.reply-sender != "": HorizontalLayout {
+                                    padding: 6px;
+                                    padding-bottom: 0px;
+                                    Rectangle {
+                                        background: Theme.hover;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        border-radius: Theme.radius;
+                                        accessible-role: button;
+                                        accessible-label: "Reply to " + m.reply-sender + ": " + m.reply-text + ". Go to the message";
+                                        accessible-action-default => { root.jump(m.reply-id); }
+                                        VerticalLayout {
+                                            padding-left: Theme.s2;
+                                            padding-right: Theme.s2;
+                                            padding-top: 5px;
+                                            padding-bottom: 5px;
+                                            spacing: 1px;
+                                            Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; overflow: elide; min-width: 0px; }
+                                            Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.jump(m.reply-id); } }
+                                    }
+                                }
+                                // A picture goes edge to edge, a file card sits in a margin.
+                                for f[fi] in m.files: HorizontalLayout {
+                                    padding: f.state == "thumb" ? 0px : 6px;
+                                    padding-bottom: 0px;
+                                    FileItem {
+                                        f: f;
+                                        flush: true;
+                                        clicked => { root.file-clicked(m.id, fi); }
+                                        browser => { root.file-browser(m.id, fi); }
+                                    }
+                                }
+                                // The text with the time at its bottom right: on every message.
+                                HorizontalLayout {
+                                    padding-left: Theme.s3;
+                                    padding-right: Theme.s3;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: Theme.s2;
+                                    if m.has-text: StyledText {
+                                        text: m.body;
+                                        default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
+                                        default-font-size: Theme.fs-body;
+                                        link-color: Theme.link;
+                                        selectable: true;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        link-clicked(u) => { root.link(u); }
+                                    }
+                                    if !m.has-text: Rectangle { horizontal-stretch: 1; }
+                                    VerticalLayout {
+                                        alignment: end;
+                                        horizontal-stretch: 0;
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                            Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                            if m.state == "pending": Rectangle {
+                                                width: 12px;
+                                                height: 14px;
+                                                Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                                            }
+                                            if m.state == "pending" && m.progress == "": Text { text: "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                            // Sent is one check, delivered two, read two in the accent.
+                                            if m.state == "sent": Rectangle {
+                                                width: 12px;
+                                                height: 14px;
+                                                Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                                            }
+                                            if m.state == "delivered" || m.state == "read": Rectangle {
+                                                width: 18px;
+                                                height: 14px;
+                                                Icon { kind: "check"; x: 0px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? Theme.accent : Theme.text-faint; }
+                                                Icon { kind: "check"; x: 6px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? Theme.accent : Theme.text-faint; }
+                                            }
+                                        }
+                                    }
+                                }
+                                if m.state == "pending" && m.progress != "": HorizontalLayout {
+                                    padding-left: Theme.s3;
+                                    padding-right: Theme.s3;
+                                    padding-bottom: 6px;
+                                    Text { text: m.progress; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                                }
+                                if m.state == "failed": HorizontalLayout {
+                                    padding-left: Theme.s3;
+                                    padding-right: Theme.s3;
+                                    padding-bottom: 6px;
+                                    spacing: 4px;
+                                    Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
+                                    Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                                }
+                            }
+                            // The actions hang off the bubble's top outer corner, kept inside the
+                            // row and the visible part of the list.
+                            MessageBar {
+                                m: m;
+                                hot: mrow.hot;
+                                x: m.mine ? max(-self.width - 4px, mrow.absolute-position.x + 2px - bub.absolute-position.x)
+                                    : min(bub.width + 4px, mrow.absolute-position.x + root.width - bub.absolute-position.x - self.width - 2px);
+                                y: min(max(2px, root.view-top - bub.absolute-position.y + 2px), max(2px, root.view-bottom - bub.absolute-position.y - self.height - 2px));
+                                action(id, word) => { root.action(id, word); }
+                                more(id, x, y) => { root.more(id, x, y); }
+                                changed hovered => { mrow.bar-over = self.hovered; }
+                            }
                         }
                     }
-                    Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; overflow: elide; max-width: 160px; min-width: 0px; }
-                    Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
-                }
-                if m.has-text: StyledText {
-                    text: m.body;
-                    default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
-                    default-font-size: Theme.fs-body;
-                    link-color: Theme.link;
-                    selectable: true;
-                    link-clicked(u) => { root.link(u); }
-                }
-                for f[fi] in m.files: FileItem {
-                    f: f;
-                    clicked => { root.file-clicked(m.id, fi); }
-                    browser => { root.file-browser(m.id, fi); }
-                }
-                // One row that scrolls sideways when it is longer than the pane.
-                if m.reactions.length > 0 || m.edited || (m.state != "" && m.state != "failed"): Flickable {
-                    height: 22px;
-                    content-width: marks.preferred-width;
-                    accessible-role: AccessibleRole.list;
-                    accessible-orientation: horizontal;
-                    accessible-label: "Reactions and send state";
-                    marks := HorizontalLayout {
-                        x: 0px;
-                        width: max(self.preferred-width, parent.width);
-                        spacing: Theme.s1;
-                        alignment: start;
-                        for r in m.reactions: ReactionChip {
-                            r: r;
-                            clickable: m.can-react;
-                            clicked => { root.react(m.id, r.emoji); }
-                        }
-                        if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                        if m.state == "pending": HorizontalLayout {
-                            spacing: 4px;
-                            Icon { kind: "clock"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
-                            Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                        }
-                        if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                        if m.state == "delivered": HorizontalLayout {
-                            spacing: 4px;
-                            Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
-                            Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                        }
-                        if m.state == "read": HorizontalLayout {
-                            spacing: 4px;
-                            Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.accent; }
-                            Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                    // Reactions hang under the bubble, on its side.
+                    if m.reactions.length > 0: Flickable {
+                        height: 22px;
+                        preferred-width: rmarks.preferred-width;
+                        content-width: rmarks.preferred-width;
+                        accessible-role: AccessibleRole.list;
+                        accessible-orientation: horizontal;
+                        accessible-label: "Reactions";
+                        rmarks := HorizontalLayout {
+                            x: 0px;
+                            width: max(self.preferred-width, parent.width);
+                            spacing: Theme.s1;
+                            alignment: m.mine ? end : start;
+                            for r in m.reactions: ReactionChip {
+                                r: r;
+                                clickable: m.can-react;
+                                clicked => { root.react(m.id, r.emoji); }
+                            }
                         }
                     }
                 }
-                if m.state == "failed": HorizontalLayout {
-                    spacing: 4px;
-                    Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
-                    Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
-                }
+                if !m.mine: Rectangle { horizontal-stretch: 1; min-width: 0px; }
             }
         }
-        // The message's actions, on its top right while the pointer or the keyboard is on it.
-        // A button exists only where the network and you may.
-        tbar := Rectangle {
+        // The list layout's actions, on the row's top right.
+        if !Theme.bubbles: MessageBar {
+            m: m;
+            hot: mrow.hot;
             x: parent.width - self.width - Theme.s4;
             // At the top of the row, unless the row is cut by the top or the bottom of the list:
             // then it moves down or up to stay in what is seen.
             y: min(max(2px, root.view-top - mrow.absolute-position.y + 2px), max(2px, root.view-bottom - mrow.absolute-position.y - self.height - 2px));
-            width: tb.preferred-width + 4px;
-            height: 28px;
-            property <float> shown: parent.hot ? 1 : 0;
-            animate shown { duration: Theme.fast; easing: ease-out; }
-            opacity: self.shown;
-            visible: self.shown > 0.01;
-            property <bool> hovered: tbta.has-hover || b-react.hovered || b-reply.hovered || b-edit.hovered || b-delete.hovered || b-more.hovered;
-            border-radius: Theme.radius;
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-            accessible-role: groupbox;
-            accessible-label: "Message actions";
-            tbta := TouchArea {}
-            tb := HorizontalLayout {
-                padding: 1px;
-                spacing: 0px;
-                alignment: center;
-                b-react := IconButton {
-                    visible: m.can-react;
-                    width: m.can-react ? 26px : 0px;
-                    icon: "smile";
-                    label: "React (E)";
-                    size: 26px;
-                    clicked => { root.action(m.id, "react"); }
-                }
-                b-reply := IconButton {
-                    visible: m.can-reply;
-                    width: m.can-reply ? 26px : 0px;
-                    icon: "reply";
-                    label: "Reply (R)";
-                    size: 26px;
-                    clicked => { root.action(m.id, "reply"); }
-                }
-                b-edit := IconButton {
-                    visible: m.can-edit;
-                    width: m.can-edit ? 26px : 0px;
-                    icon: "edit";
-                    label: "Edit (C)";
-                    size: 26px;
-                    clicked => { root.action(m.id, "edit"); }
-                }
-                b-delete := IconButton {
-                    visible: m.can-delete;
-                    width: m.can-delete ? 26px : 0px;
-                    icon: "trash";
-                    label: "Delete (X)";
-                    size: 26px;
-                    clicked => { root.action(m.id, "delete"); }
-                }
-                b-more := IconButton {
-                    icon: "more";
-                    label: "More (copy)";
-                    size: 26px;
-                    clicked => { root.more(m.id, self.absolute-position.x, self.absolute-position.y + self.height); }
-                }
-            }
+            action(id, word) => { root.action(id, word); }
+            more(id, x, y) => { root.more(id, x, y); }
+            changed hovered => { mrow.bar-over = self.hovered; }
         }
     }
 }
@@ -723,6 +944,8 @@ export component Conversation inherits Rectangle {
     callback older();
     callback action(string, string);
     callback react(string, string);
+    // A click on the quote of a reply: the id of the quoted message.
+    callback jump(string);
     callback file-clicked(string, int);
     callback file-browser(string, int);
     callback more(string, length, length);
@@ -883,6 +1106,7 @@ export component Conversation inherits Rectangle {
             list := ListView {
                 for m in root.messages: MessageItem {
                     m: m;
+                    group: root.group;
                     view-top: list.absolute-position.y;
                     view-bottom: list.absolute-position.y + list.visible-height;
                     link(u) => { root.link(u); }
@@ -890,6 +1114,7 @@ export component Conversation inherits Rectangle {
                     gap => { root.gap(); }
                     action(id, word) => { root.action(id, word); }
                     react(id, emoji) => { root.react(id, emoji); }
+                    jump(id) => { root.jump(id); }
                     file-clicked(id, i) => { root.file-clicked(id, i); }
                     file-browser(id, i) => { root.file-browser(id, i); }
                     more(id, x, y) => { root.more(id, x, y); }

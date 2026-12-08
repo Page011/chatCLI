@@ -520,6 +520,8 @@ pub struct MsgItem {
     pub can_delete: bool,
     pub label: String,
     pub head: bool,
+    /// The last message of its run: the next row is not a message of the same run.
+    pub run_end: bool,
     pub sender: String,
     pub initials: String,
     pub tint: Rgb,
@@ -527,6 +529,8 @@ pub struct MsgItem {
     /// None when the message has no text of its own (only files).
     pub body: Option<StyledText>,
     pub mine: bool,
+    /// The quoted message's id, for a click on the quote.
+    pub reply_id: String,
     pub reply_sender: String,
     pub reply_text: String,
     pub reactions: Vec<(String, u32, bool)>,
@@ -663,8 +667,9 @@ fn message_item(
     // Only a message the network has confirmed has an id it can act on.
     let actionable = matches!(m.state, MessageState::Sent);
     let label = if m.from_me { "You" } else { m.sender.as_str() };
-    let (reply_sender, reply_text) = match &m.reply_to {
+    let (reply_id, reply_sender, reply_text) = match &m.reply_to {
         Some(q) => (
+            q.id.clone(),
             if q.sender.is_empty() {
                 "message"
             } else {
@@ -690,12 +695,14 @@ fn message_item(
         can_delete: actionable && m.from_me && caps.delete,
         label: String::new(),
         head,
+        run_end: false,
         sender: label.to_string(),
         initials: initials(label),
         tint: tint(person_key(m)),
         time: String::new(),
         body: cache.body(m, deleted, &text),
         mine: m.from_me,
+        reply_id,
         reply_sender,
         reply_text,
         reactions: m
@@ -805,6 +812,13 @@ pub fn message_items(
         prev = Some(m);
     }
     cache.end_pass();
+    // A run ends where the next row is not a message that continues it.
+    for i in 0..out.len() {
+        let next_continues = out
+            .get(i + 1)
+            .is_some_and(|n| n.kind == Kind::Msg && !n.head);
+        out[i].run_end = !next_continues;
+    }
     out
 }
 
@@ -1109,6 +1123,53 @@ mod tests {
         let heads: Vec<bool> = r[2..].iter().map(|x| x.head).collect();
         assert_eq!(heads, [true, false, true, true, true]);
         assert!(r[6].mine && r[6].sender == "You");
+    }
+
+    #[test]
+    fn a_run_ends_where_the_next_row_is_not_a_message_that_continues_it() {
+        let mut d = data();
+        let m = 60_000;
+        d.messages.insert(
+            "c".into(),
+            vec![
+                msg("1", "Alex", T0),
+                msg("2", "Alex", T0 + m),
+                msg("3", "Alex", T0 + 2 * m),
+                msg("4", "Sam", T0 + 3 * m),
+            ],
+        );
+        let ends: Vec<bool> = rows(&d)[2..].iter().map(|x| x.run_end).collect();
+        assert_eq!(ends, [false, false, true, true]);
+        // The NEW line between two messages of one sender closes the run before it.
+        let r = rows_with(&d, Some("3"), &NetMedia::default());
+        let ends: Vec<(Kind, bool)> = r[2..].iter().map(|x| (x.kind, x.run_end)).collect();
+        assert_eq!(
+            ends,
+            [
+                (Kind::Msg, false),
+                (Kind::Msg, true),
+                (Kind::New, true),
+                (Kind::Msg, true),
+                (Kind::Msg, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_carries_the_id_of_the_message_it_quotes() {
+        let mut d = data();
+        let mut reply = msg("2", "Alex", T0 + 1000);
+        reply.reply_to = Some(QuotedRef {
+            id: "1".into(),
+            sender: "Sam".into(),
+            sender_id: String::new(),
+            preview: "hello".into(),
+        });
+        d.messages
+            .insert("c".into(), vec![msg("1", "Sam", T0), reply]);
+        let r = rows(&d);
+        assert_eq!(r[3].reply_id, "1");
+        assert_eq!(rows(&d)[2].reply_id, "");
     }
 
     #[test]

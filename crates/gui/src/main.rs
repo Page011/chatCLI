@@ -25,6 +25,8 @@ mod relay;
 mod shot;
 mod switcher;
 mod view;
+#[cfg(windows)]
+mod winicon;
 mod winstate;
 
 use chatcli_core::log;
@@ -68,6 +70,8 @@ fn problem(message: &str, code: i32) -> ! {
         w.on_dismiss(|| {
             let _ = slint::quit_event_loop();
         });
+        #[cfg(windows)]
+        winicon::apply_soon(&w);
         w.run()
     });
     if shown.is_err() {
@@ -182,6 +186,28 @@ mod tests {
         );
         let e = guarded(|| -> u8 { panic!("{}", String::from("formatted")) }).unwrap_err();
         assert!(e.contains("formatted"), "{e}");
+    }
+
+    #[test]
+    fn the_icon_file_holds_exactly_the_eight_sizes() {
+        // The Windows exes embed this file and the window asks it for 16 and 32 px at 100%
+        // scale: a missing or swapped size would show a wrong or blurry icon.
+        let ico = include_bytes!("../../../assets/icon/chatcli.ico");
+        assert_eq!(&ico[..4], &[0, 0, 1, 0], "not an icon file");
+        let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
+        // A width byte of 0 means 256; every size is square.
+        let sizes: Vec<u32> = (0..count)
+            .map(|i| {
+                let e = &ico[6 + 16 * i..6 + 16 * (i + 1)];
+                assert_eq!(e[0], e[1], "entry {i} is not square");
+                if e[0] == 0 {
+                    256
+                } else {
+                    u32::from(e[0])
+                }
+            })
+            .collect();
+        assert_eq!(sizes, [16, 20, 24, 32, 48, 64, 128, 256]);
     }
 
     #[test]

@@ -48,15 +48,20 @@ Enter send  F1 help  Esc back  Ctrl+J newline  Ctrl+E emoji  Ctrl+O attach
 
 ## Download
 
-Get `chatcli-v<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/Page011/chatCLI/releases). Unzip it and run `chatcli.exe`, or put it on your `PATH`.
+[GitHub Releases](https://github.com/Page011/chatCLI/releases) has each app on its own. Download one or both:
 
-Verify the download before you run it. The release also has a `.sha256` file. In `cmd`, in the folder with the zip:
+- `chatcli-v<version>-x86_64-pc-windows-msvc.exe`: the terminal app. Run it in your terminal, or rename it `chatcli.exe` and put it on your `PATH`.
+- `chatcli-gui-v<version>-x86_64-pc-windows-msvc.exe`: the window app.
+
+They share your sign-ins and messages, and one runs at a time. `chatcli-v<version>-x86_64-pc-windows-msvc.zip` holds both (winget and Scoop install from it).
+
+Verify the download before you run it. Every file has a `.sha256` file beside it on the release. In `cmd`, in the folder with the download:
 
 ```
-certutil -hashfile chatcli-v<version>-x86_64-pc-windows-msvc.zip SHA256
+certutil -hashfile chatcli-v<version>-x86_64-pc-windows-msvc.exe SHA256
 ```
 
-The hash printed must match the one in the `.sha256` file.
+The hash printed must match the one in that file's `.sha256` file.
 
 The exe is not code-signed, so Windows SmartScreen may warn ("Windows protected your PC"). Check the hash, then choose **More info > Run anyway** only if you trust it. Building from source (next section) remains the alternative. Why it is not signed, and what the options are: [docs/code-signing.md](code-signing.md).
 
@@ -164,7 +169,7 @@ Microsoft allows polling the Teams APIs at most once a day. Live messages come f
 - **How it hooks up:** after you sign in, chatcli itself asks Microsoft Graph for a change-notification subscription on your chats (`/users/<your id>/chats/getAllMessages`, ids only, no message text). It points at `<relay URL>/graph/notify` and `/graph/lifecycle` and uses your own sign-in (delegated `Chat.ReadWrite`, so no admin is needed). Graph checks the Worker answers, then sends new-message ids there. chatcli renews the subscription every 12 hours and deletes it when you quit.
 - **If you skip it:** Teams still works. It just shows NOT LIVE and you press `r` to refresh.
 
-The release zip holds only `chatcli.exe`. The `relay` folder is in the source: run `git clone https://github.com/Page011/chatCLI.git`, or use **Code > Download ZIP** on GitHub and unzip it. Every command in this section runs from that `chatCLI` folder.
+The release has only the apps. The `relay` folder is in the source: run `git clone https://github.com/Page011/chatCLI.git`, or use **Code > Download ZIP** on GitHub and unzip it. Every command in this section runs from that `chatCLI` folder.
 
 You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up), [Bun](https://bun.sh), [Node.js](https://nodejs.org) 22.12 or newer (wrangler needs it), and the `relay` folder from the source.
 

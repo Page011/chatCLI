@@ -19,3 +19,6 @@ chatcli-tui.workspace = true
 chatcli-whatsapp.workspace = true
 tokio.workspace = true
 chrono.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

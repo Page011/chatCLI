@@ -351,15 +351,27 @@ export component Settings inherits Rectangle {
                         min-height: 24px;
                         padding-top: k.keys == "" ? Theme.s3 : 0px;
                         if k.keys == "": Text { text: k.what; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        // A long list of keys widens its column (the words wrap beside it), never
+                        // runs over the words or gets cut.
                         if k.keys != "": Rectangle {
-                            width: 160px;
-                            HorizontalLayout { alignment: start; VerticalLayout { alignment: center; Kbd { keys: k.keys; } } }
+                            width: max(160px, kb.width);
+                            HorizontalLayout { alignment: start; VerticalLayout { alignment: center; kb := Kbd { keys: k.keys; } } }
                         }
                         if k.keys != "": Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                     }
                 }
                 if root.page == "About": VerticalLayout {
                     spacing: Theme.s3;
+                    HorizontalLayout {
+                        alignment: start;
+                        Image {
+                            source: Theme.dark ? @image-url("../../../assets/icon/logo.svg") : @image-url("../../../assets/icon/logo-dark-text.svg");
+                            height: 32px;
+                            width: self.height * self.source.width / self.source.height;
+                            accessible-role: image;
+                            accessible-label: "chatcli";
+                        }
+                    }
                     for l in root.about: HorizontalLayout {
                         spacing: Theme.s4;
                         Text { text: l.label; width: 120px; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
