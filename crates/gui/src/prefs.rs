@@ -7,8 +7,9 @@
 //! kind; the app handles them itself.
 
 use chatcli_core::settings::{
-    SettingEdit, SettingValue, Settings, DATE_ORDERS, GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES,
-    MESSAGE_LAYOUTS, NOTIFY_PREVIEWS, TIME_FORMATS,
+    SettingEdit, SettingValue, Settings, CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN,
+    DATE_ORDERS, GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, MESSAGE_LAYOUTS, NETWORK_COLUMNS,
+    NOTIFY_PREVIEWS, TIME_FORMATS,
 };
 
 /// A page of the settings screen, in the order the list shows them.
@@ -63,6 +64,7 @@ pub enum Id {
     TimeFormat,
     DateOrder,
     MessageLayout,
+    NetworkColumn,
     NotifEnabled,
     NotifPreview,
     NotifSound,
@@ -78,13 +80,14 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 18] = [
+    pub const ALL: [Id; 19] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
         Id::TimeFormat,
         Id::DateOrder,
         Id::MessageLayout,
+        Id::NetworkColumn,
         Id::NotifEnabled,
         Id::NotifPreview,
         Id::NotifSound,
@@ -108,6 +111,7 @@ impl Id {
             Id::TimeFormat => "layout.time_format",
             Id::DateOrder => "layout.date_order",
             Id::MessageLayout => "gui.message_layout",
+            Id::NetworkColumn => "gui.networks",
             Id::NotifEnabled => "notifications.enabled",
             Id::NotifPreview => "notifications.preview",
             Id::NotifSound => "notifications.sound",
@@ -177,6 +181,7 @@ const THEME_LABELS: [(&str, &str); 3] =
     [("dark", "Dark"), ("light", "Light"), ("system", "System")];
 const MOTION_LABELS: [(&str, &str); 3] = [("system", "System"), ("on", "On"), ("off", "Off")];
 const LAYOUT_LABELS: [(&str, &str); 2] = [("list", "List"), ("bubbles", "Bubbles")];
+const NETWORK_LABELS: [(&str, &str); 2] = [("full", "Full"), ("thin", "Thin")];
 const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
 const DATE_LABELS: [(&str, &str); 3] = [
     ("dmy", "DD/MM/YY"),
@@ -311,6 +316,16 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                     .find(|(_, l)| *l == s.gui.message_layout)
                     .map_or("", |(n, _)| n),
             ),
+            choice(
+                Id::NetworkColumn,
+                "Network column",
+                "Thin: a slim strip with a bar for each network.",
+                &NETWORK_LABELS,
+                NETWORK_COLUMNS
+                    .iter()
+                    .find(|(_, c)| *c == s.gui.networks)
+                    .map_or("", |(n, _)| n),
+            ),
         ],
         Page::Notifications => vec![
             toggle(
@@ -411,6 +426,34 @@ pub fn page_of(id: Id) -> Page {
 
 type Done = Result<(Settings, Vec<SettingEdit>), String>;
 
+/// A pointer this close to the list's left edge (or closer) hides the list.
+const HIDE_WITHIN: f32 = 36.0;
+
+/// The width the chat list takes when its right edge is dragged to `wanted` pixels from the
+/// list's left edge: the full list from `CHAT_LIST_MIN` up (not past `CHAT_LIST_MAX`), the
+/// avatars width below that, and nothing at all within `HIDE_WITHIN` of the edge.
+pub fn chat_list_width_for(wanted: f32) -> u16 {
+    if wanted <= HIDE_WITHIN {
+        0
+    } else if wanted < f32::from(CHAT_LIST_MIN) {
+        CHAT_LIST_AVATARS
+    } else {
+        wanted.min(f32::from(CHAT_LIST_MAX)) as u16
+    }
+}
+
+/// The chat list was dragged (or double-clicked) to `px`: the new settings and the file edit.
+pub fn change_chat_list_width(s: &Settings, px: u16) -> (Settings, Vec<SettingEdit>) {
+    let mut n = s.clone();
+    n.gui.chat_list_width = chat_list_width_for(f32::from(px));
+    let edits = edit(
+        "gui",
+        "chat_list_width",
+        SettingValue::Int(i64::from(n.gui.chat_list_width)),
+    );
+    (n, edits)
+}
+
 fn on(value: &str) -> Result<bool, String> {
     match value.trim() {
         "on" | "true" => Ok(true),
@@ -502,6 +545,16 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             n.gui.message_layout = v;
             edit(table, key, v.to_setting())
         }
+        Id::NetworkColumn => {
+            let sp = spelled(&NETWORK_LABELS)?;
+            let (_, v) = NETWORK_COLUMNS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such column")?;
+            n.gui.networks = v;
+            edit(table, key, v.to_setting())
+        }
         Id::NotifPreview => {
             let sp = spelled(&PREVIEW_LABELS)?;
             let (_, v) = NOTIFY_PREVIEWS
@@ -583,7 +636,7 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
 mod tests {
     use super::*;
     use chatcli_core::settings::{
-        DateOrder, GuiMotion, GuiTheme, MessageLayout, NotifyPreview, TimeFormat,
+        DateOrder, GuiMotion, GuiTheme, MessageLayout, NetworkColumn, NotifyPreview, TimeFormat,
     };
 
     fn run(s: &Settings, id: Id, v: &str) -> (Settings, Vec<SettingEdit>) {
@@ -715,12 +768,69 @@ mod tests {
             )]
         );
         let shown = rows(Page::Layout, &n);
-        assert_eq!(shown[shown.len() - 1].value, "Bubbles");
+        let row = shown.iter().find(|r| r.id == Id::MessageLayout).unwrap();
+        assert_eq!(row.value, "Bubbles");
         assert_eq!(
             run(&n, Id::MessageLayout, "list").0.gui.message_layout,
             MessageLayout::List
         );
         assert!(err(&s, Id::MessageLayout, "Tiles").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn the_network_column_is_a_choice_on_the_layout_page_that_writes_its_spelling() {
+        let s = Settings::default();
+        let row = rows(Page::Layout, &s)
+            .into_iter()
+            .find(|r| r.id == Id::NetworkColumn)
+            .expect("a row on the Layout page");
+        assert_eq!(
+            (row.kind, row.value.as_str(), row.options.clone()),
+            (Kind::Choice, "Full", vec!["Full", "Thin"])
+        );
+        let (n, e) = run(&s, Id::NetworkColumn, "Thin");
+        assert_eq!(n.gui.networks, NetworkColumn::Thin);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "networks",
+                SettingValue::str("thin")
+            )]
+        );
+        assert!(err(&s, Id::NetworkColumn, "Wide").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn a_dragged_width_becomes_full_avatars_or_hidden() {
+        for (wanted, shown) in [
+            (600.0, 480),
+            (481.0, 480),
+            (480.0, 480),
+            (300.5, 300),
+            (220.0, 220),
+            (219.0, 72),
+            (100.0, 72),
+            (72.0, 72),
+            (37.0, 72),
+            (36.0, 0),
+            (0.0, 0),
+            (-20.0, 0),
+        ] {
+            assert_eq!(chat_list_width_for(wanted), shown, "{wanted}");
+        }
+        let s = Settings::default();
+        let (n, e) = change_chat_list_width(&s, 350);
+        assert_eq!(n.gui.chat_list_width, 350);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "chat_list_width",
+                SettingValue::Int(350)
+            )]
+        );
+        assert_eq!(change_chat_list_width(&n, 12).0.gui.chat_list_width, 0);
     }
 
     #[test]

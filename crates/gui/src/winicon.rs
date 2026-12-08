@@ -15,9 +15,11 @@ use std::time::Duration;
 const RESOURCE_ID: u16 = 1;
 /// How long after the loop starts the window has had its first icon from Slint.
 const DELAY: Duration = Duration::from_millis(200);
-/// The title bar's icon and the taskbar's, in pixels at 100% scale.
+/// The title bar's icon and the taskbar's, in pixels at 100% scale. Windows draws taskbar
+/// buttons at 24 px, not the 32 px of a classic big icon: a 32 px icon there is shrunk and its
+/// slanted edges blur, so the taskbar gets the 24 px drawing (30 and 36 px at 125% and 150%).
 const SMALL_PX: f64 = 16.0;
-const BIG_PX: f64 = 32.0;
+const BIG_PX: f64 = 24.0;
 
 /// Sets the icons just after the event loop starts: Slint puts its own icon on the window as
 /// it opens, so an earlier call would be overwritten.

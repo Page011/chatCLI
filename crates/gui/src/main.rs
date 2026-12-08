@@ -189,9 +189,10 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_file_holds_exactly_the_eight_sizes() {
-        // The Windows exes embed this file and the window asks it for 16 and 32 px at 100%
-        // scale: a missing or swapped size would show a wrong or blurry icon.
+    fn the_icon_file_holds_exactly_the_ten_sizes() {
+        // The Windows exes embed this file and the window asks it for 16 px (title bar) and
+        // 24 px (taskbar) at 100% scale, 30 and 36 px at 125% and 150%: a missing or swapped
+        // size would show a wrong or blurry icon.
         let ico = include_bytes!("../../../assets/icon/chatcli.ico");
         assert_eq!(&ico[..4], &[0, 0, 1, 0], "not an icon file");
         let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
@@ -207,7 +208,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(sizes, [16, 20, 24, 32, 48, 64, 128, 256]);
+        assert_eq!(sizes, [16, 20, 24, 30, 32, 36, 48, 64, 128, 256]);
     }
 
     #[test]

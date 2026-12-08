@@ -1121,6 +1121,18 @@ export component Conversation inherits Rectangle {
                     reveal(top, height) => { root.reveal(top, height); }
                     hovering(id) => { root.hovered-id = id; }
                 }
+                // The reader moved the list (wheel, drag, scroll bar): that alone decides whether
+                // it keeps following the newest message. Rows coming into view are measured as
+                // they appear, so the content height changes in the same frame; deciding from
+                // `changed content-y` below skipped such moves and the list jumped back down.
+                scrolled => {
+                    if (!root.anchoring) {
+                        root.stick = root.at-bottom;
+                        if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
+                            root.older();
+                        }
+                    }
+                }
                 // The box under the list grew or shrank (a reply bar, files, more lines of text):
                 // the newest message stays in view.
                 changed visible-height => {

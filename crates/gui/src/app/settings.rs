@@ -158,6 +158,18 @@ impl GuiApp {
         }
     }
 
+    /// The chat list was dragged or double-clicked to `px` wide: kept and written like any other
+    /// setting, once, when the drag ends.
+    pub fn set_chat_list_width(&mut self, px: u16) -> Out {
+        let (new, edits) = prefs::change_chat_list_width(&self.settings, px);
+        if new == *self.settings {
+            return Vec::new();
+        }
+        let out = self.apply_settings(new);
+        self.save_edits(&edits);
+        out
+    }
+
     /// Makes `new` the live settings. The backends get a copy when something they read changed.
     fn apply_settings(&mut self, new: Settings) -> Out {
         if self.settings.teams.photos != new.teams.photos {

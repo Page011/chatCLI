@@ -118,15 +118,18 @@ enum Phase {
     Finished,
 }
 
-/// A clipboard that keeps what is copied to it, so the run never touches the real one.
-struct FakeClipboard(Rc<RefCell<Vec<String>>>);
+/// A clipboard that keeps what is copied to it and counts how often it is read, so the run never
+/// touches the real one.
+struct FakeClipboard(Rc<RefCell<Vec<String>>>, Rc<Cell<u32>>);
 
 impl Clipboard for FakeClipboard {
     fn text(&mut self) -> Option<String> {
+        self.1.set(self.1.get() + 1);
         None
     }
 
     fn image(&mut self) -> Option<Rgba> {
+        self.1.set(self.1.get() + 1);
         None
     }
 
@@ -255,7 +258,8 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
         commands,
     );
     let copied: Rc<RefCell<Vec<String>>> = Rc::default();
-    shell.set_clipboard(Box::new(FakeClipboard(copied.clone())));
+    let reads: Rc<Cell<u32>> = Rc::default();
+    shell.set_clipboard(Box::new(FakeClipboard(copied.clone(), reads.clone())));
     shell.start(&window, events);
     window.show().expect("shown");
     // Files for the drop steps, in a folder of their own.
@@ -272,7 +276,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
     let mine: Rc<RefCell<String>> = Rc::default();
     let timer = Timer::default();
     {
-        let (shell, window, failures, phase, since, mine, copied, files) = (
+        let (shell, window, failures, phase, since, mine, copied, reads, files) = (
             shell.clone(),
             window.as_weak(),
             failures.clone(),
@@ -280,6 +284,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
             since.clone(),
             mine.clone(),
             copied.clone(),
+            reads.clone(),
             files.clone(),
         );
         timer.start(TimerMode::Repeated, Duration::from_millis(25), move || {
@@ -460,6 +465,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if unread(&shell) == 0 {
                         if !waited(1_800) {
                             return fail("read before the two seconds were up".into());
+                        }
+                        // Ctrl+V reads the clipboard here, on the window's thread, before the box
+                        // pastes: a worker reading it while the box pasted crashed the process.
+                        let before = reads.get();
+                        win.invoke_paste_requested();
+                        if reads.get() == before {
+                            return fail(
+                                "Ctrl+V did not read the clipboard on the window's thread".into(),
+                            );
                         }
                         win.invoke_send("hello e2e".into());
                         go(Phase::WaitPending);

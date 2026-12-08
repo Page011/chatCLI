@@ -4,8 +4,9 @@
 //! its pictures and files, files waiting in the message box, a file dragged over the window, the
 //! Teams settings, Appearance, the emoji picker, the switcher, the members panel of a group, the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
-//! secrets panel showing fake values), then quits. Scenes named `bubbles...` use the bubble
-//! layout, the rest the list layout. For looking at the window without a screen grab.
+//! secrets panel showing fake values, the thin network column, the chat list as avatars and
+//! hidden), then quits. Scenes named `bubbles...` use the bubble layout, the rest the list
+//! layout; the columns are at their defaults except in the scenes that name them. For looking at the window without a screen grab.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -37,9 +38,12 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 29] = [
+const SCENES: [&str; 32] = [
     "chat",
     "empty",
+    "networks-thin",
+    "list-avatars",
+    "list-hidden",
     "bubbles",
     "bubbles-group",
     "select",
@@ -399,6 +403,13 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                 win.window().set_size(slint::LogicalSize::new(w, h));
                 theme.set_mode("dark".into());
                 theme.set_bubbles(which.starts_with("bubbles"));
+                // Every scene sets both columns, so one that changes them leaves nothing behind.
+                win.set_rail_thin(which == "networks-thin");
+                win.set_list_width(match which {
+                    "list-avatars" => 72.0,
+                    "list-hidden" => 0.0,
+                    _ => 280.0,
+                });
                 shell.act(|app| setup(app, which, &files));
                 // The one-line path box is the window's own state, not the app's.
                 win.set_path_open(which == "path");
