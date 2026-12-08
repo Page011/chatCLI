@@ -1,6 +1,6 @@
  chatcli  Teams 103 LIVE   WhatsApp CONNECTING                                           Ctrl+C quit
 ╔ Settings ══════╗┌ About ─────────────────────────────────────────────────────────────────────────┐
-║Appearance      ║│Version             chatcli 0.1.0                                               │
+║Appearance      ║│Version             chatcli 0.2.0                                               │
 ║Layout          ║│Data folder         -                                                           │
 ║Notifications   ║│Log file            -                                                           │
 ║Media           ║│Settings file       -                                                           │

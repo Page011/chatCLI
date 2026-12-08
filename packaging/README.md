@@ -8,7 +8,7 @@ packaging/
   scoop/bucket/chatcli.json                       Scoop manifest
 ```
 
-Both install the release zip `chatcli-v<version>-x86_64-pc-windows-msvc.zip` from GitHub Releases. The zip holds a folder of that name with `chatcli.exe`, `README.md` and `LICENSE`, so both manifests name that folder (winget `RelativeFilePath`, Scoop `extract_dir`).
+Both install the release zip `chatcli-v<version>-x86_64-pc-windows-msvc.zip` from GitHub Releases. The zip holds a folder of that name with `chatcli.exe`, `chatcli-gui.exe` (the window app), `README.md` and `LICENSE`, so both manifests name that folder (winget `RelativeFilePath`, Scoop `extract_dir`).
 
 Both always check the hash: winget refuses a download that does not match `InstallerSha256`, and Scoop does the same with `hash`. The committed hash is a **placeholder (64 zeros)** until a release exists, so an install from these files fails closed rather than skipping the check.
 

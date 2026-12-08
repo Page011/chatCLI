@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chatcli-core",
  "chatcli-launch",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chatcli-core",
  "crossterm",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "image",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "chatcli-client",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-launch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chatcli-client",
  "chatcli-core",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-teams"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chatcli-core",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "chatcli-whatsapp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",

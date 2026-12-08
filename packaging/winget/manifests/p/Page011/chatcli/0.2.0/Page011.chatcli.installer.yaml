@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Page011.chatcli
+PackageVersion: 0.2.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: chatcli-v0.2.0-x86_64-pc-windows-msvc\chatcli.exe
+    PortableCommandAlias: chatcli
+Commands:
+  - chatcli
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Page011/chatCLI/releases/download/v0.2.0/chatcli-v0.2.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: b2ef647c57e88bbb7e1171e06ad04515d2f260398c956d0b7ad2a30a983e2963
+ManifestType: installer
+ManifestVersion: 1.6.0
