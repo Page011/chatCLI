@@ -34,8 +34,7 @@ export component Harness inherits Window {
     callback action(string, string);
     callback react(string, string);
     callback select-up();
-    callback select-move(int);
-    callback select-exit();
+    callback key(string, string, bool, bool, bool) -> bool;
     callback cancel-target();
     callback file-clicked(string, int);
     callback file-browser(string, int);
@@ -94,8 +93,7 @@ export component Harness inherits Window {
         action(id, w) => { root.action(id, w); }
         react(id, e) => { root.react(id, e); }
         select-up => { root.select-up(); }
-        select-move(d) => { root.select-move(d); }
-        select-exit => { root.select-exit(); }
+        key(c, t, ctrl, alt, shift) => { return root.key(c, t, ctrl, alt, shift); }
         cancel-target => { root.cancel-target(); }
     }
 }

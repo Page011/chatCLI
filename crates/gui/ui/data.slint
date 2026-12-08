@@ -166,6 +166,12 @@ export struct AboutLine {
     value: string,
 }
 
+// One line of the Keys page: the keys and what they do. A heading has no keys.
+export struct KeyLine {
+    keys: string,
+    what: string,
+}
+
 // One line of the @name or :shortcode list above the message box.
 export struct PopupRow {
     label: string,      // the member's name, or the emoji

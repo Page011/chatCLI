@@ -88,6 +88,8 @@ export component Rail inherits Rectangle {
 component ChatItem inherits Rectangle {
     in property <ChatRow> chat;
     in property <bool> current;
+    // The chat list has the keys: the current row's border is the focus colour.
+    in property <bool> keyed;
     callback picked();
     // The chat menu was asked for at this place in the window (right-click or "more").
     callback menu(length, length);
@@ -109,7 +111,7 @@ component ChatItem inherits Rectangle {
         border-radius: Theme.radius;
         background: root.current ? Theme.selected : t.has-hover ? Theme.hover : transparent;
         border-width: 1px;
-        border-color: root.current ? Theme.border-strong : transparent;
+        border-color: !root.current ? transparent : root.keyed ? Theme.focus : Theme.border-strong;
         animate background, border-color { duration: Theme.fast; easing: ease-out; }
         accessible-role: list-item;
         accessible-label: chat.title + (chat.unread > 0 ? ", " + chat.unread + " unread" : "") + ", " + chat.preview;
@@ -194,11 +196,35 @@ export component Sidebar inherits Rectangle {
     in property <string> current;
     in property <string> empty-text;
     in property <bool> can-search: true;
+    // The open chat's row (headings count), kept in view as the keys move; -1 none.
+    in property <int> current-row: -1;
+    // The keys are on this list: it takes the focus whenever the token moves.
+    in property <bool> keys-on;
+    in property <int> focus-token;
     callback picked(string);
     callback find();
     callback menu(string, length, length);
+    // A key while the list has the focus (Slint's text, Ctrl, Alt, Shift): true when used.
+    callback key(string, bool, bool, bool) -> bool;
+    callback keys-left();
     width: Theme.sidebar-width;
     background: Theme.sidebar;
+    init => { if (root.keys-on) { ks.focus(); } }
+    changed keys-on => { if (self.keys-on) { ks.focus(); } }
+    changed focus-token => { if (root.keys-on) { ks.focus(); } }
+    // Holds the keys for the list. A key it does not use goes on to the window's own keys.
+    ks := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) { return accept; }
+            reject
+        }
+        // A click into the message box (or anywhere that takes the focus) ends list keys.
+        focus-lost(reason) => {
+            if (reason == FocusReason.pointer-click) { root.keys-left(); }
+        }
+    }
     VerticalLayout {
         HorizontalLayout {
             height: 48px;
@@ -260,9 +286,12 @@ export component Sidebar inherits Rectangle {
             }
         }
         if root.chats.length > 0: ListView {
+            property <int> keyed-row: root.current-row;
+            changed keyed-row => { if (self.keyed-row >= 0) { self.ensure-row-visible(self.keyed-row, ScrollBehavior.instant); } }
             for c in root.chats: ChatItem {
                 chat: c;
                 current: c.id == root.current;
+                keyed: ks.has-focus;
                 picked => { root.picked(c.id); }
                 menu(x, y) => { root.menu(c.id, x, y); }
             }

@@ -9,7 +9,8 @@
 //!   Sixel / Kitty / iTerm2 graphics
 //! - `commands`, `palette`: the `/` command registry and the command bar; `settings_view`: the
 //!   settings screen model
-//! - `keymap`: named actions, key chords, the built-in keys, `[keys]` validation
+//! - `keymap` (from `chatcli-client`, shared with the window app): named actions, key chords,
+//!   the built-in keys, `[keys]` validation
 //! - `tour`: the guided tour's script (`chatcli --demo --tour`); `app/tour.rs` plays it
 //! - `ui`: drawing
 //! - `text`: width-aware helpers and the clock
@@ -23,7 +24,7 @@ mod composer;
 mod emoji;
 mod gfx;
 mod input;
-mod keymap;
+use chatcli_client::keymap;
 mod keys_edit;
 mod links;
 mod list;

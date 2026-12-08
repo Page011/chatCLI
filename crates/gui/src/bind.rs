@@ -10,8 +10,8 @@ use crate::pics::{NetMedia, Picture};
 use crate::prefs;
 use crate::relay::Line;
 use crate::ui::{
-    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, MemberRow, MenuRow, MsgRow,
-    NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
+    AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, KeyLine, MemberRow, MenuRow,
+    MsgRow, NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
 };
 use crate::view::{
     ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
@@ -154,6 +154,13 @@ pub fn about_line(l: &(&'static str, String)) -> AboutLine {
     AboutLine {
         label: l.0.into(),
         value: l.1.as_str().into(),
+    }
+}
+
+pub fn key_line(l: &crate::app::KeyLine) -> KeyLine {
+    KeyLine {
+        keys: l.keys.as_str().into(),
+        what: l.what.as_str().into(),
     }
 }
 

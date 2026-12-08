@@ -18,7 +18,9 @@ use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use tokio::time::{timeout_at, Instant};
 
-use crate::app::{CardItem, Decode, DecodeJob, GuiApp, InspectJob, MsgAction, OpenJob, Out};
+use crate::app::{
+    CardItem, Decode, DecodeJob, GuiApp, InspectJob, KeyLine, MsgAction, OpenJob, Out,
+};
 use crate::away;
 use crate::bind::{self, PrefItem};
 use crate::clip::{self, Clipboard};
@@ -117,6 +119,7 @@ struct Shown {
     prefs: Vec<PrefItem>,
     relay_lines: Vec<Line>,
     about: Vec<(&'static str, String)>,
+    key_lines: Vec<KeyLine>,
     draft_epoch: u64,
     cursor_epoch: u64,
     pin_epoch: u64,
@@ -147,6 +150,7 @@ pub struct Shell {
     prefs: Rc<VecModel<PrefRow>>,
     relay_lines: Rc<VecModel<RelayLine>>,
     about: Rc<VecModel<AboutLine>>,
+    key_lines: Rc<VecModel<crate::ui::KeyLine>>,
     attachments: Rc<VecModel<Attachment>>,
     shown: RefCell<Shown>,
     cache: RefCell<BodyCache>,
@@ -200,6 +204,7 @@ impl Shell {
             prefs: Rc::new(VecModel::default()),
             relay_lines: Rc::new(VecModel::default()),
             about: Rc::new(VecModel::default()),
+            key_lines: Rc::new(VecModel::default()),
             attachments: Rc::new(VecModel::default()),
             shown: RefCell::new(Shown::default()),
             cache: RefCell::new(BodyCache::default()),
@@ -229,6 +234,7 @@ impl Shell {
         window.set_pref_rows(ModelRc::from(shell.prefs.clone()));
         window.set_relay_lines(ModelRc::from(shell.relay_lines.clone()));
         window.set_about(ModelRc::from(shell.about.clone()));
+        window.set_key_lines(ModelRc::from(shell.key_lines.clone()));
         window.set_attachments(ModelRc::from(shell.attachments.clone()));
         shell
     }
@@ -732,14 +738,39 @@ impl Shell {
             app.select_newest(n);
             Vec::new()
         });
-        act!(on_select_move, |app, n, d| {
-            app.select_step(n, d as isize);
+        {
+            // A key where the keymap is read. Taken (true) only when the app did something; a
+            // key it leaves (every letter typed in the message box) costs no refresh.
+            let weak = self.me.clone();
+            window.on_key(move |ctx, text, ctrl, alt, shift| {
+                let Some(s) = weak.upgrade() else {
+                    return false;
+                };
+                let (Some(ctx), Some(chord)) = (
+                    crate::app::context(&ctx),
+                    crate::app::chord(&text, ctrl, alt, shift),
+                ) else {
+                    return false;
+                };
+                // The clock first: a chat shown by a key times its read from now.
+                let Ok(out) = s.app.try_borrow_mut().map(|mut app| {
+                    app.tick(now_ms());
+                    app.key(ctx, chord)
+                }) else {
+                    log::error("gui", "a key arrived while the app was busy: dropped");
+                    return false;
+                };
+                let Some(out) = out else {
+                    return false;
+                };
+                s.run(|_| out);
+                true
+            });
+        }
+        on!(on_keys_left, |s| s.run(|app| {
+            app.keys_left();
             Vec::new()
-        });
-        act!(on_select_exit, |app, n| {
-            app.select_clear(n);
-            Vec::new()
-        });
+        }));
         act!(on_cancel_target, |app, n| {
             app.cancel_target(n);
             Vec::new()
@@ -992,6 +1023,11 @@ impl Shell {
         );
         let open = ns.open.clone().unwrap_or_default();
         win.set_current(open.as_str().into());
+        let row = shown
+            .chats
+            .iter()
+            .position(|c| c.section.is_empty() && c.id == open);
+        win.set_current_row(row.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1));
         let title = ns
             .data
             .chats
@@ -1107,6 +1143,7 @@ impl Shell {
             shown.pin_epoch = app.pin_epoch;
             win.set_pin_token(win.get_pin_token().wrapping_add(1));
         }
+        win.set_list_keys(app.list_keys());
         if shown.focus_epoch != app.focus_epoch {
             shown.focus_epoch = app.focus_epoch;
             win.set_focus_token(win.get_focus_token().wrapping_add(1));
@@ -1174,6 +1211,12 @@ impl Shell {
                     .set_vec(about.iter().map(bind::about_line).collect::<Vec<_>>());
                 shown.about = about;
             }
+            bind::sync(
+                &self.key_lines,
+                &mut shown.key_lines,
+                app.key_lines(),
+                bind::key_line,
+            );
         }
 
         // The switcher, the emoji picker, the chat menu and the question.

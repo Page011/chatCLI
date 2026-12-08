@@ -3,7 +3,7 @@
 │Appearance      │║Reply               r                                       ║
 │Layout          │║React               e                                       ║
 │Notifications   │║Edit                c                                       ║
-│Media           │║Delete              x, d                                    ║
+│Media           │║Delete              x, d, Delete                            ║
 │Teams           │║Open link           u                                       ║
 │WhatsApp        │║Open media          o                                       ║
 │Keys            │║View image          v                                       ║

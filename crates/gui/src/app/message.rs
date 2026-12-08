@@ -139,6 +139,10 @@ impl GuiApp {
     }
 
     pub(super) fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
+        // A selected message holds the keys, wherever they were.
+        if id.is_some() {
+            self.list_keys = false;
+        }
         let ns = self.ns_mut(n);
         if ns.sel_msg != id {
             ns.sel_msg = id;
@@ -157,6 +161,18 @@ impl GuiApp {
                 true
             }
             None => false,
+        }
+    }
+
+    /// The oldest message held of the open chat (a jump: it may be far above the view).
+    pub fn select_oldest(&mut self, n: Network) {
+        let first = self
+            .open_messages(n)
+            .iter()
+            .find(|m| selectable(m))
+            .map(|m| m.id.clone());
+        if first.is_some() {
+            self.set_selected(n, first, 3);
         }
     }
 

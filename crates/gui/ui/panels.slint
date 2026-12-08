@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, Entrance } from "parts.slint";
-import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, MemberRow, FindRow } from "data.slint";
+import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow } from "data.slint";
 import { RelaySetup } from "relay.slint";
 import { AboutSlint, ListView } from "std-widgets.slint";
 
@@ -207,6 +207,7 @@ export component Settings inherits Rectangle {
     in property <RelayInfo> relay;
     in property <[RelayLine]> relay-lines;
     in property <[AboutLine]> about;
+    in property <[KeyLine]> key-lines;
     callback page-picked(string);
     callback pref-changed(string, string);
     callback teams-edited(int, string);
@@ -275,7 +276,7 @@ export component Settings inherits Rectangle {
                 PageHead {
                     title: root.page;
                     lead: root.page == "Teams" ? "Your own Entra app registration. Work or school accounts only."
-                        : root.page == "Keys" ? "The shortcuts of this window. They cannot be changed here." : "";
+                        : root.page == "Keys" ? "The same keys as the terminal app. Change them in settings.toml under [keys]." : "";
                     chip: root.page == "Teams" ? root.teams-status : "";
                     tone: root.teams-tone;
                 }
@@ -345,34 +346,16 @@ export component Settings inherits Rectangle {
                 }
                 if root.page == "Keys": VerticalLayout {
                     spacing: 6px;
-                    for k in [
-                        { keys: "Ctrl K", what: "Find a chat or run a command" },
-                        { keys: "Ctrl F", what: "Search every saved message; Enter jumps to the chosen one" },
-                        { keys: "Ctrl E", what: "Emoji picker for the message box (inserts at the cursor)" },
-                        { keys: "@", what: "In a group: mention a member (Up / Down, Tab or Enter picks, Esc closes)" },
-                        { keys: ":", what: "Emoji by name, two letters or more (same keys as @)" },
-                        { keys: "F2", what: "Open or close settings" },
-                        { keys: "Esc", what: "Close what is open; back to the message box" },
-                        { keys: "Enter", what: "Send, or save an edit" },
-                        { keys: "Shift Enter", what: "A new line in the message box" },
-                        { keys: "Up", what: "In an empty message box: select the newest message" },
-                        { keys: "Up / Down", what: "Move between messages while one is selected" },
-                        { keys: "R", what: "Reply to the selected message" },
-                        { keys: "E", what: "React to the selected message" },
-                        { keys: "C", what: "Edit the selected message (yours)" },
-                        { keys: "X or Delete", what: "Delete the selected message (yours), after a question" },
-                        { keys: "I", what: "Leave the selected message for the message box" },
-                        { keys: "Ctrl S", what: "Save the Teams boxes" },
-                        { keys: "Right-click", what: "Chat menu: pin, mute, hide, mark as read" },
-                        { keys: "Users button", what: "Show or hide the members of a group, beside the search button" },
-                    ]: HorizontalLayout {
+                    for k in root.key-lines: HorizontalLayout {
                         spacing: Theme.s4;
                         min-height: 24px;
-                        Rectangle {
-                            width: 120px;
+                        padding-top: k.keys == "" ? Theme.s3 : 0px;
+                        if k.keys == "": Text { text: k.what; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        if k.keys != "": Rectangle {
+                            width: 160px;
                             HorizontalLayout { alignment: start; VerticalLayout { alignment: center; Kbd { keys: k.keys; } } }
                         }
-                        Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                        if k.keys != "": Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                     }
                 }
                 if root.page == "About": VerticalLayout {
