@@ -88,10 +88,11 @@ pub enum Id {
     SendReadReceipts,
     SendTyping,
     DownloadImages,
+    AutoPlayVoice,
 }
 
 impl Id {
-    pub const ALL: [Id; 26] = [
+    pub const ALL: [Id; 27] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
@@ -118,6 +119,7 @@ impl Id {
         Id::SendReadReceipts,
         Id::SendTyping,
         Id::DownloadImages,
+        Id::AutoPlayVoice,
     ];
 
     /// The word the window sends back: `table.key` as in `settings.toml`.
@@ -149,6 +151,7 @@ impl Id {
             Id::SendReadReceipts => "whatsapp.send_read_receipts",
             Id::SendTyping => "whatsapp.send_typing",
             Id::DownloadImages => "whatsapp.download_images",
+            Id::AutoPlayVoice => "media.auto_play_voice",
         }
     }
 
@@ -484,6 +487,12 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                 "1 to 2048, not above the cache size.",
                 s.media.max_file_mb.to_string(),
             ),
+            toggle(
+                Id::AutoPlayVoice,
+                "Play next voice note automatically",
+                "When a voice note ends, the next one in the chat starts.",
+                s.media.auto_play_voice,
+            ),
         ],
         Page::Teams => vec![
             toggle(
@@ -812,6 +821,10 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             }
             n.media.max_file_mb = v;
             edit(table, key, SettingValue::Int(v as i64))
+        }
+        Id::AutoPlayVoice => {
+            n.media.auto_play_voice = on(value)?;
+            edit(table, key, SettingValue::Bool(n.media.auto_play_voice))
         }
         Id::FilesRead => {
             n.teams.files_read = on(value)?;

@@ -5,6 +5,7 @@
 
 mod app;
 mod attach;
+mod audio;
 mod away;
 mod bind;
 mod clip;

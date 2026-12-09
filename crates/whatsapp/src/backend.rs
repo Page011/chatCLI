@@ -178,8 +178,10 @@ pub(crate) enum Done {
         chat_id: String,
         result: Result<Vec<PersonRef>, String>,
     },
-    /// The About lines asked for (person id, text).
+    /// The About lines asked for (person id, text). `gen` is the session it started under; an
+    /// answer from an older one is dropped.
     About {
+        gen: u64,
         result: Result<Vec<(String, String)>, String>,
     },
     /// The member list fetched for receipts (not an answer to LoadMembers), as the library

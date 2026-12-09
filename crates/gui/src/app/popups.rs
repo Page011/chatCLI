@@ -264,8 +264,9 @@ impl GuiApp {
         vec![(n, Command::LoadMembers { chat_id })]
     }
 
-    /// `Event::Members`. A failure is kept for the panel (and shown as a notice when the panel
-    /// is closed, where an `@` asked); the `@name` list fills in as members arrive.
+    /// `Event::Members`. A failure is kept for the panel, and shown as a notice unless the
+    /// panel shows this chat's members (an `@` asked with the panel closed or on another tab);
+    /// the `@name` list fills in as members arrive.
     pub(super) fn members_arrived(
         &mut self,
         n: Network,
@@ -273,12 +274,14 @@ impl GuiApp {
         members: Vec<PersonRef>,
         error: Option<String>,
     ) -> Out {
-        let panel = self.panel_open();
+        let shown = n == self.active
+            && self.ns(n).open.as_deref() == Some(chat_id.as_str())
+            && self.members_view(n).is_some();
         let ns = self.ns_mut(n);
         match error {
             Some(e) => {
                 ns.members_error.insert(chat_id, e.clone());
-                if !panel {
+                if !shown {
                     self.push_notice(n, &e, true);
                 }
                 return Vec::new();
@@ -711,6 +714,17 @@ mod tests {
             error: Some("not allowed".into()),
         });
         assert!(b.notice().is_some_and(|n| n.is_error));
+        // With the panel on another tab the list cannot say it: a notice does.
+        let mut d = app();
+        d.panel_toggle(N);
+        d.panel_tab_picked(N, "media");
+        d.handle_event(Event::Members {
+            network: N,
+            chat_id: "g".into(),
+            members: Vec::new(),
+            error: Some("not allowed".into()),
+        });
+        assert!(d.notice().is_some_and(|n| n.is_error));
         // A group with nobody listed says so.
         let mut c = app();
         c.panel_toggle(N);

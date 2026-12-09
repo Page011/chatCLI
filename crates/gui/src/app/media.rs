@@ -275,6 +275,7 @@ impl GuiApp {
                 path,
                 max_bytes,
             }),
+            Then::Play => self.audio_fetched(n, &key, path),
             Then::Nothing => {}
         }
     }
@@ -296,6 +297,7 @@ impl GuiApp {
             msg: message_id,
             idx: index,
         };
+        self.audio_fetch_failed(n, &key);
         let item = self.ns_mut(n).media.entry(key);
         if matches!(item.fetch, Fetch::Downloading(Then::View)) {
             item.view = View::Hidden;
@@ -425,6 +427,18 @@ impl GuiApp {
             }
             _ => {}
         }
+        self.begin_fetch(n, key, att, Then::Open)
+    }
+
+    /// Asks the backend for the attachment, to `then` when it arrives. Where the file cannot be
+    /// fetched, says why and asks for nothing.
+    pub(super) fn begin_fetch(
+        &mut self,
+        n: Network,
+        key: MediaKey,
+        att: &Attachment,
+        then: Then,
+    ) -> Out {
         // A Teams file in someone's OneDrive: without the optional file scope the browser is
         // the only way, so skip the round trip.
         if let Some(url) = att.open_url.clone() {
@@ -448,7 +462,7 @@ impl GuiApp {
             index: key.idx,
         };
         let item = self.ns_mut(n).media.entry(key);
-        item.fetch = Fetch::Downloading(Then::Open);
+        item.fetch = Fetch::Downloading(then);
         item.opened = false;
         vec![(n, cmd)]
     }

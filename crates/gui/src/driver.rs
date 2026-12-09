@@ -23,6 +23,8 @@ use tokio::time::{timeout_at, Instant};
 use crate::app::{
     CardItem, Decode, DecodeJob, GuiApp, InspectJob, KeyLine, MsgAction, OpenJob, Out,
 };
+use crate::audio::output::{Device, Factory, Null};
+use crate::audio::Player;
 use crate::away;
 use crate::bind::{self, PrefItem};
 use crate::clip::{self, Clipboard};
@@ -50,6 +52,22 @@ use crate::winstate::{self, Change, Drag};
 /// Most events handed to the window in one go, and how long the pump waits for more.
 const BATCH_MAX: usize = 256;
 const BATCH_WINDOW: Duration = Duration::from_millis(16);
+
+/// How often the window asks the audio player where it is while something plays.
+const AUDIO_POLL: Duration = Duration::from_millis(250);
+
+/// The sound device for a real run. The demo and every test play through the null output: no
+/// device is opened and nothing makes a sound.
+fn audio_factory(demo: bool) -> Factory {
+    if std::env::var_os("CHATCLI_GUI_SHOT").is_some() {
+        // A screenshot never moves a note on.
+        Null::frozen_factory()
+    } else if demo || cfg!(test) {
+        Null::factory()
+    } else {
+        Device::factory()
+    }
+}
 
 /// How often a focused window asks whether the Windows session is still there.
 const AWAY_POLL: Duration = Duration::from_secs(2);
@@ -234,6 +252,10 @@ pub struct Shell {
     attachments: Rc<VecModel<Attachment>>,
     shown: RefCell<Shown>,
     cache: RefCell<BodyCache>,
+    /// The audio thread, started with the first play.
+    player: RefCell<Option<Player>>,
+    /// Asks the audio thread where it is while something plays or waits.
+    audio_timer: Timer,
     /// Window changes that could not be applied at once (the app was busy).
     pending: RefCell<Vec<Change>>,
     /// Drag and drop events that could not be applied at once.
@@ -291,6 +313,8 @@ impl Shell {
             attachments: Rc::new(VecModel::default()),
             shown: RefCell::new(Shown::default()),
             cache: RefCell::new(BodyCache::default()),
+            player: RefCell::new(None),
+            audio_timer: Timer::default(),
             pending: RefCell::new(Vec::new()),
             drags: RefCell::new(Vec::new()),
             clipboard: RefCell::new(Box::new(clip::System::default())),
@@ -398,7 +422,7 @@ impl Shell {
     /// on workers, hands files to their app on one, copies text, deletes clipboard pictures that
     /// are no longer needed. The answers go back to the app.
     fn drain_queues(&self) {
-        let (decodes, inspects, opens, copy, trash, demo, paste_root) = {
+        let (decodes, inspects, opens, copy, trash, demo, paste_root, audio) = {
             let Ok(mut app) = self.app.try_borrow_mut() else {
                 return;
             };
@@ -410,8 +434,18 @@ impl Shell {
                 app.take_trash(),
                 app.is_demo(),
                 app.paste_root(),
+                app.take_audio(),
             )
         };
+        if !audio.is_empty() {
+            let mut slot = self.player.borrow_mut();
+            let player = slot.get_or_insert_with(|| Player::spawn(audio_factory(demo)));
+            for cmd in audio {
+                player.send(cmd);
+            }
+            drop(slot);
+            self.watch_audio();
+        }
         let (relay_copy, relay_check) = match self.app.try_borrow_mut() {
             Ok(mut app) => (app.take_relay_copy(), app.take_relay_check()),
             Err(_) => (None, None),
@@ -485,6 +519,32 @@ impl Shell {
         }
         if let Some((n, result)) = copied {
             app.copy_done(n, result);
+        }
+    }
+
+    /// While something plays or waits, the player is asked where it is a few times a second; the
+    /// timer stops itself when nothing does.
+    fn watch_audio(&self) {
+        if self.audio_timer.running() {
+            return;
+        }
+        let weak = self.me.clone();
+        self.audio_timer
+            .start(TimerMode::Repeated, AUDIO_POLL, move || {
+                if let Some(s) = weak.upgrade() {
+                    s.poll_audio();
+                }
+            });
+    }
+
+    fn poll_audio(&self) {
+        let snap = self.player.borrow().as_ref().map(Player::snapshot);
+        if let Some(snap) = snap {
+            self.run(|app| app.audio_snapshot(&snap));
+        }
+        let idle = self.app.try_borrow().is_ok_and(|a| !a.audio_waiting());
+        if idle {
+            self.audio_timer.stop();
         }
     }
 
@@ -808,6 +868,19 @@ impl Shell {
             &id,
             usize::try_from(i).unwrap_or(usize::MAX)
         ));
+        act!(on_audio_act, |app, n, id, i, what, value| app.audio_act(
+            n,
+            &id,
+            usize::try_from(i).unwrap_or(usize::MAX),
+            &what,
+            value
+        ));
+        on!(on_now_toggle, |s| s.run(|app| app.audio_bar_toggle()));
+        on!(on_now_stop, |s| s.run(|app| {
+            app.audio_stop();
+            Vec::new()
+        }));
+        on!(on_now_show, |s| s.run(|app| app.audio_show()));
         act!(on_file_browser, |app, n, id, i| {
             app.file_browser(n, &id, usize::try_from(i).unwrap_or(usize::MAX));
             Vec::new()
@@ -1204,6 +1277,11 @@ impl Shell {
         win.set_active(active.key().into());
         win.set_screen(app.screen().into());
         win.set_banner(view::banner(&ns.data.status, ns.reconnecting()).into());
+        let bar = app.audio_bar();
+        win.set_now_on(bar.is_some());
+        win.set_now_who(bar.as_ref().map_or("", |b| b.who.as_str()).into());
+        win.set_now_clock(bar.as_ref().map_or("", |b| b.clock.as_str()).into());
+        win.set_now_playing(bar.as_ref().is_some_and(|b| b.playing));
 
         let media = &ns.media;
         bind::sync(

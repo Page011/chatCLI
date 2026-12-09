@@ -15,12 +15,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chatcli_core::doctor::{Check, Level};
-use chatcli_core::model::{MessageState, Network};
+use chatcli_core::model::{MediaKind, MessageState, Network};
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::app::{GuiApp, MsgAction, Out};
 use crate::driver::Shell;
+use crate::pics::{MediaKey, View};
 use crate::prefs::Page;
 use crate::ui::{MainWindow, Theme};
 
@@ -39,7 +40,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 41] = [
+const SCENES: [&str; 44] = [
     "chat",
     "empty",
     "networks-thin",
@@ -50,6 +51,9 @@ const SCENES: [&str; 41] = [
     "select",
     "bubbles-select",
     "bubbles-files",
+    "audio",
+    "bubbles-audio",
+    "audio-strip",
     "bubbles-sent",
     "bubbles-narrow",
     "reply",
@@ -95,13 +99,18 @@ const ZOOMED: (f32, f32) = (1520.0, 960.0);
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
-const SLOW: [&str; 4] = [
+const SLOW: [&str; 7] = [
+    "audio",
+    "bubbles-audio",
+    "audio-strip",
     "files",
     "bubbles-files",
     "panel-media",
     "bubbles-panel-media",
 ];
 const SLOW_DRAW: Duration = Duration::from_millis(2_200);
+/// When the audio scenes move the note: the demo has answered the download by then.
+const AUDIO_AFTER: Duration = Duration::from_millis(1_400);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -157,6 +166,8 @@ fn clear(app: &mut GuiApp) {
     app.set_pref("gui.zoom", "100");
     // An empty box, with no list over it.
     app.fill_draft(Network::Teams, "");
+    app.audio_stop();
+    app.audio_set_speed(Network::Teams, 10);
 }
 
 /// The message of the demo chat that has a file called `name`.
@@ -170,6 +181,22 @@ fn message_with(app: &GuiApp, name: &str) -> Option<String> {
             m.attachments
                 .iter()
                 .any(|a| a.name.as_deref() == Some(name))
+        })
+        .map(|m| m.id.clone())
+}
+
+/// The demo chat's voice note (`voice`) or its MP3.
+fn audio_message(app: &GuiApp, voice: bool) -> Option<String> {
+    app.ns(Network::Teams)
+        .data
+        .messages
+        .get(CHAT)?
+        .iter()
+        .find(|m| {
+            m.attachments.iter().any(|a| {
+                a.kind == MediaKind::Audio
+                    && (a.mime.as_deref().is_some_and(|m| m.contains("opus")) == voice)
+            })
         })
         .map(|m| m.id.clone())
 }
@@ -200,6 +227,15 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
                 if let Some(id) = message_with(app, file) {
                     out.extend(app.file_clicked(Network::Teams, &id, 0));
                 }
+            }
+        }
+        // The voice note plays at 1.5x beside the MP3's card; `audio-strip` leaves the chat while
+        // it plays. The scene moves it to a place once it has been downloaded.
+        "audio" | "bubbles-audio" | "audio-strip" => {
+            out.extend(app.open_chat(Network::Teams, CHAT));
+            app.audio_set_speed(Network::Teams, 15);
+            if let Some(id) = audio_message(app, true) {
+                out.extend(app.audio_toggle(Network::Teams, &id, 0));
             }
         }
         // A reply waiting in the box: the newest message stays wholly above it.
@@ -382,17 +418,22 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             };
             out.extend(app.panel_tab_picked(Network::Teams, tab));
             if tab == "media" {
-                // Pictures are the shared messages whose number is not 2 or 3 modulo 5.
+                // Pictures are the shared messages whose number is not 2 or 3 modulo 5. One an
+                // earlier scene showed already is left alone: a click would open it in its app.
                 for i in (0..40)
                     .rev()
                     .filter(|i| ![2, 3].contains(&(i % 5)))
                     .take(14)
                 {
-                    out.extend(app.file_clicked(
-                        Network::Teams,
-                        &format!("{GROUP}-shared{i:02}"),
-                        0,
-                    ));
+                    let key = MediaKey {
+                        chat: GROUP.to_string(),
+                        msg: format!("{GROUP}-shared{i:02}"),
+                        idx: 0,
+                    };
+                    let item = app.ns(Network::Teams).media.get(&key);
+                    if item.is_none_or(|m| m.view == View::Hidden) {
+                        out.extend(app.file_clicked(Network::Teams, &key.msg, 0));
+                    }
                 }
             }
         }
@@ -506,6 +547,25 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                         win.window()
                             .dispatch_event(WindowEvent::KeyReleased { text });
                     }
+                }
+                // The note is down and playing: put it a third of the way along (the screenshot's
+                // player never moves on by itself), and for the strip leave its chat.
+                if matches!(
+                    SCENES[scene.get()],
+                    "audio" | "bubbles-audio" | "audio-strip"
+                ) && !typed.get()
+                    && since.get().elapsed() > AUDIO_AFTER
+                {
+                    typed.set(true);
+                    shell.act(|app| {
+                        if let Some(id) = audio_message(app, true) {
+                            app.audio_seek(Network::Teams, &id, 0, 0.35);
+                        }
+                        if SCENES[scene.get()] == "audio-strip" {
+                            return app.open_chat(Network::Teams, GROUP);
+                        }
+                        Out::new()
+                    });
                 }
                 // One scene shows the "In chat" bar a hovered square has.
                 if SCENES[scene.get()] == "bubbles-panel-media"

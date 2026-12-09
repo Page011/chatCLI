@@ -38,6 +38,168 @@ component ReactionChip inherits Rectangle {
     ta := TouchArea { enabled: root.clickable; clicked => { root.clicked(); } }
 }
 
+// An audio file or voice note under a message: a play button, the name, the speed for a voice
+// note, and a bar that shows how far it is and can be pressed or dragged to move it. A file that
+// cannot be played says so and offers the default app.
+component AudioCard inherits Rectangle {
+    in property <FileCard> f;
+    // What was pressed ("toggle", "seek", "speed") and where on the bar (0 to 1).
+    callback audio(string, float);
+    // "Open in default app" on a file that cannot be played.
+    callback open();
+    property <bool> bad: f.play == "failed";
+    property <bool> active: f.play == "playing" || f.play == "paused";
+    // While the bar is held, it follows the pointer; the move is sent when it is let go.
+    property <bool> scrubbing: false;
+    property <float> scrub: 0;
+    property <float> shown: root.scrubbing ? root.scrub : f.progress;
+    border-radius: Theme.radius;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: root.bad ? Theme.danger : Theme.border;
+    HorizontalLayout {
+        padding: Theme.s2;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px * Theme.zoom;
+                height: 36px * Theme.zoom;
+                border-radius: Theme.radius;
+                background: pa.has-hover && pa.enabled ? Theme.selected : Theme.hover;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                animate background { duration: Theme.fast; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: (f.play == "playing" ? "Pause " : "Play ") + f.name;
+                accessible-enabled: f.play != "loading" && !root.bad;
+                accessible-action-default => { root.audio("toggle", 0); }
+                Icon {
+                    kind: root.bad ? "alert" : f.play == "playing" ? "pause" : f.play == "loading" ? "clock" : "play";
+                    tint: root.bad ? Theme.danger-text : Theme.text;
+                }
+                pa := TouchArea {
+                    enabled: f.play != "loading" && !root.bad;
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => { root.audio("toggle", 0); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px * Theme.zoom;
+            HorizontalLayout {
+                height: 20px * Theme.zoom;
+                spacing: Theme.s2;
+                Text {
+                    text: f.name;
+                    font-size: Theme.fs-md;
+                    font-weight: 500;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                if f.voice && !root.bad: Rectangle {
+                    width: 40px * Theme.zoom;
+                    height: 20px * Theme.zoom;
+                    border-radius: Theme.radius;
+                    background: sa.has-hover ? Theme.selected : Theme.hover;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    animate background { duration: Theme.fast; easing: ease-out; }
+                    accessible-role: button;
+                    accessible-label: "Speed " + f.speed + ". Press to change";
+                    accessible-action-default => { root.audio("speed", 0); }
+                    Text { text: f.speed; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    sa := TouchArea { mouse-cursor: pointer; clicked => { root.audio("speed", 0); } }
+                }
+            }
+            if !root.bad: HorizontalLayout {
+                height: 16px * Theme.zoom;
+                spacing: Theme.s2;
+                bar := Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 40px * Theme.zoom;
+                    accessible-role: slider;
+                    accessible-label: "Position of " + f.name;
+                    accessible-value: f.clock;
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 1;
+                    accessible-value-step: 0.05;
+                    // The rail, the part played, and the handle on the one that plays.
+                    Rectangle { y: (parent.height - self.height) / 2; height: 2px * Theme.zoom; background: Theme.border-strong; }
+                    Rectangle { x: 0px; y: (parent.height - self.height) / 2; height: 2px * Theme.zoom; width: root.shown * parent.width; background: Theme.accent; }
+                    if root.active: Rectangle {
+                        x: root.shown * (parent.width - self.width);
+                        y: (parent.height - self.height) / 2;
+                        width: 10px * Theme.zoom;
+                        height: 10px * Theme.zoom;
+                        border-radius: min(Theme.radius, 5px);
+                        background: Theme.text;
+                        border-width: 1px;
+                        border-color: Theme.raised;
+                    }
+                    TouchArea {
+                        enabled: root.active;
+                        mouse-cursor: self.enabled ? pointer : default;
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) {
+                                root.scrubbing = true;
+                                root.scrub = clamp(self.mouse-x / self.width, 0, 1);
+                            }
+                            if (e.kind == PointerEventKind.up && root.scrubbing) {
+                                root.scrubbing = false;
+                                root.audio("seek", clamp(self.mouse-x / self.width, 0, 1));
+                            }
+                            if (e.kind == PointerEventKind.cancel) { root.scrubbing = false; }
+                        }
+                        moved => { if (self.pressed) { root.scrub = clamp(self.mouse-x / self.width, 0, 1); } }
+                    }
+                }
+                Text {
+                    text: f.clock;
+                    font-size: Theme.fs-xs;
+                    color: Theme.text-faint;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+            if root.bad: HorizontalLayout {
+                height: 22px * Theme.zoom;
+                spacing: Theme.s2;
+                Text {
+                    text: f.note;
+                    font-size: Theme.fs-xs;
+                    font-weight: 600;
+                    color: Theme.danger-text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                Rectangle {
+                    width: ot.preferred-width + 16px * Theme.zoom;
+                    border-radius: Theme.radius;
+                    background: oa.has-hover ? Theme.selected : Theme.hover;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    animate background { duration: Theme.fast; easing: ease-out; }
+                    accessible-role: button;
+                    accessible-label: "Open " + f.name + " in the default app";
+                    accessible-action-default => { root.open(); }
+                    ot := Text { text: "Open in default app"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    oa := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+                }
+            }
+        }
+    }
+}
+
 // A file or picture under a message: a card with its state in words, or the picture itself once
 // it is loaded. A click loads, downloads or opens it; a failure says why in red, and a file with
 // only a web address offers the browser.
@@ -47,13 +209,19 @@ component FileItem inherits Rectangle {
     in property <bool> flush;
     callback clicked();
     callback browser();
+    callback audio(string, float);
     property <bool> bad: f.state == "failed";
     property <string> line: f.state == "failed" || f.state == "blocked" || f.state == "browser" ? f.note
         : f.note != "" ? f.meta + "  -  " + f.note : f.meta;
-    height: f.state == "thumb" ? f.thumb-h * 1px : 48px * Theme.zoom;
+    height: f.state == "thumb" ? f.thumb-h * 1px : f.audio ? 60px * Theme.zoom : 48px * Theme.zoom;
     // What a bubble makes room for; a list row ignores it.
-    preferred-width: f.state == "thumb" ? f.thumb-w * 1px : f.browser ? 400px * Theme.zoom : 260px * Theme.zoom;
-    max-width: f.state == "thumb" ? f.thumb-w * 1px : f.browser ? 460px * Theme.zoom : 340px * Theme.zoom;
+    preferred-width: f.state == "thumb" ? f.thumb-w * 1px : f.audio ? (f.play == "failed" ? 400px : 320px) * Theme.zoom : f.browser ? 400px * Theme.zoom : 260px * Theme.zoom;
+    max-width: f.state == "thumb" ? f.thumb-w * 1px : f.audio ? 420px * Theme.zoom : f.browser ? 460px * Theme.zoom : 340px * Theme.zoom;
+    if f.audio: AudioCard {
+        f: f;
+        audio(what, v) => { root.audio(what, v); }
+        open => { root.clicked(); }
+    }
     if f.state == "thumb": Rectangle {
         border-radius: Theme.radius;
         clip: true;
@@ -64,7 +232,7 @@ component FileItem inherits Rectangle {
         if !root.flush: Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
         TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     }
-    if f.state != "thumb": Rectangle {
+    if f.state != "thumb" && !f.audio: Rectangle {
         border-radius: Theme.radius;
         background: ta.has-hover ? Theme.hover : Theme.raised;
         border-width: 1px;
@@ -214,6 +382,8 @@ component MessageItem inherits VerticalLayout {
     // A click on a picture or file of this message: its id and which attachment.
     callback file-clicked(string, int);
     callback file-browser(string, int);
+    // A press on an audio card: the word ("toggle", "seek", "speed") and where on the bar.
+    callback audio-act(string, int, string, float);
     // The "more" button: the message id and where its menu opens.
     callback more(string, length, length);
     // The row asks to be scrolled into view: its top and height in window coordinates.
@@ -417,6 +587,7 @@ component MessageItem inherits VerticalLayout {
                         f: f;
                         clicked => { root.file-clicked(m.id, fi); }
                         browser => { root.file-browser(m.id, fi); }
+                        audio(w, v) => { root.audio-act(m.id, fi, w, v); }
                     }
                     // One row that scrolls sideways when it is longer than the pane.
                     if m.reactions.length > 0 || m.edited || (m.state != "" && m.state != "failed"): Flickable {
@@ -542,6 +713,7 @@ component MessageItem inherits VerticalLayout {
                                         flush: true;
                                         clicked => { root.file-clicked(m.id, fi); }
                                         browser => { root.file-browser(m.id, fi); }
+                                        audio(w, v) => { root.audio-act(m.id, fi, w, v); }
                                     }
                                 }
                                 // The text with the time at its bottom right: on every message.
@@ -946,6 +1118,15 @@ export component Conversation inherits Rectangle {
     in property <int> select-row: -1;
     in property <int> select-rows;
     in property <[Attachment]> attachments;
+    // Audio plays in another chat: the strip under the header names it. `now-clock` is the
+    // time (or the download), `now-playing` false means paused.
+    in property <bool> now-on;
+    in property <string> now-who;
+    in property <string> now-clock;
+    in property <bool> now-playing;
+    callback now-toggle();
+    callback now-stop();
+    callback now-show();
     // A file is being dragged over the window. A drop attaches it to this chat's message box.
     in property <bool> dropping;
     // Why a drop cannot attach here ("" when it can).
@@ -964,6 +1145,8 @@ export component Conversation inherits Rectangle {
     callback jump(string);
     callback file-clicked(string, int);
     callback file-browser(string, int);
+    // A press on an audio card: the word ("toggle", "seek", "speed") and where on the bar.
+    callback audio-act(string, int, string, float);
     callback more(string, length, length);
     callback attach-pick();
     callback attach-path(string);
@@ -1149,6 +1332,44 @@ export component Conversation inherits Rectangle {
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
         }
+        // What plays in another chat: who, the time, play or pause and stop. A click on the words
+        // shows the message.
+        if root.now-on: Rectangle {
+            height: 34px * Theme.zoom;
+            background: Theme.sidebar;
+            HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s3;
+                spacing: Theme.s2;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: root.now-playing ? "pause" : "play";
+                        label: root.now-playing ? "Pause" : "Play";
+                        size: 26px * Theme.zoom;
+                        clicked => { root.now-toggle(); }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    accessible-role: button;
+                    accessible-label: "Playing " + root.now-who + ". Show the message";
+                    accessible-action-default => { root.now-show(); }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: root.now-who; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                        Text { text: root.now-clock; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.now-show(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: "stop"; label: "Stop"; size: 26px * Theme.zoom; clicked => { root.now-stop(); } }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
         Rectangle {
             vertical-stretch: 1;
             // The chat background (the pane colour unless one was chosen) and its quiet pattern.
@@ -1175,6 +1396,7 @@ export component Conversation inherits Rectangle {
                     jump(id) => { root.jump(id); }
                     file-clicked(id, i) => { root.file-clicked(id, i); }
                     file-browser(id, i) => { root.file-browser(id, i); }
+                    audio-act(id, i, w, v) => { root.audio-act(id, i, w, v); }
                     more(id, x, y) => { root.more(id, x, y); }
                     reveal-token: root.reveal-token;
                     reveal(top, height) => { root.reveal(top, height); }

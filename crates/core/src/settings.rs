@@ -36,12 +36,13 @@ const LAYOUT_KEYS: [&str; 8] = [
     "emoji_picker",
 ];
 const NOTIFICATION_KEYS: [&str; 3] = ["enabled", "preview", "sound"];
-const MEDIA_KEYS: [&str; 5] = [
+const MEDIA_KEYS: [&str; 6] = [
     "cache_max_mb",
     "retention_days",
     "max_file_mb",
     "inline_images",
     "image_protocol",
+    "auto_play_voice",
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
@@ -322,6 +323,8 @@ pub struct MediaSettings {
     pub max_file_mb: u64,
     pub inline_images: bool,
     pub image_protocol: ImageProtocol,
+    /// The window app plays the next voice note of the chat when one ends.
+    pub auto_play_voice: bool,
 }
 
 impl Default for MediaSettings {
@@ -332,6 +335,7 @@ impl Default for MediaSettings {
             max_file_mb: 25,
             inline_images: true,
             image_protocol: ImageProtocol::default(),
+            auto_play_voice: false,
         }
     }
 }
@@ -937,6 +941,7 @@ fn media_section(t: &Table, _text: &str) -> Result<MediaSettings, Bad> {
         max_file_mb: number(t, "max_file_mb", d.max_file_mb, 1, 2048)?,
         inline_images: flag(t, "inline_images", d.inline_images)?,
         image_protocol: choice(t, "image_protocol", d.image_protocol, &IMAGE_PROTOCOLS)?,
+        auto_play_voice: flag(t, "auto_play_voice", d.auto_play_voice)?,
     };
     if out.max_file_mb > out.cache_max_mb {
         return Err(bad(
@@ -1574,6 +1579,7 @@ retention_days = 7
 max_file_mb = 50
 inline_images = false
 image_protocol = "kitty"
+auto_play_voice = true
 
 [teams]
 files_read = true
@@ -1608,6 +1614,7 @@ download_images = false
         assert_eq!(s.media.max_file_mb, 50);
         assert!(!s.media.inline_images);
         assert_eq!(s.media.image_protocol, ImageProtocol::Kitty);
+        assert!(s.media.auto_play_voice);
         assert!(s.teams.files_read && s.teams.files_write && s.teams.photos);
         assert!(
             !s.whatsapp.send_read_receipts

@@ -839,6 +839,24 @@ async fn about_lines_come_for_the_people_who_have_one_and_fail_quietly() {
 }
 
 #[tokio::test]
+async fn about_lines_from_a_stopped_session_are_dropped() {
+    let (mut b, mut erx, mut rx) = backend();
+    linked(&mut b);
+    b.on_command(Command::LoadAbout {
+        people: vec![ALEX.into()],
+    })
+    .await;
+    // Signed out (or another account) before the answer came.
+    b.gen += 1;
+    pump(&mut b, &mut rx).await;
+    let evs = drain(&mut erx);
+    assert!(
+        !evs.iter().any(|e| matches!(e, Out::About { .. })),
+        "{evs:?}"
+    );
+}
+
+#[tokio::test]
 async fn members_fail_in_a_direct_chat_offline_and_with_nothing_saved() {
     let (mut b, mut erx, mut rx) = backend();
     b.on_command(Command::LoadMembers {

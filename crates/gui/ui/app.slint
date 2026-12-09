@@ -217,6 +217,15 @@ export component MainWindow inherits Window {
     callback jump-to(string);
     callback file-clicked(string, int);
     callback file-browser(string, int);
+    callback audio-act(string, int, string, float);
+    // Audio playing in a chat other than the open one: the strip's words, and its buttons.
+    in property <bool> now-on;
+    in property <string> now-who;
+    in property <string> now-clock;
+    in property <bool> now-playing;
+    callback now-toggle();
+    callback now-stop();
+    callback now-show();
     callback attach-pick();
     callback attach-path(string);
     callback attach-remove(int);
@@ -446,6 +455,14 @@ export component MainWindow inherits Window {
                         jump(id) => { root.jump-to(id); }
                         file-clicked(id, i) => { root.file-clicked(id, i); }
                         file-browser(id, i) => { root.file-browser(id, i); }
+                        audio-act(id, i, w, v) => { root.audio-act(id, i, w, v); }
+                        now-on: root.now-on;
+                        now-who: root.now-who;
+                        now-clock: root.now-clock;
+                        now-playing: root.now-playing;
+                        now-toggle => { root.now-toggle(); }
+                        now-stop => { root.now-stop(); }
+                        now-show => { root.now-show(); }
                         more(id, x, y) => { root.message-menu-requested(id, x, y); }
                         attach-pick => { root.attach-pick(); }
                         attach-path(p) => { root.attach-path(p); }

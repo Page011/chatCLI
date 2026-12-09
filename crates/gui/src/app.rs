@@ -38,6 +38,9 @@ use crate::pics::NetMedia;
 use crate::prefs::{Id, Page};
 use crate::view;
 
+mod audio;
+#[cfg(test)]
+mod audio_tests;
 mod chatlist;
 mod finder;
 mod keys;
@@ -315,6 +318,10 @@ pub struct GuiApp {
     /// Client id of a send -> the clipboard picture it carries, deleted when the send is over.
     temp_for: HashMap<String, PathBuf>,
     media_sig: Option<media::MediaSig>,
+    /// Orders for the audio player thread, and the number of plays so far (each play carries its
+    /// own, so a late answer about an earlier one is told apart).
+    audio_cmds: Vec<crate::audio::Cmd>,
+    audio_serial: u64,
     /// Bumped when the message box should take the keyboard focus back.
     pub focus_epoch: u64,
     /// Bumped when the message box must take its text from the app (a chat was opened, a
@@ -396,6 +403,8 @@ impl GuiApp {
             trash: Vec::new(),
             temp_for: HashMap::new(),
             media_sig: None,
+            audio_cmds: Vec::new(),
+            audio_serial: 0,
             focus_epoch: 0,
             draft_epoch: 0,
             cursor_epoch: 0,
@@ -599,7 +608,8 @@ impl GuiApp {
             ns.data.now_ms = now_ms;
             changed |= ns.data.prune_typing(now_ms);
         }
-        changed || self.notice().map(|n| n.at_ms) != before
+        // A panel list cut short reads on with each tick until it is full.
+        changed || self.notice().map(|n| n.at_ms) != before || self.panel_reading()
     }
 
     /// Earliest clock time (ms) a settle, read or folded-toast timer is due, so the shell sleeps
@@ -786,7 +796,16 @@ impl GuiApp {
         };
         match ev {
             Event::Status(n, status) => {
+                // The session ended: the next one may be another account, so About lines are
+                // read again and none of this one's are shown.
+                let ended = matches!(status, Status::NeedsLogin { .. } | Status::Error { .. });
+                if ended {
+                    self.about_asked.retain(|(net, _)| *net != n);
+                }
                 let ns = self.ns_mut(n);
+                if ended {
+                    ns.about.clear();
+                }
                 match &status {
                     Status::Online { .. } => ns.was_online = true,
                     Status::NeedsLogin { .. } => ns.was_online = false,
