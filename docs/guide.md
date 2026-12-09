@@ -541,6 +541,25 @@ From the keyboard, in any pane: `Ctrl++` (or `Ctrl+=`) zooms in, `Ctrl+-` out an
 zoom = 120                  # 80 to 200 in steps of 10. Default 100
 ```
 
+### Window app side panel
+
+The window app (`chatcli-gui`) has a panel on the right of the open chat. Open it with the button at the right of the chat header, or with Ctrl+K and "Show side panel"; the close button, Esc and the same button put it away. It stays open when you switch chats, and it keeps its tab and its width.
+
+- **Members** (groups only): the people of the group, with their About line under the name where the network gives one. WhatsApp does; Teams does not. The lines are asked for once per group per run, when you look at this tab.
+- **Media:** pictures and videos as squares, newest first, in months. A picture that is already in the media cache shows itself; any other shows an icon, and clicking it downloads it and opens it with its app. Opening the panel downloads nothing. Resting the pointer on a square shows **In chat** along its bottom edge.
+- **Docs:** files with their name, type, size, sender and date. Click one to open it with its app (downloaded first when needed; the same rules as the `o` key, so executable types are refused).
+- **Links:** every web link in the chat, with its sender and date. Click one to open it in the browser, after the usual question.
+
+Each entry has **Show in chat**. It selects the message in the conversation and scrolls to it. When the chat does not hold that message, the window reads it and the messages around it from the copy chatcli keeps on this PC, so an old message is reached without scrolling there. A message you or someone else deleted for everyone is not listed. A message that is no longer stored on this PC gives a notice.
+
+Drag the panel's left edge to resize it (240 to 560 px at zoom 100; a double click resets it to 300). The conversation always keeps at least 424 px (times the zoom): the chat list gives way to the panel first, down to its avatars and then nothing, and a window too narrow for even that closes the panel.
+
+```toml
+[gui]
+side_panel_width = 360      # 240 to 560, in pixels at zoom 100. Default 300
+side_panel_open = true      # the panel is shown. Default false
+```
+
 ### Media
 
 Nothing downloads until you press `o` or `v` on a message, except WhatsApp pictures: those from others in the 20 newest messages of the open chat download by themselves (`[whatsapp] download_images`, see WhatsApp above). `o` fetches the attachment into the media cache and opens it in the default app. `v` shows a thumbnail under the message.

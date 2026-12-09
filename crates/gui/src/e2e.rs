@@ -1102,21 +1102,21 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         }
                         return;
                     }
-                    win.invoke_members_toggle();
+                    win.invoke_panel_toggle();
                     go(Phase::MembersShown);
                 }
                 Phase::MembersShown => {
-                    if !win.get_members_open() || win.get_members_state() != "ready" {
+                    if !win.get_panel_open() || win.get_panel_state() != "ready" {
                         if timed_out(5) {
                             fail(format!(
                                 "the members panel: open {}, state {:?}",
-                                win.get_members_open(),
-                                win.get_members_state()
+                                win.get_panel_open(),
+                                win.get_panel_state()
                             ));
                         }
                         return;
                     }
-                    if win.get_members().row_count() != 6 || win.get_members_count() != 6 {
+                    if win.get_members().row_count() != 6 {
                         return fail(format!("{} members listed", win.get_members().row_count()));
                     }
                     if win.get_chat_subtitle() != "6 members" {

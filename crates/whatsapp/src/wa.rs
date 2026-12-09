@@ -68,6 +68,8 @@ pub(crate) trait Wa: Send + Sync {
     ) -> Result<String, String>;
     async fn typing(&self, chat: Jid, composing: bool) -> Result<(), String>;
     async fn members(&self, chat: Jid) -> Result<Vec<Member>, String>;
+    /// The About line of each address that has one (an empty line is left out).
+    async fn about(&self, people: Vec<Jid>) -> Result<Vec<(Jid, String)>, String>;
     /// Tells the phone (and the other linked devices) the chat is read. No read receipts.
     async fn mark_chat_read(&self, chat: Jid) -> Result<(), String>;
     /// Read receipts: tells the sender "seen". `sender` names the author in a group.
@@ -422,6 +424,22 @@ impl Wa for RealWa {
             .map(|p| Member {
                 jid: p.jid.to_non_ad(),
                 pn: p.phone_number.as_ref().map(|j| j.to_non_ad()),
+            })
+            .collect())
+    }
+
+    async fn about(&self, people: Vec<Jid>) -> Result<Vec<(Jid, String)>, String> {
+        let info = self
+            .client
+            .contacts()
+            .get_user_info(&people)
+            .await
+            .map_err(|e| chain(&e))?;
+        Ok(info
+            .into_iter()
+            .filter_map(|(jid, i)| {
+                let text = i.status?.trim().to_string();
+                (!text.is_empty()).then_some((jid, text))
             })
             .collect())
     }

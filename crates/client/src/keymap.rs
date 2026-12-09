@@ -802,6 +802,11 @@ impl Keymap {
             .filter(|a| common_applies(*a, ctx))
     }
 
+    /// Whether `[keys.<ctx>]` takes `chord` away (an explicit "unbound").
+    pub fn unbinds(&self, ctx: Context, chord: KeyChord) -> bool {
+        self.hidden.contains(&(ctx, chord))
+    }
+
     /// The single keys `action` has in exactly `ctx` (not `[keys.common]`), the first one being the one
     /// hints show. Sequences are not listed.
     pub fn keys_in(&self, ctx: Context, action: Action) -> Vec<KeyChord> {

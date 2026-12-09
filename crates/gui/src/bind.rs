@@ -6,15 +6,17 @@ use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::app::{CardItem, RelayView, TeamsView};
 use crate::markup;
-use crate::pics::{NetMedia, Picture};
+use crate::pics::{MediaKey, NetMedia, Picture};
 use crate::prefs;
 use crate::relay::Line;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, KeyLine, MemberRow, MenuRow,
-    MsgRow, NetTab, PopupRow, PrefRow, Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
+    MsgRow, NetTab, PanelCell, PanelDocRow, PanelLinkRow, PanelMediaRow, PopupRow, PrefRow,
+    Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
 };
 use crate::view::{
-    ChatItem, EmojiItem, FindItem, MemberItem, MsgItem, PopupLine, Rgb, SwitchItem, TabView,
+    ChatItem, DocItem, EmojiItem, FindItem, LinkItem, MediaLine, MemberItem, MsgItem, PopupLine,
+    Rgb, SwitchItem, TabView,
 };
 
 /// The picture as the window draws it.
@@ -106,7 +108,51 @@ pub fn member_row(m: &MemberItem, media: &NetMedia) -> MemberRow {
         tint: color(m.tint),
         photo: photo.map(image_of).unwrap_or_default(),
         has_photo: photo.is_some(),
+        about: m.about.as_str().into(),
         you: m.you,
+    }
+}
+
+pub fn media_row(l: &MediaLine, chat: &str, media: &NetMedia) -> PanelMediaRow {
+    let cells: Vec<PanelCell> = l
+        .cells
+        .iter()
+        .map(|c| {
+            let key = MediaKey {
+                chat: chat.to_string(),
+                msg: c.msg.clone(),
+                idx: c.idx,
+            };
+            let thumb = media.cells.get(&key).filter(|_| c.thumb);
+            PanelCell {
+                index: c.index,
+                thumb: thumb.map(image_of).unwrap_or_default(),
+                has_thumb: thumb.is_some(),
+                video: c.video,
+                label: c.label.as_str().into(),
+            }
+        })
+        .collect();
+    PanelMediaRow {
+        heading: l.heading.as_str().into(),
+        cells: ModelRc::new(VecModel::from(cells)),
+    }
+}
+
+pub fn doc_row(d: &DocItem) -> PanelDocRow {
+    PanelDocRow {
+        index: d.index,
+        name: d.name.as_str().into(),
+        meta: d.meta.as_str().into(),
+        who: d.who.as_str().into(),
+    }
+}
+
+pub fn link_row(l: &LinkItem) -> PanelLinkRow {
+    PanelLinkRow {
+        index: l.index,
+        url: l.url.as_str().into(),
+        who: l.who.as_str().into(),
     }
 }
 

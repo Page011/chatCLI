@@ -867,27 +867,27 @@ fn the_box_reports_its_cursor_and_puts_it_where_the_app_says() {
 }
 
 #[test]
-fn the_header_has_search_and_emoji_buttons_and_members_only_in_a_group() {
+fn the_header_has_search_emoji_and_side_panel_buttons_in_every_chat() {
     use i_slint_backend_testing::AccessibleRole::Button;
     let h = start(Rc::new(VecModel::default()));
     let seen: Rc<RefCell<Vec<&'static str>>> = Rc::default();
     let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
     h.on_find(move || a.borrow_mut().push("find"));
-    h.on_members(move || b.borrow_mut().push("members"));
+    h.on_panel(move || b.borrow_mut().push("panel"));
     h.on_emoji(move || c.borrow_mut().push("emoji"));
-    assert!(
-        find(&h, Button, "Show members").is_none(),
-        "a direct chat has no members button"
-    );
     let search = find(&h, Button, "Search all messages (Ctrl+F)").expect("a search button");
     click(&h, &search);
     let smile = find(&h, Button, "Emoji (Ctrl+E)").expect("an emoji button by the box");
     click(&h, &smile);
+    let panel = find(&h, Button, "Show the side panel").expect("a side panel button");
+    click(&h, &panel);
+    assert_eq!(seen.borrow().as_slice(), ["find", "emoji", "panel"]);
     h.set_group(true);
     settle(&h);
-    let users = find(&h, Button, "Show members").expect("a members button in a group");
-    click(&h, &users);
-    assert_eq!(seen.borrow().as_slice(), ["find", "emoji", "members"]);
+    assert!(
+        find(&h, Button, "Show the side panel").is_some(),
+        "a group has the same button"
+    );
 }
 
 /// A jump (direction 3) to row `want` of 300: the view goes to where an average row would be,

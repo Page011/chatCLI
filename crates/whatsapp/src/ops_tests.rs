@@ -39,6 +39,7 @@ enum Call {
     },
     Typing(Jid, bool),
     Members(Jid),
+    About(Vec<Jid>),
     MarkRead(Jid),
     Receipts(Jid, Option<Jid>, Vec<String>),
     Flag(Jid, ChatFlag, bool),
@@ -191,6 +192,15 @@ impl Wa for FakeWa {
                 jid: j.parse().unwrap(),
                 pn: pn.as_ref().map(|p| p.parse().unwrap()),
             })
+            .collect())
+    }
+
+    async fn about(&self, people: Vec<Jid>) -> Result<Vec<(Jid, String)>, String> {
+        self.record(Call::About(people.clone()))?;
+        Ok(people
+            .into_iter()
+            .filter(|j| j.user == "15550100001")
+            .map(|j| (j, "At the office".to_string()))
             .collect())
     }
 
@@ -777,6 +787,55 @@ async fn members_come_from_the_group_are_cached_and_never_include_me() {
     assert!(evs
         .iter()
         .any(|e| matches!(e, Out::Members { members, error: None, .. } if members.len() == 3)));
+}
+
+#[tokio::test]
+async fn about_lines_come_for_the_people_who_have_one_and_fail_quietly() {
+    let (mut b, mut erx, mut rx) = backend();
+    // Not linked: answered empty.
+    b.on_command(Command::LoadAbout {
+        people: vec![ALEX.into()],
+    })
+    .await;
+    assert!(matches!(&drain(&mut erx)[0], Out::About { people, .. } if people.is_empty()));
+    let fake = linked(&mut b);
+    b.on_command(Command::LoadAbout {
+        people: vec![
+            ALEX.into(),
+            SAM.into(),
+            "not an address".into(),
+            TEAM.into(),
+        ],
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    let evs = drain(&mut erx);
+    let Some(Out::About { people, .. }) = evs.iter().find(|e| matches!(e, Out::About { .. }))
+    else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(people, &[(ALEX.to_string(), "At the office".to_string())]);
+    let asked = fake.calls().into_iter().find_map(|c| match c {
+        Call::About(j) => Some(j),
+        _ => None,
+    });
+    assert_eq!(
+        asked.map(|j| j.len()),
+        Some(2),
+        "only phone and hidden addresses"
+    );
+    // A failed lookup is an empty answer and no notice.
+    fake.fail_with("offline");
+    b.on_command(Command::LoadAbout {
+        people: vec![ALEX.into()],
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    let evs = drain(&mut erx);
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, Out::About { people, .. } if people.is_empty())));
+    assert!(!evs.iter().any(|e| matches!(e, Out::Notice { .. })));
 }
 
 #[tokio::test]

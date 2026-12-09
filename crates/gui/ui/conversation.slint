@@ -932,9 +932,9 @@ export component Conversation inherits Rectangle {
     in-out property <string> draft;
     // Rust bumps this to say "show the newest message" (a chat was opened, or you sent one).
     in property <int> pin-token;
-    // The chat is a group: the members button is shown. `members-open`: the panel is.
+    // The chat is a group. `panel-open`: the side panel is.
     in property <bool> group;
-    in property <bool> members-open;
+    in property <bool> panel-open;
     // The list above the message box, and where the app wants the cursor after it changed the
     // text (the token moves when it does).
     in property <bool> popup-open;
@@ -973,7 +973,7 @@ export component Conversation inherits Rectangle {
     callback select-up();
     callback cancel-target();
     callback find();
-    callback members();
+    callback panel();
     callback emoji();
     callback gap();
     callback popup-move(int);
@@ -1033,6 +1033,8 @@ export component Conversation inherits Rectangle {
     changed jump-token => { root.follow-selection(); }
     // Takes the view to the selected row, as the way it moved says.
     function follow-selection() {
+        // A move of the selection ends a zoom's catch-up: the estimate is for the old row.
+        root.zoom-ticks = 60;
         root.shown = false;
         root.smooth = false;
         if (root.selected != "" && root.select-dir == 2) { root.stick = true; root.to-bottom(); }
@@ -1134,14 +1136,14 @@ export component Conversation inherits Rectangle {
                     alignment: center;
                     IconButton { icon: "search"; label: "Search all messages (Ctrl+F)"; size: 30px * Theme.zoom; clicked => { root.find(); } }
                 }
-                if root.group: VerticalLayout {
+                VerticalLayout {
                     alignment: center;
                     IconButton {
-                        icon: "users";
-                        label: root.members-open ? "Hide members" : "Show members";
+                        icon: "panel";
+                        label: root.panel-open ? "Hide the side panel" : "Show the side panel";
                         size: 30px * Theme.zoom;
-                        forced-hover: root.members-open;
-                        clicked => { root.members(); }
+                        forced-hover: root.panel-open;
+                        clicked => { root.panel(); }
                     }
                 }
             }

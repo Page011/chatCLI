@@ -219,6 +219,8 @@ pub struct Capabilities {
     pub pin: bool,
     pub mute: bool,
     pub hide: bool,
+    /// People's About lines can be asked for (`Command::LoadAbout`).
+    pub about: bool,
 }
 
 impl Capabilities {
@@ -239,6 +241,7 @@ impl Capabilities {
             pin: true,
             mute: true,
             hide: true,
+            about: true,
         }
     }
 }
@@ -482,6 +485,11 @@ pub enum Event {
         members: Vec<PersonRef>,
         error: Option<String>,
     },
+    /// Answer to LoadAbout: person id and About line, for the people who have one.
+    About {
+        network: Network,
+        people: Vec<(String, String)>,
+    },
     /// Answer to FetchAvatars. `path` is a square PNG in the media cache; None = no photo, not
     /// allowed, or failed. The TUI does not ask again this session.
     Avatar {
@@ -569,6 +577,11 @@ pub enum Command {
     LoadMembers {
         chat_id: String,
     },
+    /// The About lines of people of this network (WhatsApp user ids), for the window app's
+    /// members list. Answered with one `Event::About`; never asked of Teams, which has none.
+    LoadAbout {
+        people: Vec<String>,
+    },
     /// Own typing state (WhatsApp). The TUI sends active=true at most once per 5 s per chat,
     /// and active=false on send.
     Typing {
@@ -650,6 +663,10 @@ pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
                 path: None,
             })
             .collect(),
+        Command::LoadAbout { .. } => vec![Event::About {
+            network,
+            people: Vec::new(),
+        }],
         Command::SetChatFlag { flag, .. } => vec![notice(match flag {
             ChatFlag::Pinned => "Pinning",
             ChatFlag::Muted => "Muting",
@@ -775,6 +792,9 @@ mod tests {
                 before_id: String::new(),
             },
             Command::LoadMembers { chat_id: chat_id() },
+            Command::LoadAbout {
+                people: vec!["p".into()],
+            },
             Command::SetChatFlag {
                 chat_id: chat_id(),
                 flag: ChatFlag::Pinned,

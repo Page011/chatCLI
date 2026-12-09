@@ -13,6 +13,11 @@ pub fn away(active: bool, locked: Option<bool>) -> bool {
 
 /// True while the session is locked or disconnected. Anywhere but Windows: never.
 pub fn is_away() -> bool {
+    // Tests run in whatever session the machine has, and a disconnected Remote Desktop one
+    // counts as away: they always see someone at the PC.
+    if cfg!(test) {
+        return false;
+    }
     #[cfg(windows)]
     {
         match win::query() {

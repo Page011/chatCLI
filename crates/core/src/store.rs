@@ -24,6 +24,21 @@ use crate::Result;
 
 const SCHEMA_VERSION: i64 = 4;
 
+/// One attachment of a stored message, as the chat's Media and Docs lists page them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredFile {
+    pub message_id: String,
+    pub ts: i64,
+    pub sender: String,
+    pub from_me: bool,
+    /// The attachment's place in its message.
+    pub index: u32,
+    pub attachment: Attachment,
+}
+
+/// Where a page of `chat_files` ended: `(ts, message id, index)` of its last row.
+pub type FileCursor = (i64, String, u32);
+
 /// `reactions.reactor` for the signed-in user.
 pub const REACTOR_ME: &str = "@me";
 
@@ -221,6 +236,15 @@ fn newer_error(version: i64) -> String {
     format!(
         "local store was written by a newer chatcli (schema {version}, this one knows {SCHEMA_VERSION}). Update chatcli."
     )
+}
+
+/// The quoted store keys of `kinds`, for an `IN (...)` list. The keys are ours, never typed.
+fn kind_list(kinds: &[MediaKind]) -> String {
+    kinds
+        .iter()
+        .map(|k| format!("'{}'", k.key()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -755,6 +779,112 @@ impl Store {
         hydrate(&conn, &mut one)?;
         let [msg] = one;
         Ok(Some(msg))
+    }
+
+    /// The attachments of a chat of the given kinds, newest first by `(ts, message id, index)`:
+    /// the `limit` (clamped to 1..=200) after `before`, which is the last row of the page
+    /// before. A message that is deleted, or not sent yet, has none. The primary key of
+    /// `attachments` starts with the chat, so only that chat's attachments are read.
+    pub fn chat_files(
+        &self,
+        network: Network,
+        chat_id: &str,
+        kinds: &[MediaKind],
+        before: Option<&FileCursor>,
+        limit: u32,
+    ) -> Result<Vec<StoredFile>> {
+        let limit = limit.clamp(1, 200);
+        let (b_ts, b_id, b_idx) = match before {
+            Some((ts, id, idx)) => (Some(*ts), Some(id.as_str()), Some(*idx)),
+            None => (None, None, None),
+        };
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "SELECT m.id, m.ts, m.sender, m.from_me, a.idx, a.kind, a.name, a.mime, a.size,
+                        a.fetch_ref, a.open_url
+                 FROM attachments a JOIN messages m
+                   ON m.network = a.network AND m.chat_id = a.chat_id AND m.id = a.message_id
+                 WHERE a.network = ?1 AND a.chat_id = ?2 AND a.kind IN ({}) AND m.state = 'sent'
+                   AND (?3 IS NULL OR m.ts < ?3 OR (m.ts = ?3 AND (m.id < ?4
+                        OR (m.id = ?4 AND a.idx < ?5))))
+                 ORDER BY m.ts DESC, m.id DESC, a.idx DESC LIMIT ?6",
+                kind_list(kinds)
+            ))
+            .map_err(db_err("read files"))?;
+        let rows = stmt
+            .query_map(
+                params![network.key(), chat_id, b_ts, b_id, b_idx, limit],
+                |r| {
+                    Ok(StoredFile {
+                        message_id: r.get(0)?,
+                        ts: r.get(1)?,
+                        sender: r.get(2)?,
+                        from_me: r.get(3)?,
+                        index: r.get(4)?,
+                        attachment: Attachment {
+                            kind: MediaKind::from_key(&r.get::<_, String>(5)?),
+                            name: r.get(6)?,
+                            mime: r.get(7)?,
+                            size: r.get::<_, Option<i64>>(8)?.map(|n| n.max(0) as u64),
+                            fetch_ref: FetchRef::new(r.get::<_, String>(9)?),
+                            open_url: r.get(10)?,
+                        },
+                    })
+                },
+            )
+            .map_err(db_err("read files"))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(db_err("read files"))
+    }
+
+    /// How many attachments of these kinds the chat has (the same rows `chat_files` pages).
+    pub fn count_files(&self, network: Network, chat_id: &str, kinds: &[MediaKind]) -> Result<u64> {
+        let n: i64 = self
+            .lock()?
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM attachments a JOIN messages m
+                       ON m.network = a.network AND m.chat_id = a.chat_id AND m.id = a.message_id
+                     WHERE a.network = ?1 AND a.chat_id = ?2 AND a.kind IN ({})
+                       AND m.state = 'sent'",
+                    kind_list(kinds)
+                ),
+                params![network.key(), chat_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err("count files"))?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// Sent messages of a chat whose text may hold a web link (it has `://`), newest first: the
+    /// `limit` (clamped to 1..=200) before `(ts, id)`. Whether a link is really in the text is
+    /// for the caller to say; no attachments or reactions are read.
+    pub fn chat_link_messages(
+        &self,
+        network: Network,
+        chat_id: &str,
+        before: Option<(i64, &str)>,
+        limit: u32,
+    ) -> Result<Vec<ChatMessage>> {
+        let limit = limit.clamp(1, 200);
+        let (b_ts, b_id) = before.unzip();
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "SELECT {MESSAGE_COLS} FROM messages
+                 WHERE network = ?1 AND chat_id = ?2 AND state = 'sent' AND text LIKE '%://%'
+                   AND (?3 IS NULL OR ts < ?3 OR (ts = ?3 AND id < ?4))
+                 ORDER BY ts DESC, id DESC LIMIT ?5"
+            ))
+            .map_err(db_err("read links"))?;
+        let rows = stmt
+            .query_map(params![network.key(), chat_id, b_ts, b_id, limit], |r| {
+                message_from_row(r, network, chat_id)
+            })
+            .map_err(db_err("read links"))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(db_err("read links"))
     }
 
     /// Sets (Some) or clears (None) one reactor's reaction. One reaction per reactor: a new
@@ -3427,5 +3557,186 @@ mod tests {
         }
         drop(conn);
         assert!(!s.bind_account(Network::Teams, "account-B").unwrap());
+    }
+
+    fn file_of(kind: MediaKind, name: &str) -> Attachment {
+        Attachment {
+            kind,
+            ..attachment(name)
+        }
+    }
+
+    /// 60 messages a minute apart in chat `c`: `m00` has two pictures and a PDF, every third
+    /// one a picture, every fifth a link.
+    fn files_store() -> Store {
+        let s = Store::open_in_memory().unwrap();
+        let batch: Vec<_> = (0..60)
+            .map(|i| {
+                let id = format!("m{i:02}");
+                let mut m = msg("c", &id, 1_000 + i * 60_000, MessageState::Sent);
+                if i == 0 {
+                    m.attachments = vec![
+                        file_of(MediaKind::Image, "a.png"),
+                        file_of(MediaKind::Image, "b.png"),
+                        file_of(MediaKind::Document, "c.pdf"),
+                    ];
+                } else if i % 3 == 0 {
+                    m.attachments = vec![file_of(MediaKind::Image, &format!("p{i}.png"))];
+                }
+                if i % 5 == 0 {
+                    m.text = format!("see https://example.com/{i}");
+                }
+                m
+            })
+            .collect();
+        s.upsert_messages(&batch).unwrap();
+        s
+    }
+
+    #[test]
+    fn files_are_counted_per_kind_and_paged_newest_first() {
+        let s = files_store();
+        let t = Network::Teams;
+        let pics = [MediaKind::Image, MediaKind::Video];
+        // 19 other messages have a picture, the first has two.
+        assert_eq!(s.count_files(t, "c", &pics).unwrap(), 21);
+        assert_eq!(s.count_files(t, "c", &[MediaKind::Document]).unwrap(), 1);
+        assert_eq!(s.count_files(t, "c", &[MediaKind::Audio]).unwrap(), 0);
+        assert_eq!(s.count_files(t, "other", &pics).unwrap(), 0);
+        let mut seen = Vec::new();
+        let mut cursor: Option<FileCursor> = None;
+        loop {
+            let page = s.chat_files(t, "c", &pics, cursor.as_ref(), 8).unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Some((last.ts, last.message_id.clone(), last.index));
+            assert!(page.len() <= 8);
+            seen.extend(page);
+        }
+        assert_eq!(seen.len(), 21, "every picture once");
+        assert_eq!(seen[0].message_id, "m57", "newest first");
+        assert_eq!(seen[0].attachment.name.as_deref(), Some("p57.png"));
+        let tail: Vec<_> = seen[19..]
+            .iter()
+            .map(|f| (f.message_id.as_str(), f.index))
+            .collect();
+        assert_eq!(
+            tail,
+            [("m00", 1), ("m00", 0)],
+            "a message's own order is last first"
+        );
+        assert!(seen.windows(2).all(|w| w[0].ts >= w[1].ts));
+        let docs = s
+            .chat_files(t, "c", &[MediaKind::Document], None, 50)
+            .unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].attachment.name.as_deref(), Some("c.pdf"));
+        assert_eq!(docs[0].sender, "Jane");
+    }
+
+    #[test]
+    fn a_deleted_or_unsent_message_has_no_files_or_links() {
+        let s = files_store();
+        let t = Network::Teams;
+        let pics = [MediaKind::Image];
+        // The sender deletes m57 (a picture) and m55 (a link).
+        for (id, n) in [("m57", 57), ("m55", 55)] {
+            let mut gone = msg("c", id, 1_000 + n * 60_000, MessageState::Deleted);
+            gone.text = String::new();
+            s.upsert_messages(&[gone]).unwrap();
+        }
+        let first = s.chat_files(t, "c", &pics, None, 1).unwrap();
+        assert_eq!(first[0].message_id, "m54");
+        assert_eq!(s.count_files(t, "c", &pics).unwrap(), 20);
+        let links = s.chat_link_messages(t, "c", None, 50).unwrap();
+        assert!(links.iter().all(|m| m.id != "m55"));
+        // A send that has not gone out is not listed.
+        let mut pending = msg("c", "p1", 9_999_999_999, MessageState::Pending);
+        pending.attachments = vec![file_of(MediaKind::Image, "wait.png")];
+        pending.text = "https://example.com/wait".into();
+        s.upsert_messages(&[pending]).unwrap();
+        assert_eq!(s.count_files(t, "c", &pics).unwrap(), 20);
+        assert_eq!(s.chat_link_messages(t, "c", None, 50).unwrap()[0].id, "m50");
+    }
+
+    #[test]
+    fn link_messages_page_newest_first_and_skip_plain_text() {
+        let s = files_store();
+        let t = Network::Teams;
+        let first = s.chat_link_messages(t, "c", None, 5).unwrap();
+        let ids: Vec<_> = first.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m55", "m50", "m45", "m40", "m35"]);
+        let last = first.last().unwrap();
+        let next = s
+            .chat_link_messages(t, "c", Some((last.ts, &last.id)), 50)
+            .unwrap();
+        assert_eq!(next.len(), 7, "m30 down to m00");
+        assert_eq!(next[0].id, "m30");
+        assert!(next.iter().all(|m| m.text.contains("://")));
+        assert!(s
+            .chat_link_messages(t, "other", None, 50)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// `cargo test -p chatcli-core files_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check: fills 10,000 messages"]
+    fn files_speed_on_a_long_chat() {
+        let dir = temp_dir("files-speed");
+        let s = Store::open(&dir.join("store.db")).unwrap();
+        let t = Network::Teams;
+        let batch: Vec<_> = (0..10_000i64)
+            .map(|i| {
+                let id = format!("m{i:05}");
+                let mut m = msg("c", &id, 1_000 + i * 1_000, MessageState::Sent);
+                m.text = if i % 25 == 0 {
+                    format!("look https://example.com/{i} now")
+                } else {
+                    format!("text {i}")
+                };
+                // 1,000 attachments: 600 pictures, 300 PDFs, 100 audio.
+                if i % 10 == 0 {
+                    let kind = match (i / 10) % 10 {
+                        0..=5 => MediaKind::Image,
+                        6..=8 => MediaKind::Document,
+                        _ => MediaKind::Audio,
+                    };
+                    m.attachments = vec![file_of(kind, &format!("f{i}"))];
+                }
+                m
+            })
+            .collect();
+        s.upsert_messages(&batch).unwrap();
+        let time = |label: &str, f: &dyn Fn() -> usize| {
+            let started = std::time::Instant::now();
+            let n = f();
+            println!(
+                "{label:>18}: {:>6.2} ms, {n} rows",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        };
+        let media = [MediaKind::Image, MediaKind::Video];
+        let docs = [MediaKind::Document, MediaKind::Audio, MediaKind::Other];
+        time("media first page", &|| {
+            s.chat_files(t, "c", &media, None, 50).unwrap().len()
+        });
+        time("docs first page", &|| {
+            s.chat_files(t, "c", &docs, None, 50).unwrap().len()
+        });
+        time("links first page", &|| {
+            s.chat_link_messages(t, "c", None, 50).unwrap().len()
+        });
+        time("media count", &|| {
+            s.count_files(t, "c", &media).unwrap() as usize
+        });
+        time("docs count", &|| {
+            s.count_files(t, "c", &docs).unwrap() as usize
+        });
+        let deep: FileCursor = (1_000 + 5_000 * 1_000, "m05000".into(), 0);
+        time("media deep page", &|| {
+            s.chat_files(t, "c", &media, Some(&deep), 50).unwrap().len()
+        });
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

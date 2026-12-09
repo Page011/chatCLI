@@ -1137,6 +1137,8 @@ impl App {
                     out.extend(self.refresh_popup());
                 }
             }
+            // The window app's members list shows About lines; the terminal asks for none.
+            Event::About { .. } => {}
             Event::MediaReady {
                 network,
                 chat_id,

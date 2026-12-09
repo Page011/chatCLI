@@ -10,7 +10,8 @@ use chatcli_core::settings::{
     accent_rgb, accent_spelling, fill_spelling, GuiSettings, SettingEdit, SettingValue, Settings,
     CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN, CHAT_PATTERNS, DATE_ORDERS, GUI_ACCENTS,
     GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, GUI_ZOOM_DEFAULT, GUI_ZOOM_MAX, GUI_ZOOM_MIN,
-    GUI_ZOOM_STEP, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS, TIME_FORMATS,
+    GUI_ZOOM_STEP, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS, SIDE_PANEL_MAX,
+    SIDE_PANEL_MIN, TIME_FORMATS,
 };
 
 use crate::colours::{self, Rgb};
@@ -567,6 +568,32 @@ pub fn change_chat_list_width(s: &Settings, px: u16) -> (Settings, Vec<SettingEd
     (n, edits)
 }
 
+/// The width the side panel takes when its left edge is dragged to `wanted` pixels from its
+/// right edge (at zoom 100): never under `SIDE_PANEL_MIN` or over `SIDE_PANEL_MAX`.
+pub fn side_panel_width_for(wanted: f32) -> u16 {
+    wanted.clamp(f32::from(SIDE_PANEL_MIN), f32::from(SIDE_PANEL_MAX)) as u16
+}
+
+/// The side panel was dragged (or double-clicked) to `px`: the new settings and the file edit.
+pub fn change_side_panel_width(s: &Settings, px: u16) -> (Settings, Vec<SettingEdit>) {
+    let mut n = s.clone();
+    n.gui.side_panel_width = side_panel_width_for(f32::from(px));
+    let edits = edit(
+        "gui",
+        "side_panel_width",
+        SettingValue::Int(i64::from(n.gui.side_panel_width)),
+    );
+    (n, edits)
+}
+
+/// The side panel was opened or closed.
+pub fn change_side_panel_open(s: &Settings, open: bool) -> (Settings, Vec<SettingEdit>) {
+    let mut n = s.clone();
+    n.gui.side_panel_open = open;
+    let edits = edit("gui", "side_panel_open", SettingValue::Bool(open));
+    (n, edits)
+}
+
 fn on(value: &str) -> Result<bool, String> {
     match value.trim() {
         "on" | "true" => Ok(true),
@@ -1021,6 +1048,40 @@ mod tests {
             )]
         );
         assert_eq!(change_chat_list_width(&n, 12).0.gui.chat_list_width, 0);
+    }
+
+    #[test]
+    fn the_side_panel_width_stays_in_range_and_each_change_writes_its_key() {
+        for (wanted, shown) in [
+            (900.0, 560),
+            (560.0, 560),
+            (333.7, 333),
+            (240.0, 240),
+            (10.0, 240),
+        ] {
+            assert_eq!(side_panel_width_for(wanted), shown, "{wanted}");
+        }
+        let s = Settings::default();
+        let (n, e) = change_side_panel_width(&s, 400);
+        assert_eq!(n.gui.side_panel_width, 400);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "side_panel_width",
+                SettingValue::Int(400)
+            )]
+        );
+        let (n, e) = change_side_panel_open(&n, true);
+        assert!(n.gui.side_panel_open && n.gui.side_panel_width == 400);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "side_panel_open",
+                SettingValue::Bool(true)
+            )]
+        );
     }
 
     #[test]

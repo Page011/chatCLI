@@ -9,7 +9,7 @@ use chatcli_core::model::{Command, Network, PersonRef};
 use super::{GuiApp, Out};
 use crate::compose::{self, Kind, Popup};
 use crate::emoji;
-use crate::view::{self, MemberItem, MembersView, PopupLine, PopupView};
+use crate::view::{MemberItem, MembersView, PopupLine, PopupView};
 
 /// Members that get their profile photo asked for while the panel is open.
 pub(super) const PHOTO_MEMBERS: usize = 60;
@@ -264,37 +264,6 @@ impl GuiApp {
         vec![(n, Command::LoadMembers { chat_id })]
     }
 
-    /// The header's members button (group chats only): shows or hides the panel. Opening it
-    /// after a failed ask asks again.
-    pub fn members_toggle(&mut self, n: Network) -> Out {
-        if !self.ns(n).open_is_group() {
-            return Vec::new();
-        }
-        self.members_open = !self.members_open;
-        // The rows depend on it: photos for the people shown are asked for.
-        self.ns_mut(n).msgs_rev += 1;
-        if !self.members_open {
-            return Vec::new();
-        }
-        let ns = self.ns_mut(n);
-        if let Some(chat_id) = ns.open.clone() {
-            if ns.members_error.remove(&chat_id).is_some() {
-                ns.data.members_asked.remove(&chat_id);
-            }
-        }
-        self.ask_members(n)
-    }
-
-    #[cfg(test)]
-    pub fn members_open(&self) -> bool {
-        self.members_open
-    }
-
-    /// Hides the panel, whatever chat is open.
-    pub fn members_hide(&mut self) {
-        self.members_open = false;
-    }
-
     /// `Event::Members`. A failure is kept for the panel (and shown as a notice when the panel
     /// is closed, where an `@` asked); the `@name` list fills in as members arrive.
     pub(super) fn members_arrived(
@@ -304,7 +273,7 @@ impl GuiApp {
         members: Vec<PersonRef>,
         error: Option<String>,
     ) -> Out {
-        let panel = self.members_open;
+        let panel = self.panel_open();
         let ns = self.ns_mut(n);
         match error {
             Some(e) => {
@@ -331,10 +300,11 @@ impl GuiApp {
     /// sent one of the messages held that is yours (the network ids agree).
     pub fn members_view(&self, n: Network) -> Option<MembersView> {
         let ns = self.ns(n);
-        let chat_id = ns
-            .open
-            .as_ref()
-            .filter(|_| self.members_open && ns.open_is_group())?;
+        let chat_id = ns.open.as_ref().filter(|_| {
+            self.panel_open()
+                && ns.open_is_group()
+                && self.panel_tab(n) == super::panel::Tab::Members
+        })?;
         let held = ns.data.members.get(chat_id);
         let error = ns.members_error.get(chat_id);
         let me: Vec<&str> = ns
@@ -349,14 +319,7 @@ impl GuiApp {
         let mut rows: Vec<MemberItem> = held
             .into_iter()
             .flatten()
-            .map(|p| MemberItem {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                initials: view::initials(&p.name),
-                tint: view::tint(&p.id),
-                photo: self.settings.layout.photos && ns.media.photos.get(&p.id).is_some(),
-                you: me.contains(&p.id.as_str()),
-            })
+            .map(|p| self.member_item(n, p, me.contains(&p.id.as_str())))
             .collect();
         rows.sort_by_key(|r| (!r.you, r.name.to_lowercase()));
         let (state, note) = match (rows.is_empty(), held.is_some(), error) {
@@ -494,7 +457,7 @@ mod tests {
         a.open_chat(N, "d");
         let out = type_at_end(&mut a, "@sa");
         assert!(a.popup().is_none() && load_cmds(&out) == 0);
-        assert!(a.members_toggle(N).is_empty() && !a.members_open());
+        assert!(a.panel_toggle(N).is_empty() && a.members_view(N).is_none());
     }
 
     #[test]
@@ -681,20 +644,20 @@ mod tests {
     #[test]
     fn opening_the_panel_asks_once_and_the_choice_stays_when_the_chat_changes() {
         let mut a = app();
-        let out = a.members_toggle(N);
-        assert!(a.members_open() && load_cmds(&out) == 1);
+        let out = a.panel_toggle(N);
+        assert!(a.panel_open() && load_cmds(&out) == 1);
         assert_eq!(a.members_view(N).map(|v| v.state), Some("loading"));
         load_members(&mut a);
         let v = a.members_view(N).expect("the panel");
         assert_eq!((v.state, v.count), ("ready", 3));
         assert_eq!(v.rows[0].name, "Alex Example", "by name");
         // Closed and opened again: not asked again.
-        a.members_toggle(N);
+        a.panel_toggle(N);
         assert!(a.members_view(N).is_none());
-        assert_eq!(load_cmds(&a.members_toggle(N)), 0);
+        assert_eq!(load_cmds(&a.panel_toggle(N)), 0);
         // A direct chat has no panel, a second group is asked for as it opens.
         a.open_chat(N, "d");
-        assert!(a.members_open() && a.members_view(N).is_none());
+        assert!(a.panel_open() && a.members_view(N).is_none());
         a.handle_event(Event::Chats(
             N,
             vec![
@@ -719,7 +682,7 @@ mod tests {
     #[test]
     fn a_failed_ask_shows_in_the_panel_and_opening_it_again_asks_again() {
         let mut a = app();
-        a.members_toggle(N);
+        a.panel_toggle(N);
         a.handle_event(Event::Members {
             network: N,
             chat_id: "g".into(),
@@ -735,8 +698,8 @@ mod tests {
             a.notice().is_none(),
             "the panel says it, not the notice line"
         );
-        a.members_toggle(N);
-        let out = a.members_toggle(N);
+        a.panel_toggle(N);
+        let out = a.panel_toggle(N);
         assert_eq!(load_cmds(&out), 1);
         assert_eq!(a.members_view(N).map(|v| v.state), Some("loading"));
         // With the panel closed a failure is a notice, as in the terminal.
@@ -750,7 +713,7 @@ mod tests {
         assert!(b.notice().is_some_and(|n| n.is_error));
         // A group with nobody listed says so.
         let mut c = app();
-        c.members_toggle(N);
+        c.panel_toggle(N);
         c.handle_event(Event::Members {
             network: N,
             chat_id: "g".into(),
@@ -763,7 +726,7 @@ mod tests {
     #[test]
     fn you_come_first_when_the_network_ids_say_which_member_you_are() {
         let mut a = app();
-        a.members_toggle(N);
+        a.panel_toggle(N);
         load_members(&mut a);
         a.handle_event(Event::Messages {
             network: N,

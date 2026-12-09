@@ -84,6 +84,14 @@ impl Clock {
         }
     }
 
+    /// The month a timestamp falls in, as the side panel's Media tab heads its groups.
+    pub fn month_label(&self, ts_ms: i64) -> String {
+        self.local(ts_ms).map_or_else(
+            || "Unknown date".to_string(),
+            |t| t.format("%B %Y").to_string(),
+        )
+    }
+
     /// The label on a day separator in the conversation.
     pub fn day_label(&self, ts_ms: i64, fmt: Fmt) -> String {
         match self.days_ago(ts_ms) {
@@ -138,6 +146,12 @@ mod tests {
         };
         assert_eq!(c.hm(ms(2026, 11, 16, 15, 4), us), "03:04 PM");
         assert_eq!(c.day_label(ms(2026, 10, 1, 1, 0), us), "10/01/26");
+    }
+
+    #[test]
+    fn a_month_label_is_the_month_and_year() {
+        assert_eq!(clock().month_label(ms(2026, 3, 31, 23, 0)), "March 2026");
+        assert_eq!(clock().month_label(i64::MAX), "Unknown date");
     }
 
     #[test]

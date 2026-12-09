@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, ColourField, ZoomField, Entrance } from "parts.slint";
-import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow } from "data.slint";
+import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { RelaySetup } from "relay.slint";
 import { AboutSlint, ListView } from "std-widgets.slint";
 
@@ -931,63 +931,269 @@ export component ChatMenu inherits Rectangle {
     }
 }
 
-// The people of the open group, in a panel on the right of the conversation. `state` says what
-// the list is: "loading", "error" and "empty" show `note`, "ready" shows the people.
-export component MembersPanel inherits Rectangle {
+// The side panel on the right of the conversation: the people of the group (Members) and what
+// was shared in the chat (Media, Docs, Links). `state` says what the list shown is: "loading",
+// "error" and "empty" show `note`, "ready" shows the rows of the tab. Its parent gives it the
+// width it opens to (`open-width`); the contents keep that width while the panel opens, so
+// nothing re-wraps on the way.
+export component SidePanel inherits Rectangle {
+    in property <string> which;
+    in property <bool> group;
     in property <string> state;
     in property <string> note;
-    in property <int> count;
-    in property <[MemberRow]> rows;
+    in property <string> summary;
+    in property <length> open-width;
+    in property <[MemberRow]> members;
+    in property <[PanelMediaRow]> media;
+    in property <[PanelDocRow]> docs;
+    in property <[PanelLinkRow]> links;
+    callback tab-picked(string);
+    callback more(string);
+    callback pick(string, int);
+    callback show(string, int);
+    callback link(string);
     callback close();
+    property <length> pad: Theme.s3;
+    property <length> gap: 4px * Theme.zoom;
+    property <length> cell: max(1px, (root.open-width - 2 * root.pad - 3 * root.gap) / 4);
+    // The column at the end of a Docs or Links row.
+    property <length> action-width: 96px * Theme.zoom;
     appear := Entrance {}
-    width: appear.shown ? 240px * Theme.zoom : 0px;
+    width: appear.shown ? root.open-width : 0px;
     animate width { duration: Theme.normal; easing: ease-out; }
     clip: true;
     background: Theme.sidebar;
     accessible-role: groupbox;
-    accessible-label: "Members";
+    accessible-label: "Chat details";
     Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.border; }
-    // The contents keep their own width while the panel opens, so nothing re-wraps on the way.
-    VerticalLayout {
-        x: 0px;
-        width: 240px * Theme.zoom;
-        Rectangle {
-            height: 48px * Theme.zoom;
-            HorizontalLayout {
-                padding-left: Theme.s4;
-                padding-right: Theme.s2;
-                spacing: Theme.s2;
-                Text { text: "Members"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                Text { text: root.state == "ready" ? root.count : ""; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close members"; size: 28px * Theme.zoom; clicked => { root.close(); } } }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.close(); return accept; }
+            reject
         }
-        if root.state != "ready": HorizontalLayout {
-            padding: Theme.s4;
-            Text {
-                horizontal-stretch: 1;
-                text: root.note;
-                font-size: Theme.fs-md;
-                font-weight: root.state == "error" ? 600 : 400;
-                color: root.state == "error" ? Theme.danger-text : Theme.text-faint;
-                wrap: word-wrap;
-                accessible-role: text;
-            }
-        }
-        if root.state == "ready": ListView {
-            vertical-stretch: 1;
-            for m in root.rows: Rectangle {
-                height: 36px * Theme.zoom;
-                accessible-role: list-item;
-                accessible-label: m.name + (m.you ? ", you" : "");
+        VerticalLayout {
+            x: 0px;
+            width: root.open-width;
+            Rectangle {
+                height: 48px * Theme.zoom;
                 HorizontalLayout {
                     padding-left: Theme.s4;
-                    padding-right: Theme.s3;
-                    spacing: 10px * Theme.zoom;
-                    Avatar { y: (parent.height - self.height) / 2; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 26px * Theme.zoom; }
-                    Text { text: m.name; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                    if m.you: Text { text: "You"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; vertical-alignment: center; }
+                    padding-right: Theme.s2;
+                    spacing: Theme.s2;
+                    Text { text: "Details"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close the side panel"; size: 28px * Theme.zoom; clicked => { root.close(); } } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+            Rectangle {
+                height: 40px * Theme.zoom;
+                HorizontalLayout {
+                    padding: Theme.s2;
+                    spacing: Theme.s1;
+                    accessible-role: tab-list;
+                    accessible-label: "Chat details";
+                    for t in root.group ? ["members", "media", "docs", "links"] : ["media", "docs", "links"]: Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        border-radius: Theme.radius;
+                        background: t == root.which ? Theme.selected : tt.has-hover ? Theme.hover : transparent;
+                        border-width: 1px;
+                        border-color: t == root.which ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                        accessible-role: tab;
+                        accessible-label: t == "members" ? "Members" : t == "media" ? "Media" : t == "docs" ? "Docs" : "Links";
+                        accessible-checked: t == root.which;
+                        accessible-action-default => { root.tab-picked(t); }
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: t == "members" ? "Members" : t == "media" ? "Media" : t == "docs" ? "Docs" : "Links";
+                            font-size: Theme.fs-sm;
+                            font-weight: t == root.which ? 600 : 500;
+                            color: t == root.which ? Theme.text : Theme.text-dim;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        tt := TouchArea { clicked => { fs.focus(); root.tab-picked(t); } }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+            if root.summary != "" && root.state == "ready": Rectangle {
+                height: 28px * Theme.zoom;
+                accessible-role: text;
+                accessible-label: root.summary;
+                Text { x: Theme.s4; width: parent.width - 2 * Theme.s4; text: root.summary; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; overflow: elide; }
+            }
+            if root.state != "ready": HorizontalLayout {
+                padding: Theme.s4;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.note;
+                    font-size: Theme.fs-md;
+                    font-weight: root.state == "error" ? 600 : 400;
+                    color: root.state == "error" ? Theme.danger-text : Theme.text-faint;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+            }
+            if root.state == "ready" && root.which == "members": ListView {
+                vertical-stretch: 1;
+                for m in root.members: Rectangle {
+                    height: (m.about != "" ? 48px : 36px) * Theme.zoom;
+                    accessible-role: list-item;
+                    accessible-label: m.name + (m.you ? ", you" : "");
+                    accessible-description: m.about;
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        padding-right: Theme.s3;
+                        spacing: 10px * Theme.zoom;
+                        Avatar { y: (parent.height - self.height) / 2; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 26px * Theme.zoom; }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            Text { text: m.name; font-size: Theme.fs-md; color: Theme.text; overflow: elide; min-width: 0px; }
+                            if m.about != "": Text { text: m.about; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                        }
+                        if m.you: Text { text: "You"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; vertical-alignment: center; }
+                    }
+                }
+            }
+            if root.state == "ready" && root.which == "media": ListView {
+                vertical-stretch: 1;
+                changed content-y => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("media"); } }
+                changed content-height => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("media"); } }
+                for r in root.media: Rectangle {
+                    height: r.heading != "" ? 32px * Theme.zoom : root.cell + root.gap;
+                    if r.heading != "": Text {
+                        x: root.pad;
+                        width: parent.width - 2 * root.pad;
+                        text: r.heading;
+                        font-size: Theme.fs-sm;
+                        font-weight: 600;
+                        color: Theme.text-dim;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
+                    }
+                    for c[i] in r.cells: Rectangle {
+                        x: root.pad + i * (root.cell + root.gap);
+                        y: 0px;
+                        width: root.cell;
+                        height: root.cell;
+                        background: Theme.hover;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        clip: true;
+                        accessible-role: button;
+                        accessible-label: c.label;
+                        accessible-action-default => { root.pick("media", c.index); }
+                        if c.has-thumb: Image {
+                            source: c.thumb;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: cover;
+                            accessible-role: none;
+                        }
+                        if !c.has-thumb: Icon {
+                            kind: c.video ? "video" : "image";
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            tint: Theme.text-faint;
+                        }
+                        // The bottom edge of the square is "Show in chat"; the rest opens the file.
+                        cta := TouchArea {
+                            clicked => {
+                                if (self.mouse-y > self.height - 22px * Theme.zoom) { root.show("media", c.index); } else { root.pick("media", c.index); }
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - self.height;
+                            height: 22px * Theme.zoom;
+                            opacity: cta.has-hover ? 1 : 0;
+                            background: Theme.raised;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            accessible-role: button;
+                            accessible-label: "Show in chat";
+                            accessible-action-default => { root.show("media", c.index); }
+                            Text { width: parent.width; height: parent.height; text: "In chat"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                        }
+                    }
+                }
+            }
+            if root.state == "ready" && root.which == "docs": ListView {
+                vertical-stretch: 1;
+                changed content-y => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("docs"); } }
+                changed content-height => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("docs"); } }
+                for d in root.docs: Rectangle {
+                    height: 56px * Theme.zoom;
+                    background: dta.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: d.name + ", " + d.meta + ", " + d.who;
+                    accessible-action-default => { root.pick("docs", d.index); }
+                    HorizontalLayout {
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s2;
+                            Text { text: d.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; overflow: elide; min-width: 0px; }
+                            Text { text: d.meta; font-size: Theme.fs-xs; color: Theme.text-dim; overflow: elide; min-width: 0px; }
+                            Text { text: d.who; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                        }
+                        Rectangle {
+                            width: root.action-width;
+                            background: dsta.has-hover ? Theme.selected : transparent;
+                            accessible-role: button;
+                            accessible-label: "Show in chat";
+                            accessible-action-default => { root.show("docs", d.index); }
+                            Rectangle { x: 0px; width: 1px; background: Theme.border; }
+                            Text { width: parent.width; height: parent.height; text: "Show in chat"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                            dsta := TouchArea { clicked => { root.show("docs", d.index); } }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    dta := TouchArea { width: parent.width - root.action-width; clicked => { root.pick("docs", d.index); } }
+                }
+            }
+            if root.state == "ready" && root.which == "links": ListView {
+                vertical-stretch: 1;
+                changed content-y => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("links"); } }
+                changed content-height => { if (self.content-height + self.content-y - self.visible-height < 240px * Theme.zoom) { root.more("links"); } }
+                for l in root.links: Rectangle {
+                    height: 48px * Theme.zoom;
+                    background: lta.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: l.url + ", " + l.who;
+                    accessible-action-default => { root.link(l.url); }
+                    HorizontalLayout {
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s2;
+                            Text { text: l.url; font-size: Theme.fs-md; color: Theme.link; overflow: elide; min-width: 0px; }
+                            Text { text: l.who; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                        }
+                        Rectangle {
+                            width: root.action-width;
+                            background: lsta.has-hover ? Theme.selected : transparent;
+                            accessible-role: button;
+                            accessible-label: "Show in chat";
+                            accessible-action-default => { root.show("links", l.index); }
+                            Rectangle { x: 0px; width: 1px; background: Theme.border; }
+                            Text { width: parent.width; height: parent.height; text: "Show in chat"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                            lsta := TouchArea { clicked => { root.show("links", l.index); } }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    lta := TouchArea { width: parent.width - root.action-width; clicked => { root.link(l.url); } }
                 }
             }
         }

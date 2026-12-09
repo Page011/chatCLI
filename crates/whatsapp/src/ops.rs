@@ -21,6 +21,8 @@ use super::*;
 use crate::wa::{FetchError, Member, Progress, UploadInput};
 
 const MIB: u64 = 1024 * 1024;
+/// The most people one About lookup asks for (one query, so a big group is cut here).
+const ABOUT_MAX: usize = 256;
 /// One page of older messages, from the store or from the phone.
 const OLDER_PAGE: u32 = 50;
 /// How long the phone gets to answer an older-history request. One shot per user request.
@@ -165,6 +167,7 @@ impl Backend {
             pin: true,
             mute: true,
             hide: true,
+            about: true,
         }
     }
 
@@ -275,6 +278,7 @@ impl Backend {
                 Err(reason) => self.media_failed(chat_id, message_id, index, reason),
             },
             Done::Members { chat_id, result } => self.on_members(chat_id, result),
+            Done::About { result } => self.on_about(result),
             Done::ReadMembers {
                 gen,
                 chat_id,
@@ -1159,6 +1163,38 @@ impl Backend {
                 .await
                 .map(|m| member_people(m, &names));
             Done::Members { chat_id, result }
+        });
+    }
+
+    /// About lines for the window app's members list: one lookup for the people given, at most
+    /// `ABOUT_MAX`. Answered with the lines found, none on any failure (logged): an About line
+    /// is a nicety, never worth a notice.
+    pub(super) fn load_about(&mut self, people: Vec<String>) {
+        let jids: Vec<Jid> = people
+            .iter()
+            .filter_map(|p| p.parse::<Jid>().ok())
+            .filter(|j| j.is_pn() || j.is_lid())
+            .take(ABOUT_MAX)
+            .collect();
+        let Some(wa) = self.wa().filter(|_| !jids.is_empty()) else {
+            return self.on_about(Ok(Vec::new()));
+        };
+        self.spawn_done(async move {
+            let result = within(NETWORK_TIMEOUT, wa.about(jids))
+                .await
+                .map(|lines| lines.into_iter().map(|(j, t)| (j.to_string(), t)).collect());
+            Done::About { result }
+        });
+    }
+
+    fn on_about(&mut self, result: Result<Vec<(String, String)>, String>) {
+        let people = result.unwrap_or_else(|e| {
+            log::info(AREA, &format!("about lines not read: {}", wa_log(&e)));
+            Vec::new()
+        });
+        self.emit(Out::About {
+            network: NET,
+            people,
         });
     }
 

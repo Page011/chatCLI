@@ -43,6 +43,7 @@ mod finder;
 mod keys;
 mod media;
 mod message;
+mod panel;
 mod popups;
 mod relay;
 mod settings;
@@ -55,6 +56,7 @@ pub use settings::{Files, TeamsView};
 
 use chatlist::{ChatMenu, SwitcherState};
 use message::{Picker, Target};
+use panel::Panel;
 use settings::TeamsForm;
 
 /// What the app asks the backends to do, in order.
@@ -162,6 +164,8 @@ pub struct NetState {
     mentions: HashMap<String, Vec<PersonRef>>,
     /// Why a chat's members could not be read (shown in the members panel).
     members_error: HashMap<String, String>,
+    /// People's About lines by person id, read once per group per run.
+    about: HashMap<String, String>,
     /// Downloads, pictures and profile photos.
     pub media: NetMedia,
     /// Moves when something the message rows show changes (a message, the selection, what the
@@ -190,6 +194,7 @@ impl NetState {
             cards: HashMap::new(),
             mentions: HashMap::new(),
             members_error: HashMap::new(),
+            about: HashMap::new(),
             media: NetMedia::default(),
             msgs_rev: 0,
             fresh: None,
@@ -256,8 +261,13 @@ pub struct GuiApp {
     popup_closed: bool,
     /// Where the cursor is in the open chat's message box, in bytes.
     box_cursor: usize,
-    /// The members panel is shown (kept while chats change, for the session).
-    members_open: bool,
+    /// The side panel: the tab shown (kept while chats change, for the session), what its lists
+    /// hold, and the groups whose people's About lines were asked for.
+    side_tab: panel::Tab,
+    panel: Panel,
+    about_asked: HashSet<(Network, String)>,
+    /// The media cache, to find out which pictures are in it without asking a backend.
+    media_cache: Option<chatcli_core::media::MediaCache>,
     /// Ctrl+F: the open search panel, the number of panels opened, whether a query is running,
     /// and the store connection the worker reads with.
     find: Option<Find>,
@@ -350,7 +360,10 @@ impl GuiApp {
             popup: None,
             popup_closed: false,
             box_cursor: 0,
-            members_open: false,
+            side_tab: panel::Tab::default(),
+            panel: Panel::default(),
+            about_asked: HashSet::new(),
+            media_cache: None,
             find: None,
             find_boxes: 0,
             find_running: false,
@@ -415,6 +428,7 @@ impl GuiApp {
         let mut app = app.with_relay(ops);
         app.demo = ctx.demo;
         app.media_root = Some(ctx.media.root().to_path_buf());
+        app.media_cache = Some(ctx.media.clone());
         app.recents = ctx
             .store
             .recent_emoji(emoji::RECENT_MAX as u32)
@@ -723,6 +737,15 @@ impl GuiApp {
 
     pub fn handle_event(&mut self, ev: Event) -> Out {
         let mut out = Vec::new();
+        // The side panel's lists come from the store: these events are the ones that change it.
+        let stored = matches!(
+            &ev,
+            Event::Messages { .. }
+                | Event::Message(_)
+                | Event::MessageChanged(_)
+                | Event::MessageConfirmed { .. }
+                | Event::OlderMessages { .. }
+        );
         // The network and chat whose message rows this event may change.
         let touched: Option<(Network, Option<String>)> = match &ev {
             Event::Messages {
@@ -919,9 +942,13 @@ impl GuiApp {
                 members,
                 error,
             } => out.extend(self.members_arrived(network, chat_id, members, error)),
+            Event::About { network, people } => self.about_arrived(network, people),
         }
         if let Some((n, chat)) = touched {
             self.ns_mut(n).msgs_rev += 1;
+            if stored {
+                self.panel_stale();
+            }
             let open = self.ns(n).open.clone();
             if let Some(id) = chat.or(open) {
                 self.keep_selection(n, &id);
@@ -1012,9 +1039,9 @@ impl GuiApp {
         // until the chat is opened for good, which can follow a preview of it.
         if commit {
             self.remember_chat(n, id);
-            // The members panel stays open from chat to chat: this group's members are asked
+            // The side panel stays open from chat to chat: this group's members are asked
             // for (once per chat per run).
-            if self.members_open {
+            if self.panel_open() {
                 out.extend(self.ask_members(n));
             }
         }
