@@ -96,6 +96,8 @@ pub struct Accent {
     /// Links: text, 4.5:1 on the panes.
     pub link: Rgb,
     pub focus: Rgb,
+    /// An accent mark read as text on the panes (the NEW label): 4.5:1.
+    pub mark: Rgb,
 }
 
 /// What `theme.slint` has always had: the default accent draws exactly this.
@@ -105,6 +107,7 @@ const TODAY_LIGHT: Accent = Accent {
     soft_alpha: 0x14,
     link: (0x3f, 0x49, 0xc9),
     focus: (0x4c, 0x56, 0xd4),
+    mark: (0x4c, 0x56, 0xd4),
 };
 const TODAY_DARK: Accent = Accent {
     accent: (0x8b, 0x93, 0xff),
@@ -112,6 +115,7 @@ const TODAY_DARK: Accent = Accent {
     soft_alpha: 0x1f,
     link: (0x9a, 0xa2, 0xff),
     focus: (0x8b, 0x93, 0xff),
+    mark: (0x8b, 0x93, 0xff),
 };
 
 /// The colours of one surface the text sits on (a bubble, a row, the chat background).
@@ -323,6 +327,8 @@ fn accent_for(pick: Rgb, v: &Variant) -> Option<Accent> {
         soft_alpha: if v.dark { 0x1f } else { 0x14 },
         link,
         focus: accent,
+        // As text on a pane the outline's 3:1 is not enough; the link colour holds 4.5:1.
+        mark: link,
     })
 }
 
@@ -440,6 +446,10 @@ mod tests {
                 contrast(s.accent.link, pane) >= MIN_TEXT,
                 "{what}: link on a pane"
             );
+            assert!(
+                contrast(s.accent.mark, pane) >= MIN_TEXT,
+                "{what}: mark on a pane"
+            );
         }
         for (name, look) in [("own", s.own), ("other", s.other), ("back", s.back)] {
             for (c, word) in [
@@ -458,10 +468,10 @@ mod tests {
                 contrast(look.link, look.fill) >= MIN_TEXT,
                 "{what}: {name} link"
             );
-            assert!(
-                contrast(look.mark, look.fill) >= MIN_TEXT,
-                "{what}: {name} mark"
-            );
+            // A reaction of yours sits on the selected shade.
+            for on in [look.fill, look.selected] {
+                assert!(contrast(look.mark, on) >= MIN_TEXT, "{what}: {name} mark");
+            }
             assert!(look.worst >= MIN_TEXT, "{what}: {name} worst");
             let other = if v.dark { LIGHT.text } else { WHITE };
             assert!(

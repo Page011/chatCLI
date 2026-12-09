@@ -150,6 +150,8 @@ pub fn apply_colours(theme: &Theme, g: &GuiSettings) -> String {
     theme.set_link_dark(colour(d.accent.link));
     theme.set_focus_light(colour(l.accent.focus));
     theme.set_focus_dark(colour(d.accent.focus));
+    theme.set_mark_light(colour(l.accent.mark));
+    theme.set_mark_dark(colour(d.accent.mark));
     theme.set_own_light(ui_look(&l.own));
     theme.set_own_dark(ui_look(&d.own));
     theme.set_other_light(ui_look(&l.other));

@@ -181,6 +181,9 @@ fn ctrl(win: &MainWindow, letter: &str) {
     });
 }
 
+/// Unread messages in the chat the steps read. The demo also drops a message of its own into it
+/// some seconds after the sign-in, so while a step waits the count can rise from 2 to 3; only a
+/// drop below 2 is a read.
 fn unread(shell: &Shell) -> u32 {
     let app = shell.app();
     app.ns(Network::Teams)
@@ -422,7 +425,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     {
                         return fail("Esc in the list did not close the chat".into());
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("the keys read a chat in an unfocused window".into());
                     }
                     shell.pick_chat(CHAT);
@@ -445,7 +448,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if !rows().iter().any(|r| r.kind == "new") {
                         return fail("no NEW line before the first unread message".into());
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("an unfocused window read the chat".into());
                     }
                     go(Phase::Unfocused);
@@ -455,7 +458,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if !waited(2_600) {
                         return;
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("the chat was read while the window had no focus".into());
                     }
                     shell.set_focus(true);

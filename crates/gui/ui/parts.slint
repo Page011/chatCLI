@@ -491,6 +491,8 @@ export component ColourField inherits Rectangle {
     animate border-color { duration: Theme.fast; easing: ease-out; }
     // Typing replaces the box's own text: a value that arrives later (Reset) is put back in.
     changed value => { input.text = root.value; }
+    // A pick that leaves the value as it was (the same preset again) puts it back in too.
+    public function show-value() { input.text = root.value; }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;

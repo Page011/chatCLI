@@ -175,11 +175,11 @@ component PrefLine inherits VerticalLayout {
                     accessible-role: radio-button;
                     accessible-label: r.name + " " + r.options[i];
                     accessible-checked: r.options[i] == r.value;
-                    accessible-action-default => { root.changed(r.id, r.options[i]); }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.changed(r.id, r.options[i]); } }
+                    accessible-action-default => { root.changed(r.id, r.options[i]); field.show-value(); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.changed(r.id, r.options[i]); field.show-value(); } }
                 }
             }
-            ColourField {
+            field := ColourField {
                 label: r.name;
                 value: r.value;
                 invalid: r.error != "";

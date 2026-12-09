@@ -63,6 +63,10 @@ export global Theme {
     in property <color> link-dark: #9aa2ff;
     in property <color> focus-light: #4c56d4;
     in property <color> focus-dark: #8b93ff;
+    // An accent mark read as text (the NEW label): 4.5:1 on the panes. The default is the
+    // accent itself, which already reads.
+    in property <color> mark-light: #4c56d4;
+    in property <color> mark-dark: #8b93ff;
     out property <color> accent: dark ? accent-dark : accent-light;
     out property <color> accent-solid: dark ? accent-solid-dark : accent-solid-light;
     out property <color> accent-soft: dark ? accent-soft-dark : accent-soft-light;
@@ -87,7 +91,7 @@ export global Theme {
     // The plain colours, as a Look: what text on a surface uses when nothing was chosen.
     out property <Look> plain: {
         set: false, fill: main, text: text, dim: text-dim, faint: text-faint, link: link,
-        mark: accent, hover: hover, selected: selected, edge: border-strong,
+        mark: dark ? mark-dark : mark-light, hover: hover, selected: selected, edge: border-strong,
     };
     property <Look> own-look: dark ? own-dark : own-light;
     property <Look> other-look: dark ? other-dark : other-light;
