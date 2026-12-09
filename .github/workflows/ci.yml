@@ -55,10 +55,10 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The window app finds system fonts through fontconfig on Linux (Slint's font lookup links
-      # it at build time).
+      # it at build time) and plays audio through ALSA (cpal links libasound at build time).
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libasound2-dev
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

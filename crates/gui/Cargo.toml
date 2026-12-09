@@ -25,6 +25,14 @@ emojis = "0.9.1"
 image.workspace = true
 qrcode.workspace = true
 tokio.workspace = true
+# Audio in the message: output and the MP3, M4A/AAC, FLAC, Vorbis and WAV decoders (rodio brings
+# cpal and symphonia, which is MPL-2.0: see docs/DESIGN.md). Opus in OGG is not among them: ropus
+# decodes it and ogg reads the container, both in plain Rust. wsola keeps a voice note's pitch at
+# 1.5x and 2x. ropus is pinned: it is young.
+ogg = "0.9.2"
+ropus = "=0.12.18"
+rodio = "0.23.0"
+wsola = "0.3.0"
 # Quote previews are cut on whole characters, as in the terminal app.
 unicode-segmentation = "1.13"
 # Used under Slint's Royalty-free licence 2.0 (the About page carries the attribution it asks

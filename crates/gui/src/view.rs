@@ -16,9 +16,10 @@ use chatcli_core::model::{
 use slint::StyledText;
 
 use crate::attach;
+use crate::audio;
 use crate::clock::{Clock, Fmt};
 use crate::markup;
-use crate::pics::{Fetch, MediaKey, NetMedia, View};
+use crate::pics::{Fetch, MediaKey, NetMedia, NowState, View};
 
 /// An sRGB colour.
 pub type Rgb = (u8, u8, u8);
@@ -477,6 +478,23 @@ pub struct FileView {
     pub thumb: Option<(MediaKey, u32, u32)>,
     /// A web address stands in for the download: "Open in browser" is offered.
     pub browser: bool,
+    /// An audio file or voice note: the card has a play button and a seek bar.
+    pub audio: Option<AudioView>,
+}
+
+/// The player part of an audio card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioView {
+    /// A voice note: the speed button shows.
+    pub voice: bool,
+    /// "idle", "loading", "playing", "paused" or "failed".
+    pub play: &'static str,
+    /// How far along, 0 to 1.
+    pub progress: f32,
+    /// "0:12 / 0:31"; before it plays, the size.
+    pub clock: String,
+    /// "1x", "1.5x" or "2x".
+    pub speed: &'static str,
 }
 
 /// What the message rows are drawn against besides the messages: the clock and layout, and the
@@ -556,15 +574,74 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
     } else {
         note
     };
+    let (state, note) = match item {
+        Some(i) if i.cannot_play && a.kind == MediaKind::Audio => {
+            ("failed", "FAILED - cannot play".to_string())
+        }
+        _ => (state, note),
+    };
+    let audio = audio_view(a, &key, item, state, look);
+    // A voice note arrives with no name of its own.
+    let name = match a.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        None if audio::is_voice(a) => "Voice message".to_string(),
+        _ => markup::file_name(a),
+    };
     FileView {
-        name: markup::file_name(a),
+        name,
         meta: markup::file_meta(a),
         picture,
         state,
         note,
         thumb,
         browser,
+        audio,
     }
+}
+
+/// The player card of an audio attachment, in the states where a card can be played: not for a
+/// file that is blocked, too big or has only a web address, which keep the plain card.
+fn audio_view(
+    a: &Attachment,
+    key: &MediaKey,
+    item: Option<&crate::pics::Item>,
+    state: &str,
+    look: &Look,
+) -> Option<AudioView> {
+    if a.kind != MediaKind::Audio {
+        return None;
+    }
+    let bad = item.is_some_and(|i| i.cannot_play);
+    if !bad && !matches!(state, "idle" | "downloading" | "loading" | "ready") {
+        return None;
+    }
+    let now = look.media.now.as_ref().filter(|n| n.key == *key);
+    let play = match (bad, now.map(|n| n.state)) {
+        (true, _) => "failed",
+        (_, Some(NowState::Playing)) => "playing",
+        (_, Some(NowState::Paused)) => "paused",
+        (_, Some(NowState::Fetching)) => "loading",
+        _ if state == "downloading" => "loading",
+        _ => "idle",
+    };
+    let clock = match now {
+        Some(n) if n.len_ms > 0 => {
+            format!("{} / {}", audio::clock(n.pos_ms), audio::clock(n.len_ms))
+        }
+        Some(n) if n.state == NowState::Fetching => "Downloading...".to_string(),
+        Some(n) => audio::clock(n.pos_ms),
+        None if state == "downloading" => "Downloading...".to_string(),
+        None => a.size.map(markup::human_size).unwrap_or_default(),
+    };
+    let progress = now
+        .filter(|n| n.len_ms > 0)
+        .map_or(0.0, |n| (n.pos_ms as f32 / n.len_ms as f32).clamp(0.0, 1.0));
+    Some(AudioView {
+        voice: audio::is_voice(a),
+        play,
+        progress,
+        clock,
+        speed: audio::speed_word(look.media.speed),
+    })
 }
 
 /// One row of the conversation: a message, or a day line, the NEW line, or the top-of-list row.

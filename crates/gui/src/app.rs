@@ -38,6 +38,9 @@ use crate::pics::NetMedia;
 use crate::prefs::{Id, Page};
 use crate::view;
 
+mod audio;
+#[cfg(test)]
+mod audio_tests;
 mod chatlist;
 mod finder;
 mod keys;
@@ -315,6 +318,10 @@ pub struct GuiApp {
     /// Client id of a send -> the clipboard picture it carries, deleted when the send is over.
     temp_for: HashMap<String, PathBuf>,
     media_sig: Option<media::MediaSig>,
+    /// Orders for the audio player thread, and the number of plays so far (each play carries its
+    /// own, so a late answer about an earlier one is told apart).
+    audio_cmds: Vec<crate::audio::Cmd>,
+    audio_serial: u64,
     /// Bumped when the message box should take the keyboard focus back.
     pub focus_epoch: u64,
     /// Bumped when the message box must take its text from the app (a chat was opened, a
@@ -396,6 +403,8 @@ impl GuiApp {
             trash: Vec::new(),
             temp_for: HashMap::new(),
             media_sig: None,
+            audio_cmds: Vec::new(),
+            audio_serial: 0,
             focus_epoch: 0,
             draft_epoch: 0,
             cursor_epoch: 0,

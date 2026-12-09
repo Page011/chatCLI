@@ -441,6 +441,7 @@ cache_max_mb = 200          # 1-100000. Oldest files go first when the cache is 
 retention_days = 30         # 1-3650
 max_file_mb = 25            # 1-2048, not above cache_max_mb. A bigger file is not downloaded
 inline_images = true        # false: no thumbnails (the attachment chips stay)
+auto_play_voice = false     # window app: when a voice note ends, the next one in the chat plays
 image_protocol = "auto"     # "auto", "sixel", "kitty", "iterm2", "halfblocks" or "off"
 
 [teams]
@@ -484,7 +485,7 @@ Your own bindings sit in one table per context, `key = "action"`, over the built
 - A bad binding (unknown action, unreadable key, the same key twice in one table) is skipped with one notice, and the rest load. The notice suggests the closest name. Some terminals send `Ctrl+I` as `Tab`, `Ctrl+M` and `Ctrl+J` as `Enter`, `Ctrl+[` as `Esc` and `Ctrl+H` as `Backspace`: these are warned about and still applied.
 - Two-key sequences (like `gg`) are not supported in your own bindings.
 
-Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `jump_to_quoted` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings` `zoom_in` `zoom_out` `zoom_reset`, and `unbound`. The three zoom actions are for the window app (bound to `Ctrl++` and `Ctrl+=`, `Ctrl+-` and `Ctrl+0` in `[keys.common]`); the terminal app does nothing with them. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
+Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `jump_to_quoted` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `play_audio` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings` `zoom_in` `zoom_out` `zoom_reset`, and `unbound`. The three zoom actions are for the window app (bound to `Ctrl++` and `Ctrl+=`, `Ctrl+-` and `Ctrl+0` in `[keys.common]`); the terminal app does nothing with them. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
 
 ### Themes
 
@@ -559,6 +560,19 @@ Drag the panel's left edge to resize it (240 to 560 px at zoom 100; a double cli
 side_panel_width = 360      # 240 to 560, in pixels at zoom 100. Default 300
 side_panel_open = true      # the panel is shown. Default false
 ```
+
+### Window app audio
+
+Voice notes and audio files (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV, and the Opus in OGG that WhatsApp uses for voice notes) play inside the message in the window app (`chatcli-gui`), from WhatsApp and from Teams. The terminal app still opens them in the default app with `o`.
+
+- **The card:** a play and pause button, the name, a bar that shows how far it is (click it, or hold and drag, to move there) and the time against the length. A voice note also has a **1x / 1.5x / 2x** button; the voice keeps its pitch, and the speed you chose stays for the next note. Other audio plays at normal speed.
+- **First play:** pressing play downloads the file into the media cache (a press is a request, so `Download images` does not matter) and plays it when it arrives. The size cap `max_file_mb` and the executable rule apply as to any file.
+- **One at a time:** playing another stops the first. **Space** plays or pauses the audio of the selected message.
+- **Another chat:** switching chats, or networks, keeps it playing. A strip under the chat header shows who and which chat, the time, a play or pause button and a stop button; a click on the words opens that chat and selects the message.
+- **Next voice note:** Settings > Media > **Play next voice note automatically** (`[media] auto_play_voice`, off by default) starts the next voice note of the chat when one ends.
+- **Problems:** a file that cannot be decoded reads `FAILED - cannot play` with an **Open in default app** button. With no sound device you get `NO AUDIO DEVICE`; a device unplugged while playing stops it with a notice. A voice note over 10 minutes is not played here (`TOO LONG`).
+
+Only the note that plays is held in memory: its sound is dropped when it ends or is stopped.
 
 ### Media
 

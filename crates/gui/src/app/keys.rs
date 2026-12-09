@@ -140,6 +140,7 @@ const PAGE: &[Section] = &[
             (Action::Delete, "Delete (yours), after a question"),
             (Action::Copy, "Copy the text"),
             (Action::OpenMedia, "Open the attachment"),
+            (Action::PlayAudio, "Play or pause the audio"),
             (Action::OpenLink, "Open the link, after a question"),
             (Action::SearchChat, "Search saved messages"),
         ],
@@ -455,6 +456,7 @@ impl GuiApp {
             }
             Action::Compose => self.select_clear(n),
             Action::OpenMedia => return Some(self.file_clicked(n, &id, 0)),
+            Action::PlayAudio => return Some(self.audio_toggle_selected(n)),
             Action::OpenLink => {
                 let url = self
                     .message(n, &id)

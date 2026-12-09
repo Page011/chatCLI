@@ -296,6 +296,12 @@ pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
                     .map_or(0, |t| i32::try_from(t.2).unwrap_or(0)),
                 thumb: thumb.map(|t| t.0).unwrap_or_default(),
                 browser: f.browser,
+                audio: f.audio.is_some(),
+                voice: f.audio.as_ref().is_some_and(|a| a.voice),
+                play: f.audio.as_ref().map_or("", |a| a.play).into(),
+                progress: f.audio.as_ref().map_or(0.0, |a| a.progress),
+                clock: f.audio.as_ref().map_or("", |a| a.clock.as_str()).into(),
+                speed: f.audio.as_ref().map_or("", |a| a.speed).into(),
             }
         })
         .collect();

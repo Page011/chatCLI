@@ -55,6 +55,9 @@ export component Icon inherits Path {
         : kind == "image" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 4 16 L 9 11 L 14 16 L 17 13 L 20 16 M 15.5 9.5 A 1 1 0 1 1 13.5 9.5 A 1 1 0 1 1 15.5 9.5"
         : kind == "video" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 10 9 L 15.5 12 L 10 15 Z"
         : kind == "panel" ? "M 4 5 L 20 5 L 20 19 L 4 19 Z M 14.5 5 L 14.5 19"
+        : kind == "play" ? "M 8 5 L 19 12 L 8 19 Z"
+        : kind == "pause" ? "M 8 5 L 8 19 M 16 5 L 16 19"
+        : kind == "stop" ? "M 6 6 L 18 6 L 18 18 L 6 18 Z"
         : kind == "lock" ? "M 6 11 L 18 11 L 18 21 L 6 21 Z M 8.5 11 L 8.5 7.5 A 3.5 3.5 0 0 1 15.5 7.5 L 15.5 11"
         : "";
 }

@@ -248,7 +248,7 @@ pub fn kind_for_name(name: &str) -> MediaKind {
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" => MediaKind::Image,
         "mp4" | "mov" | "webm" | "3gp" => MediaKind::Video,
-        "mp3" | "m4a" | "ogg" | "opus" | "wav" | "aac" => MediaKind::Audio,
+        "mp3" | "m4a" | "ogg" | "opus" | "flac" | "wav" | "aac" => MediaKind::Audio,
         _ => MediaKind::Document,
     }
 }
@@ -892,6 +892,7 @@ mod tests {
         assert_eq!(kind_for_name("a.PNG"), MediaKind::Image);
         assert_eq!(kind_for_name("a.mp4"), MediaKind::Video);
         assert_eq!(kind_for_name("a.m4a"), MediaKind::Audio);
+        assert_eq!(kind_for_name("a.flac"), MediaKind::Audio);
         assert_eq!(kind_for_name("a.docx"), MediaKind::Document);
         assert_eq!(kind_for_name("noext"), MediaKind::Document);
     }

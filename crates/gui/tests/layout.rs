@@ -166,6 +166,25 @@ fn msg(id: &str, head: bool, sender: &str, text: &str) -> MsgRow {
     }
 }
 
+/// An audio card as the app builds it: `play` is "idle", "loading", "playing", "paused" or
+/// "failed".
+fn audio_card(name: &str, voice: bool, play: &str, progress: f32, clock: &str) -> FileCard {
+    let failed = play == "failed";
+    FileCard {
+        name: s(name),
+        meta: s("OGG  20 KB"),
+        state: s(if failed { "failed" } else { "idle" }),
+        note: s(if failed { "FAILED - cannot play" } else { "" }),
+        audio: true,
+        voice,
+        play: s(play),
+        progress,
+        clock: s(clock),
+        speed: s("1.5x"),
+        ..Default::default()
+    }
+}
+
 fn messages() -> Vec<MsgRow> {
     let reactions: Vec<Reaction> = (0..18)
         .map(|i| Reaction {
@@ -252,6 +271,17 @@ fn messages() -> Vec<MsgRow> {
             reply_text: s(LONG_URL),
             ..msg("m11", true, "Me", "Mine, quoting a long one.")
         },
+        // Audio: a voice note playing at 1.5x, a file with a name too long for the card, a
+        // download, a pause at the end of an hour-long file, and one that cannot be played.
+        MsgRow {
+            files: model(vec![
+                audio_card("Voice message", true, "playing", 0.4, "0:12 / 0:31"),
+                audio_card(&format!("{}.mp3", long_word()), false, "paused", 0.97, "1:02:03 / 1:03:00"),
+                audio_card("Voice message", true, "loading", 0.0, "Downloading..."),
+                audio_card(&format!("{}.m4a", long_word()), false, "failed", 0.0, ""),
+            ]),
+            ..msg("m12", true, "Sam", "")
+        },
     ]
 }
 
@@ -277,6 +307,16 @@ fn own_messages() -> Vec<MsgRow> {
             &format!("{} and more words after it", &long_word()[..40]),
         ),
         mine("o4", false, "sent", "ok"),
+        MsgRow {
+            files: model(vec![audio_card(
+                "Voice message",
+                true,
+                "playing",
+                0.6,
+                "0:19 / 0:31",
+            )]),
+            ..mine("o4a", true, "delivered", "")
+        },
         MsgRow {
             files: model(vec![FileCard {
                 name: s("mine.png"),
@@ -707,6 +747,13 @@ fn scenes() -> Vec<Scene> {
             w.set_chat_group(false);
             w.set_messages(model(own_messages()));
             w.set_selected(s("o3"));
+        }),
+        ("chat with audio playing in another chat", |w| {
+            base(w);
+            w.set_now_on(true);
+            w.set_now_who(s(&format!("{LONG_SENDER} in {LONG_TITLE}")));
+            w.set_now_clock(s("1:02:03 / 1:03:00"));
+            w.set_now_playing(true);
         }),
         ("chat with a banner and a notice", |w| {
             base(w);

@@ -46,6 +46,8 @@ pub enum Then {
     Open,
     /// Show its thumbnail.
     View,
+    /// Play it (audio).
+    Play,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -80,6 +82,8 @@ pub struct Item {
     pub view: View,
     /// The file was handed to its app.
     pub opened: bool,
+    /// An audio file the player could not decode: the card says so and offers the app.
+    pub cannot_play: bool,
 }
 
 /// A decoded picture: its size on screen and its pixels.
@@ -133,6 +137,33 @@ impl<K: Hash + Eq + Clone> PicCache<K> {
     }
 }
 
+/// What is playing, and where: one at a time in the whole window. Held by the network the
+/// message belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Now {
+    pub key: MediaKey,
+    /// Which play this is: the player's answers carry it back.
+    pub serial: u64,
+    pub state: NowState,
+    pub pos_ms: u64,
+    /// 0 until the player has decoded the file.
+    pub len_ms: u64,
+    /// A voice note: the speed button works.
+    pub voice: bool,
+    /// Who sent it and in which chat, for the strip shown over other chats.
+    pub who: String,
+    /// When the message was sent: a click on the strip finds it again with this.
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NowState {
+    /// Being downloaded; it plays when it arrives.
+    Fetching,
+    Playing,
+    Paused,
+}
+
 /// Everything media-related one network holds.
 pub struct NetMedia {
     pub items: HashMap<MediaKey, Item>,
@@ -145,6 +176,10 @@ pub struct NetMedia {
     pub cells_tried: HashSet<MediaKey>,
     /// Profile photos by person id.
     pub photos: PicCache<String>,
+    /// What plays now, when it is one of this network's.
+    pub now: Option<Now>,
+    /// The speed voice notes play at (tenths): kept from one note to the next.
+    pub speed: u8,
 }
 
 impl Default for NetMedia {
@@ -156,6 +191,8 @@ impl Default for NetMedia {
             cells: PicCache::new(CELLS_KEPT),
             cells_tried: HashSet::new(),
             photos: PicCache::new(AVATARS_KEPT),
+            now: None,
+            speed: 10,
         }
     }
 }

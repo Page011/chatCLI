@@ -48,6 +48,12 @@ export struct FileCard {
     thumb-w: int,       // the size the loaded picture is drawn at, in logical pixels
     thumb-h: int,
     browser: bool,      // "Open in browser" is offered
+    audio: bool,        // an audio file or voice note: a play button and a seek bar
+    voice: bool,        // a voice note: the speed button shows
+    play: string,       // "idle", "loading", "playing", "paused", "failed"
+    progress: float,    // how far along, 0 to 1
+    clock: string,      // "0:12 / 0:31", before it plays the size, or "Downloading..."
+    speed: string,      // "1x", "1.5x", "2x"
 }
 
 export struct Reaction {

@@ -366,6 +366,11 @@ const MEDIA_SAMPLES: [Sample; 5] = [
     ),
 ];
 
+/// The demo's audio: twenty seconds of a tone as Opus in OGG, and one second as MP3. Small files
+/// the window app's player tests also decode.
+const DEMO_VOICE: &[u8] = include_bytes!("../../gui/tests/audio/demo_voice.opus");
+const DEMO_MP3: &[u8] = include_bytes!("../../gui/tests/audio/tone.mp3");
+
 /// Attachments to try with `o` and `v` in the first chat of each network: a picture, a text file,
 /// an executable (refused), an expired link, a file over the size cap and, on Teams, a OneDrive
 /// file that opens in the browser.
@@ -394,6 +399,45 @@ fn media_messages(net: Network, chat: &ChatSummary, end: i64) -> Vec<ChatMessage
             },
         )
         .collect();
+    // A voice note and an MP3 (see `DEMO_VOICE`): they play in the window app, with no network.
+    for (i, (name, mime, size, fetch_ref, text)) in [
+        (
+            None,
+            "audio/ogg; codecs=opus",
+            DEMO_VOICE.len(),
+            "demo:voice",
+            "[voice message]",
+        ),
+        (
+            Some("site-visit.mp3"),
+            "audio/mpeg",
+            DEMO_MP3.len(),
+            "demo:mp3",
+            "[audio] the walk round the site",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        out.push(ChatMessage {
+            network: net,
+            chat_id: chat.id.clone(),
+            id: format!("{}-audio{i}", chat.id),
+            ts: end + 16_000 + i as i64 * 1_000,
+            sender: "Alex Example".to_string(),
+            text: text.to_string(),
+            state: MessageState::Sent,
+            attachments: vec![Attachment {
+                kind: MediaKind::Audio,
+                name: name.map(str::to_string),
+                mime: Some(mime.to_string()),
+                size: Some(size as u64),
+                fetch_ref: FetchRef::new(fetch_ref),
+                open_url: None,
+            }],
+            ..ChatMessage::blank(net)
+        });
+    }
     if net == Network::Teams {
         out.push(ChatMessage {
             network: net,
@@ -581,6 +625,8 @@ fn fetch_answer(
             "txt",
             b"Demo notes\r\n\r\nThis file came from the chatcli demo backend.\r\n",
         ),
+        "demo:voice" => cache_file(media, net, &att.fetch_ref, "ogg", DEMO_VOICE),
+        "demo:mp3" => cache_file(media, net, &att.fetch_ref, "mp3", DEMO_MP3),
         "demo:expired" => Err("MEDIA EXPIRED".to_string()),
         "demo:browser" => return failed("FILE: open in browser".to_string(), att.open_url),
         _ => Err("The demo cannot fetch this attachment.".to_string()),

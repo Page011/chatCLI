@@ -182,6 +182,7 @@ actions! {
     Edit "edit" "edit the selected message of yours",
     Delete "delete" "delete the selected message of yours for everyone",
     OpenMedia "open_media" "open the selected message's attachment in the default app",
+    PlayAudio "play_audio" "play or pause the selected message's audio (window app only)",
     Copy "copy" "copy the selected message's text (an attachment without a caption: its file name)",
     ViewImage "view_image" "show or hide a thumbnail of the selected image",
     Attach "attach" "choose a file to send: type or complete its path",
@@ -222,7 +223,10 @@ impl Action {
 
     /// An action only the window app runs: the terminal's help and keys pages leave it out.
     pub fn window_only(self) -> bool {
-        matches!(self, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset)
+        matches!(
+            self,
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::PlayAudio
+        )
     }
 
     pub fn from_name(s: &str) -> Option<Action> {
@@ -613,6 +617,7 @@ const OWN: &[Row] = &[
     (Context::Select, "delete", Action::Delete),
     (Context::Select, "u", Action::OpenLink),
     (Context::Select, "o", Action::OpenMedia),
+    (Context::Select, "space", Action::PlayAudio),
     (Context::Select, "v", Action::ViewImage),
     (Context::Select, "y", Action::Copy),
     (Context::Select, "/", Action::SearchChat),

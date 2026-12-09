@@ -52,8 +52,8 @@ pub const BLOCKED: &[&str] = &[
 /// The only extensions a cache file may end in; anything else is stored as `.bin`.
 pub const ALLOWED: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "mp4", "mov", "webm", "3gp", "mp3", "m4a",
-    "ogg", "opus", "wav", "aac", "pdf", "txt", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-    "odt", "ods", "odp", "rtf", "zip", "7z", "vcf", "json", "xml", "md", "log",
+    "ogg", "opus", "flac", "wav", "aac", "pdf", "txt", "csv", "doc", "docx", "xls", "xlsx", "ppt",
+    "pptx", "odt", "ods", "odp", "rtf", "zip", "7z", "vcf", "json", "xml", "md", "log",
 ];
 
 /// MIME types that name an executable or script, whatever the file is called.
@@ -91,6 +91,9 @@ const MIME_EXTENSIONS: &[(&str, &str)] = &[
     ("video/3gpp", "3gp"),
     ("audio/mpeg", "mp3"),
     ("audio/mp4", "m4a"),
+    ("audio/x-m4a", "m4a"),
+    ("audio/flac", "flac"),
+    ("audio/x-flac", "flac"),
     ("audio/ogg", "ogg"),
     ("audio/opus", "opus"),
     ("audio/wav", "wav"),
@@ -1149,6 +1152,12 @@ mod tests {
         assert_eq!(e(Some("noext"), Some("image/jpeg")), "jpg");
         assert_eq!(e(None, Some("IMAGE/PNG; charset=binary")), "png");
         assert_eq!(e(None, None), "bin");
+        assert_eq!(e(None, Some("audio/flac")), "flac");
+        assert_eq!(
+            e(None, Some("audio/ogg; codecs=opus")),
+            "ogg",
+            "a voice note"
+        );
         assert_eq!(e(Some("a.weird"), Some("application/x-unknown")), "bin");
         assert_eq!(
             e(Some("..\\..\\evil.png"), None),

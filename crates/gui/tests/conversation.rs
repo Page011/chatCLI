@@ -738,6 +738,127 @@ fn a_file_under_a_message_reports_a_click_and_a_failed_one_offers_the_browser() 
     assert!(find(&h, Button, "Open sunset.png in the browser").is_none());
 }
 
+fn audio_row(play: &str, progress: f32) -> MsgRow {
+    let mut r = row("m060");
+    let failed = play == "failed";
+    r.files = ModelRc::new(VecModel::from(vec![FileCard {
+        name: "Voice message".into(),
+        meta: "OGG  20 KB".into(),
+        state: if failed { "failed" } else { "idle" }.into(),
+        note: if failed { "FAILED - cannot play" } else { "" }.into(),
+        audio: true,
+        voice: true,
+        play: play.into(),
+        progress,
+        clock: "0:12 / 0:31".into(),
+        speed: "1.5x".into(),
+        ..Default::default()
+    }]));
+    r
+}
+
+#[test]
+fn an_audio_card_reports_play_speed_and_where_the_bar_was_let_go() {
+    audio_card_checks();
+}
+
+#[test]
+fn an_audio_card_in_a_bubble_does_the_same() {
+    bubbles();
+    audio_card_checks();
+}
+
+/// What a press on an audio card reported: the message, the file, the word and the bar position.
+type AudioAct = (String, i32, String, f32);
+
+fn audio_card_checks() {
+    use i_slint_backend_testing::AccessibleRole::{Button, Slider};
+    {
+        let model = Rc::new(VecModel::from(vec![audio_row("playing", 0.25)]));
+        let h = start(model.clone());
+        let seen: Rc<RefCell<Vec<AudioAct>>> = Rc::default();
+        let c = seen.clone();
+        h.on_audio_act(move |id, i, what, v| {
+            c.borrow_mut()
+                .push((id.to_string(), i, what.to_string(), v))
+        });
+        let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+        let o = opened.clone();
+        h.on_file_clicked(move |id, i| o.borrow_mut().push(format!("{id}:{i}")));
+
+        click(
+            &h,
+            &find(&h, Button, "Pause Voice message").expect("the play button"),
+        );
+        click(
+            &h,
+            &find(&h, Button, "Speed 1.5x. Press to change").expect("the speed button"),
+        );
+        {
+            let seen = seen.borrow();
+            assert_eq!(seen[0], ("m060".to_string(), 0, "toggle".to_string(), 0.0));
+            assert_eq!(seen[1].2, "speed");
+        }
+        // The bar says where it was let go: the middle of it, as a share of its width.
+        let bar = find(&h, Slider, "Position of Voice message").expect("the bar");
+        click(&h, &bar);
+        let last = seen.borrow().last().cloned().unwrap();
+        assert_eq!(last.2, "seek");
+        assert!((0.4..0.6).contains(&last.3), "seek at {}", last.3);
+
+        // A card that does not play has a bar that does nothing.
+        model.set_row_data(0, audio_row("idle", 0.0));
+        settle(&h);
+        let n = seen.borrow().len();
+        click(
+            &h,
+            &find(&h, Slider, "Position of Voice message").expect("the bar"),
+        );
+        assert_eq!(seen.borrow().len(), n);
+
+        // A file that cannot be played says so and offers the default app, which is the
+        // card's ordinary click.
+        model.set_row_data(0, audio_row("failed", 0.0));
+        settle(&h);
+        assert!(find(&h, Slider, "Position of Voice message").is_none());
+        click(
+            &h,
+            &find(&h, Button, "Open Voice message in the default app").expect("the open button"),
+        );
+        assert_eq!(opened.borrow().as_slice(), ["m060:0"]);
+    }
+}
+
+#[test]
+fn the_strip_over_another_chat_has_play_stop_and_a_way_back_to_the_message() {
+    use i_slint_backend_testing::AccessibleRole::Button;
+    let h = start(Rc::new(VecModel::from(rows(0..2))));
+    assert!(
+        find(&h, Button, "Stop").is_none(),
+        "no strip while nothing plays elsewhere"
+    );
+    h.set_now_on(true);
+    h.set_now_who("Alex in Project".into());
+    h.set_now_clock("0:07 / 0:30".into());
+    h.set_now_playing(true);
+    settle(&h);
+    let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (a, b, c) = (log.clone(), log.clone(), log.clone());
+    h.on_now_toggle(move || a.borrow_mut().push("toggle"));
+    h.on_now_stop(move || b.borrow_mut().push("stop"));
+    h.on_now_show(move || c.borrow_mut().push("show"));
+    click(&h, &find(&h, Button, "Pause").expect("pause"));
+    click(&h, &find(&h, Button, "Stop").expect("stop"));
+    click(
+        &h,
+        &find(&h, Button, "Playing Alex in Project. Show the message").expect("the words"),
+    );
+    assert_eq!(log.borrow().as_slice(), ["toggle", "stop", "show"]);
+    h.set_now_playing(false);
+    settle(&h);
+    assert!(find(&h, Button, "Play").is_some(), "paused offers play");
+}
+
 #[test]
 fn ctrl_v_in_the_box_tells_the_window_to_look_for_a_picture() {
     let h = start(Rc::new(VecModel::default()));
