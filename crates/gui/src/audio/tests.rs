@@ -477,6 +477,63 @@ fn the_thread_plays_a_note_through_the_null_output() {
 }
 
 #[test]
+fn the_thread_answers_only_once_it_has_taken_every_order() {
+    use super::player::Player;
+    let player = Player::spawn(Null::factory());
+    player.send(Cmd::Play {
+        serial: 4,
+        path: fixture("tone_ropus.opus"),
+        speed: 10,
+    });
+    player.send(Cmd::Pause);
+    // Whatever was written before the pause was taken is never handed out.
+    let mut seen = None;
+    for _ in 0..100 {
+        if let Some(s) = player.current() {
+            seen = Some(s);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = seen.expect("an answer");
+    assert_eq!((s.serial, s.taken), (4, 2));
+    assert_eq!(s.state, State::Paused);
+}
+
+#[test]
+fn a_note_started_after_a_long_wait_starts_at_its_beginning() {
+    use super::player::Player;
+    let player = Player::spawn(Null::factory());
+    let wait = |player: &Player, serial: u64, done: fn(&State) -> bool| {
+        for _ in 0..400 {
+            let s = player.snapshot();
+            if s.serial == serial && done(&s.state) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no answer for {serial}: {:?}", player.snapshot());
+    };
+    // A one second note at 2x ends in half a second, then the thread waits with nothing to do.
+    player.send(Cmd::Play {
+        serial: 1,
+        path: fixture("tone_ropus.opus"),
+        speed: 20,
+    });
+    wait(&player, 1, |s| *s == State::Ended);
+    std::thread::sleep(Duration::from_millis(700));
+    // The wait is longer than the next note: it must not be played through at once.
+    player.send(Cmd::Play {
+        serial: 2,
+        path: fixture("tone_ropus.opus"),
+        speed: 20,
+    });
+    let first = wait(&player, 2, |_| true);
+    assert_eq!(first.state, State::Playing, "{first:?}");
+    assert!(first.pos_ms < 400, "{first:?}");
+}
+
+#[test]
 fn speeds_cycle_and_clocks_read() {
     assert_eq!(next_speed(10), 15);
     assert_eq!(next_speed(15), 20);

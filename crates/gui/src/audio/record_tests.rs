@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ogg::PacketReader;
 
-use super::decode::{decode_opus, is_opus_ogg, PCM_MAX_SECS};
+use super::decode::{decode_opus, decode_opus_within, is_opus_ogg, Refused, PCM_MAX_SECS};
 use super::encode::{seconds_of, Resampler, VoiceWriter, BARS, RATE};
 use super::input::{Factory, Input, Lost, OpenError, Tone};
 use super::record::{Cmd, Done, Engine, Fail, Recorder, State, CAP_SECS};
@@ -343,6 +343,79 @@ fn the_cap_stops_a_recording_and_waits_for_send_or_cancel() {
         State::Done(Done { seconds: 2, .. })
     ));
     assert_eq!(decode_opus(&path).unwrap().samples.len(), 96_000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A note of `samples` 48 kHz mono samples of a 440 Hz tone, written to `path`.
+fn write_note(path: &std::path::Path, samples: usize) {
+    let pcm: Vec<i16> = (0..samples)
+        .map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 8_000.0) as i16)
+        .collect();
+    let mut w = VoiceWriter::new(Vec::new()).unwrap();
+    w.push(&pcm).unwrap();
+    let (bytes, _) = w.finish().unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_note_of_exactly_the_cap_plays_and_one_sample_more_does_not() {
+    let dir = scratch("full");
+    // A cap of one second stands in for the ten minutes.
+    let full = dir.join("full.opus");
+    write_note(&full, 48_000);
+    let pcm = decode_opus_within(&full, 1).expect("a full note plays");
+    assert_eq!(pcm.samples.len(), 48_000);
+    let over = dir.join("over.opus");
+    write_note(&over, 48_001);
+    assert_eq!(
+        decode_opus_within(&over, 1).map(|p| p.samples.len()),
+        Err(Refused::TooLong)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_header_gain_sets_the_volume() {
+    use ogg::writing::PacketWriteEndInfo;
+    use ogg::PacketWriter;
+    let dir = scratch("gain");
+    let plain = dir.join("plain.opus");
+    write_note(&plain, 48_000);
+    // The same note with -6 dB in its header (in 1/256 dB, little-endian at bytes 16 and 17).
+    let quiet = dir.join("quiet.opus");
+    {
+        let mut reader = PacketReader::new(std::fs::File::open(&plain).unwrap());
+        let mut writer = PacketWriter::new(std::fs::File::create(&quiet).unwrap());
+        let mut first = true;
+        while let Some(p) = reader.read_packet().unwrap() {
+            let mut data = p.data.clone();
+            if first {
+                data[16..18].copy_from_slice(&(-1536i16).to_le_bytes());
+                first = false;
+            }
+            let end = if p.last_in_stream() {
+                PacketWriteEndInfo::EndStream
+            } else if p.last_in_page() {
+                PacketWriteEndInfo::EndPage
+            } else {
+                PacketWriteEndInfo::NormalPacket
+            };
+            writer
+                .write_packet(data, p.stream_serial(), end, p.absgp_page())
+                .unwrap();
+        }
+    }
+    let peak = |path: &std::path::Path| {
+        decode_opus(path)
+            .unwrap()
+            .samples
+            .iter()
+            .map(|s| i32::from(*s).abs())
+            .max()
+            .unwrap() as f32
+    };
+    let ratio = peak(&quiet) / peak(&plain);
+    assert!((0.45..0.55).contains(&ratio), "-6 dB is half: {ratio}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

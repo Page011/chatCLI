@@ -78,6 +78,11 @@ pub fn open(path: &Path) -> Result<Opened, Refused> {
 /// (the encoder's lookahead) and the end by the last page's granule position, so a note has
 /// exactly the samples that were recorded. Stereo is mixed down.
 pub fn decode_opus(path: &Path) -> Result<Pcm, Refused> {
+    decode_opus_within(path, PCM_MAX_SECS)
+}
+
+/// `decode_opus` with a note of more than `max_secs` refused.
+pub(super) fn decode_opus_within(path: &Path, max_secs: u64) -> Result<Pcm, Refused> {
     let file = File::open(path).map_err(|_| Refused::Unreadable)?;
     let mut reader = PacketReader::new(BufReader::new(file));
     let head = reader
@@ -89,6 +94,8 @@ pub fn decode_opus(path: &Path) -> Result<Pcm, Refused> {
     }
     let channels = usize::from(head.data[9]);
     let pre_skip = usize::from(u16::from_le_bytes([head.data[10], head.data[11]]));
+    // The volume the file asks to be played at, in 1/256 dB (0 for what phones record).
+    let gain = i16::from_le_bytes([head.data[16], head.data[17]]);
     // Mapping family 0 is mono or stereo; anything else (surround) is not a voice note.
     if !(1..=2).contains(&channels) || head.data[18] != 0 {
         return Err(Refused::Unreadable);
@@ -109,7 +116,12 @@ pub fn decode_opus(path: &Path) -> Result<Pcm, Refused> {
         },
     )
     .map_err(|_| Refused::Unreadable)?;
-    let cap = (PCM_MAX_SECS * u64::from(OPUS_RATE)) as usize;
+    if gain != 0 {
+        decoder
+            .set_gain(i32::from(gain))
+            .map_err(|_| Refused::Unreadable)?;
+    }
+    let cap = (max_secs * u64::from(OPUS_RATE)) as usize;
     let mut samples: Vec<i16> = Vec::new();
     let mut buf = vec![0i16; PACKET_MAX * channels];
     let mut last_granule = u64::MAX;
@@ -132,7 +144,9 @@ pub fn decode_opus(path: &Path) -> Result<Pcm, Refused> {
                     .map(|f| ((i32::from(f[0]) + i32::from(f[1])) / 2) as i16),
             );
         }
-        if samples.len() > cap + pre_skip {
+        // The last packet may run past the end (its granule trims it), so a note of exactly the
+        // cap decodes one packet over it; the trimmed note is held to the cap below.
+        if samples.len() > cap + pre_skip + PACKET_MAX {
             return Err(Refused::TooLong);
         }
     }
@@ -146,6 +160,9 @@ pub fn decode_opus(path: &Path) -> Result<Pcm, Refused> {
         if total >= pre_skip {
             samples.truncate(total - pre_skip);
         }
+    }
+    if samples.len() > cap {
+        return Err(Refused::TooLong);
     }
     Ok(Pcm {
         rate: OPUS_RATE,

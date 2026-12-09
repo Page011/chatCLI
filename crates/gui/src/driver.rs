@@ -629,7 +629,9 @@ impl Shell {
     }
 
     fn poll_audio(&self) {
-        let snap = self.player.borrow().as_ref().map(Player::snapshot);
+        // A snapshot from before the thread took the last order would undo what the window
+        // already shows (a pause pressed a moment ago): wait for the next one.
+        let snap = self.player.borrow().as_ref().and_then(Player::current);
         if let Some(snap) = snap {
             self.run(|app| app.audio_snapshot(&snap));
         }

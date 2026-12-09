@@ -1,7 +1,7 @@
 import { Theme, Look } from "theme.slint";
 import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
-import { Conversation, DropOverlay } from "conversation.slint";
+import { Conversation, DropOverlay, NowStrip } from "conversation.slint";
 import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, SidePanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
@@ -420,6 +420,16 @@ export component MainWindow inherits Window {
                         Icon { kind: "alert"; width: 14px * Theme.zoom; height: 14px * Theme.zoom; y: 8px * Theme.zoom; tint: Theme.warn; }
                         Text { text: root.banner; font-size: Theme.fs-sm; font-weight: 500; color: Theme.warn; vertical-alignment: center; overflow: elide; }
                     }
+                }
+                // With no chat open (signed out, nothing chosen) the strip sits here, so what plays
+                // can still be paused.
+                if root.now-on && root.screen != "chat": NowStrip {
+                    who: root.now-who;
+                    clock: root.now-clock;
+                    playing: root.now-playing;
+                    toggle => { root.now-toggle(); }
+                    stop => { root.now-stop(); }
+                    show => { root.now-show(); }
                 }
                 Rectangle {
                     vertical-stretch: 1;

@@ -1029,6 +1029,51 @@ component MessageInput inherits Rectangle {
 
 // Over a pane while a file is dragged across the window: where it will go, or why it cannot.
 // A refusal leads with an uppercase word and is drawn in the warning colour, never red.
+// What plays where its own card is not on screen: who, the time, play or pause and stop. A click
+// on the words shows the message.
+export component NowStrip inherits Rectangle {
+    in property <string> who;
+    in property <string> clock;
+    in property <bool> playing;
+    callback toggle();
+    callback stop();
+    callback show();
+    height: 34px * Theme.zoom;
+    background: Theme.sidebar;
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: root.playing ? "pause" : "play";
+                label: root.playing ? "Pause" : "Play";
+                size: 26px * Theme.zoom;
+                clicked => { root.toggle(); }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            accessible-role: button;
+            accessible-label: "Playing " + root.who + ". Show the message";
+            accessible-action-default => { root.show(); }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Text { text: root.who; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                Text { text: root.clock; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.show(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { icon: "stop"; label: "Stop"; size: 26px * Theme.zoom; clicked => { root.stop(); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+}
+
 export component DropOverlay inherits Rectangle {
     in property <string> title;
     // Why a drop cannot attach ("" when it can).
@@ -1341,43 +1386,14 @@ export component Conversation inherits Rectangle {
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
         }
-        // What plays in another chat: who, the time, play or pause and stop. A click on the words
-        // shows the message.
-        if root.now-on: Rectangle {
-            height: 34px * Theme.zoom;
-            background: Theme.sidebar;
-            HorizontalLayout {
-                padding-left: Theme.s4;
-                padding-right: Theme.s3;
-                spacing: Theme.s2;
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: root.now-playing ? "pause" : "play";
-                        label: root.now-playing ? "Pause" : "Play";
-                        size: 26px * Theme.zoom;
-                        clicked => { root.now-toggle(); }
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    accessible-role: button;
-                    accessible-label: "Playing " + root.now-who + ". Show the message";
-                    accessible-action-default => { root.now-show(); }
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: root.now-who; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
-                        Text { text: root.now-clock; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
-                    }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.now-show(); } }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    IconButton { icon: "stop"; label: "Stop"; size: 26px * Theme.zoom; clicked => { root.now-stop(); } }
-                }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        // What plays in another chat: who, the time, play or pause and stop.
+        if root.now-on: NowStrip {
+            who: root.now-who;
+            clock: root.now-clock;
+            playing: root.now-playing;
+            toggle => { root.now-toggle(); }
+            stop => { root.now-stop(); }
+            show => { root.now-show(); }
         }
         Rectangle {
             vertical-stretch: 1;

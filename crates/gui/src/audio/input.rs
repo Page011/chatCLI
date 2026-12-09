@@ -86,6 +86,8 @@ impl Input for Mic {
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<(), Lost> {
         // The source waits for a sample when there is none, so only what is ready is taken.
+        // rodio's buffer holds 100 ms and the recorder drains it every 10 ms: only a thread held
+        // up for longer than that loses sound (a bigger buffer would mean cpal directly).
         let ready = self.mic.size_hint().0;
         for _ in 0..ready {
             match self.mic.next() {
