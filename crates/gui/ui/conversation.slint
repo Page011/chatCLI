@@ -1033,6 +1033,8 @@ export component Conversation inherits Rectangle {
     changed jump-token => { root.follow-selection(); }
     // Takes the view to the selected row, as the way it moved says.
     function follow-selection() {
+        // A move of the selection ends a zoom's catch-up: the estimate is for the old row.
+        root.zoom-ticks = 60;
         root.shown = false;
         root.smooth = false;
         if (root.selected != "" && root.select-dir == 2) { root.stick = true; root.to-bottom(); }

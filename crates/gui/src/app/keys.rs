@@ -244,6 +244,10 @@ impl GuiApp {
                 Some(Vec::new())
             }
             Step::Cancel => Some(Vec::new()),
+            // A zoom key this pane unbinds stays unbound: the window must not zoom instead.
+            Step::Unbound if self.keys.unbinds(ctx, chord) && self.zoom_of(chord).is_some() => {
+                Some(Vec::new())
+            }
             Step::Unbound => None,
         }
     }
@@ -292,11 +296,15 @@ impl GuiApp {
     /// A key of the window as a whole, which no pane took: Some when it is a zoom key. Zoom works
     /// in every pane, the settings and the sign-in too.
     pub fn window_key(&mut self, chord: KeyChord) -> Option<Out> {
-        let action = self
-            .keys
-            .lookup(Context::Panel, chord)
-            .filter(|a| matches!(a, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset))?;
+        let action = self.zoom_of(chord)?;
         Some(self.zoom_key(action))
+    }
+
+    /// The zoom action `chord` has for the window as a whole, if any.
+    fn zoom_of(&self, chord: KeyChord) -> Option<Action> {
+        self.keys
+            .lookup(Context::Panel, chord)
+            .filter(|a| matches!(a, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset))
     }
 
     /// The chats of `n` in list order, as the list shows them.
@@ -892,6 +900,41 @@ mod tests {
         assert_eq!(press(&mut a, Context::List, "ctrl+0"), None);
         assert!(a.window_key(parse_key("ctrl+0").unwrap()).is_none());
         assert_eq!(zoom(&a), 120);
+    }
+
+    #[test]
+    fn a_zoom_key_unbound_in_one_pane_does_not_zoom_from_there() {
+        let report = chatcli_core::settings::parse(
+            "[keys.list]
+\"ctrl+=\" = \"unbound\"
+",
+            std::path::Path::new("settings.toml"),
+        );
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        let mut a = app_with(report.settings);
+        // The list takes the key and does nothing, so the window's own handler never sees it.
+        press(&mut a, Context::List, "ctrl+=").expect("taken");
+        assert_eq!(zoom(&a), 100);
+        // Elsewhere the key still zooms.
+        press(&mut a, Context::Composer, "ctrl+=").expect("taken");
+        assert_eq!(zoom(&a), 110);
+        assert!(a.window_key(parse_key("ctrl+=").unwrap()).is_some());
+        assert_eq!(zoom(&a), 120);
+    }
+
+    #[test]
+    fn a_zoom_that_cannot_be_saved_keeps_the_error_in_view() {
+        let mut a = app();
+        // The settings file would sit under a file, not a folder, so the write fails.
+        let blocker =
+            std::env::temp_dir().join(format!("chatcli-zoom-save-{}", std::process::id()));
+        std::fs::write(&blocker, b"").expect("a file");
+        a.files.settings = Some(blocker.join("settings.toml"));
+        press(&mut a, Context::List, "ctrl++").expect("taken");
+        assert_eq!(zoom(&a), 110, "the zoom still applies for this run");
+        let n = a.notice().expect("a notice");
+        assert!(n.is_error, "the failed save stays in view: {}", n.text);
+        let _ = std::fs::remove_file(&blocker);
     }
 
     #[test]

@@ -1143,11 +1143,12 @@ impl Shell {
             theme.set_bubbles(look.3);
             let zoom = f32::from(look.4) / 100.0;
             theme.set_zoom(zoom);
-            if let Some(screen) = room::screen_of(win.window()) {
-                let (w, h) = room::limit(screen, win.window().scale_factor(), zoom);
-                win.set_room_width(w);
-                win.set_room_height(h);
-            }
+            // A screen that cannot be told: never ask for more than the 100% minimum.
+            let (w, h) = room::screen_of(win.window()).map_or(room::MIN_SIZE, |screen| {
+                room::limit(screen, win.window().scale_factor(), zoom)
+            });
+            win.set_room_width(w);
+            win.set_room_height(h);
         }
         let g = &app.settings().gui;
         let key = (

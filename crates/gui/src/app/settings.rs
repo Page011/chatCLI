@@ -167,9 +167,12 @@ impl GuiApp {
             _ => "reset",
         };
         let out = self.set_pref(Id::Zoom.key(), value);
-        let n = self.active;
-        let text = format!("Zoom {}%", self.settings.gui.zoom);
-        self.push_notice(n, &text, false);
+        // A failed save (or any other error) stays in view: the zoom notice never covers it.
+        if !self.notice().is_some_and(|n| n.is_error) {
+            let n = self.active;
+            let text = format!("Zoom {}%", self.settings.gui.zoom);
+            self.push_notice(n, &text, false);
+        }
         out
     }
 

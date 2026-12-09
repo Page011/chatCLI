@@ -200,6 +200,11 @@ export component MainWindow inherits Window {
     callback keys-left();
     // A key no pane took (Ctrl or Alt held): the zoom keys. True when the app used it.
     callback window-key(string, bool, bool, bool) -> bool;
+    pure function function-key(t: string) -> bool {
+        return t == Key.F1 || t == Key.F3 || t == Key.F4 || t == Key.F5 || t == Key.F6
+            || t == Key.F7 || t == Key.F8 || t == Key.F9 || t == Key.F10 || t == Key.F11
+            || t == Key.F12;
+    }
     callback send(string);
     callback draft-edited(string);
     callback older();
@@ -317,7 +322,8 @@ export component MainWindow inherits Window {
                 root.settings-toggle();
                 return accept;
             }
-            if ((e.modifiers.control || e.modifiers.alt) && root.window-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
+            // Ctrl and Alt chords, and the function keys: a zoom key can be bound to any of them.
+            if ((e.modifiers.control || e.modifiers.alt || root.function-key(e.text)) && root.window-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
                 return accept;
             }
             if (e.text == Key.Return && root.screen == "signin" && root.signin-mode == "signin" && !root.settings-open) {
