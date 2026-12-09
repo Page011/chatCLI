@@ -278,7 +278,9 @@ impl Backend {
                 Err(reason) => self.media_failed(chat_id, message_id, index, reason),
             },
             Done::Members { chat_id, result } => self.on_members(chat_id, result),
-            Done::About { result } => self.on_about(result),
+            // From a session that has since stopped (sign-out, another account): not shown.
+            Done::About { gen, result } if gen == self.gen => self.on_about(result),
+            Done::About { .. } => {}
             Done::ReadMembers {
                 gen,
                 chat_id,
@@ -1179,11 +1181,12 @@ impl Backend {
         let Some(wa) = self.wa().filter(|_| !jids.is_empty()) else {
             return self.on_about(Ok(Vec::new()));
         };
+        let gen = self.gen;
         self.spawn_done(async move {
             let result = within(NETWORK_TIMEOUT, wa.about(jids))
                 .await
                 .map(|lines| lines.into_iter().map(|(j, t)| (j.to_string(), t)).collect());
-            Done::About { result }
+            Done::About { gen, result }
         });
     }
 

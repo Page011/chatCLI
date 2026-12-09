@@ -496,8 +496,9 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     }
                 }
                 Phase::WaitPending => {
-                    match rows().into_iter().rfind(|r| r.kind == "msg") {
-                        Some(r) if r.mine && r.state == "pending" => go(Phase::WaitSent),
+                    // Your newest row: the demo's own message can land after the send.
+                    match my_last(&win) {
+                        Some(r) if r.state == "pending" => go(Phase::WaitSent),
                         other => fail(format!(
                             "the sent message is not pending: {:?}",
                             other.map(|r| (r.sender, r.state))

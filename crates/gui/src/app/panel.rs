@@ -9,7 +9,7 @@
 //! clicked.
 
 use chatcli_core::media::safe_extension;
-use chatcli_core::model::{Attachment, Command, MediaKind, MessageState, Network};
+use chatcli_core::model::{Attachment, Command, MediaKind, MessageState, Network, Status};
 use chatcli_core::store::{FileCursor, Store, StoredFile};
 
 use super::{GuiApp, Out};
@@ -74,7 +74,8 @@ pub(super) struct Listing<T> {
     pub done: bool,
     /// The first page was asked for.
     pub loaded: bool,
-    /// How many rows to read again after a reload, so a list scrolled far down keeps its place.
+    /// How many rows the list should hold: a page at first, a page more each time its end is
+    /// reached, and after a reload as many as it held, so a list scrolled far down keeps its place.
     want: usize,
     pub error: Option<String>,
 }
@@ -99,6 +100,21 @@ impl<T> Listing<T> {
             want: self.rows.len().max(PAGE as usize),
             ..Listing::default()
         };
+    }
+
+    /// How many rows the next read should hold, if one is due: the first page, one page more
+    /// when the list was scrolled to its end (`more`), or the rest of a read cut short.
+    fn due(&mut self, more: bool) -> Option<usize> {
+        if more && self.loaded {
+            self.want = self.want.max(self.rows.len() + PAGE as usize);
+        }
+        (!self.loaded || self.short()).then_some(self.want)
+    }
+
+    /// A read stopped at `PAGES_PER_READ` before the list held what it should (a chat whose
+    /// messages name few web links): the next read goes on from there.
+    fn short(&self) -> bool {
+        self.loaded && !self.done && self.rows.len() < self.want
     }
 
     /// Reads pages until `until` rows are held, the store has no more, or `PAGES_PER_READ`
@@ -307,32 +323,24 @@ impl GuiApp {
                     |kinds: &[MediaKind]| store.count_files(n, &chat_id, kinds).unwrap_or(0);
                 self.panel.counts = Some((count(&MEDIA_KINDS), count(&DOC_KINDS)));
             }
-            let grow = |loaded: bool, done: bool, len: usize, want: usize| {
-                if !loaded {
-                    Some(want)
-                } else if more == Some(tab) && !done {
-                    Some(len + PAGE as usize)
-                } else {
-                    None
-                }
-            };
+            let more = more == Some(tab);
             match tab {
                 Tab::Media => {
                     let l = &mut self.panel.media;
-                    if let Some(until) = grow(l.loaded, l.done, l.rows.len(), l.want) {
+                    if let Some(until) = l.due(more) {
                         l.fill(until, |c| files_page(&store, n, &chat_id, &MEDIA_KINDS, c));
                         self.queue_cells(n);
                     }
                 }
                 Tab::Docs => {
                     let l = &mut self.panel.docs;
-                    if let Some(until) = grow(l.loaded, l.done, l.rows.len(), l.want) {
+                    if let Some(until) = l.due(more) {
                         l.fill(until, |c| files_page(&store, n, &chat_id, &DOC_KINDS, c));
                     }
                 }
                 Tab::Links => {
                     let l = &mut self.panel.links;
-                    if let Some(until) = grow(l.loaded, l.done, l.rows.len(), l.want) {
+                    if let Some(until) = l.due(more) {
                         l.fill(until, |c| links_page(&store, n, &chat_id, c));
                     }
                 }
@@ -345,11 +353,30 @@ impl GuiApp {
         out
     }
 
-    /// The people of the group shown, asked once per group per run, and only for a network
-    /// that has About lines.
+    /// The list shown was cut short and the store holds more: the clock's next tick reads on,
+    /// so a list with too few rows to scroll does not wait for a scroll.
+    pub(super) fn panel_reading(&self) -> bool {
+        let n = self.active;
+        let Some(chat) = self.ns(n).open.clone() else {
+            return false;
+        };
+        if !self.panel_open() || self.settings_open || self.panel.chat != Some((n, chat)) {
+            return false;
+        }
+        match self.panel_tab(n) {
+            Tab::Media => self.panel.media.short(),
+            Tab::Docs => self.panel.docs.short(),
+            Tab::Links => self.panel.links.short(),
+            Tab::Members => false,
+        }
+    }
+
+    /// The people of the group shown, asked once per group per session, and only for a network
+    /// that has About lines and is online (an ask while signed out would use up the session's).
     fn ask_about(&mut self, n: Network, chat_id: &str) -> Out {
         let ns = self.ns(n);
-        if !ns.data.caps.about || !ns.open_is_group() {
+        let online = matches!(ns.data.status, Status::Online { .. });
+        if !online || !ns.data.caps.about || !ns.open_is_group() {
             return Vec::new();
         }
         let people: Vec<String> = ns
@@ -484,15 +511,11 @@ impl GuiApp {
         let (error, done, empty_note) = match tab {
             Tab::Media => (
                 &self.panel.media.error,
-                self.panel.media.loaded,
+                self.panel.media.done,
                 "No pictures or videos.",
             ),
-            Tab::Docs => (&self.panel.docs.error, self.panel.docs.loaded, "No files."),
-            _ => (
-                &self.panel.links.error,
-                self.panel.links.loaded,
-                "No links.",
-            ),
+            Tab::Docs => (&self.panel.docs.error, self.panel.docs.done, "No files."),
+            _ => (&self.panel.links.error, self.panel.links.done, "No links."),
         };
         match tab {
             Tab::Media => {
@@ -876,6 +899,33 @@ mod tests {
     }
 
     #[test]
+    fn a_links_list_cut_short_reads_on_by_itself() {
+        let mut a = app();
+        // More newer messages naming no web link than one read looks at.
+        let store = a.store.clone().expect("a store");
+        let plain: Vec<ChatMessage> = (0..PAGES_PER_READ * PAGE as usize + 100)
+            .map(|i| ChatMessage {
+                id: format!("f{i:04}"),
+                ts: T0 + 1_000 + i as i64,
+                text: format!("ftp://files.example.com/{i}"),
+                ..msg(1)
+            })
+            .collect();
+        store.upsert_messages(&plain).expect("messages");
+        let (v, _) = shown(&mut a, "links");
+        assert!(v.link_rows.is_empty());
+        assert_eq!(
+            v.state, "loading",
+            "not \"No links.\" while older messages are unread"
+        );
+        assert!(a.tick(T0), "the next tick reads on");
+        a.media_followups();
+        let v = a.panel_view(N).expect("the panel");
+        assert_eq!(v.link_rows.len(), 12, "the older links");
+        assert!(!a.tick(T0), "and then stops");
+    }
+
+    #[test]
     fn pictures_are_grouped_by_month_in_rows_of_four() {
         let mut a = app();
         let store = a.store.clone().expect("a store");
@@ -1152,6 +1202,20 @@ mod tests {
                 ("Sam Sample", "")
             ]
         );
+        // Signed out: the next sign-in may be another account, so the lines go, nothing is
+        // asked while signed out, and the group is asked again once online.
+        a.handle_event(Event::Status(N, Status::NeedsLogin { reason: None }));
+        let v = a.members_view(N).expect("members");
+        assert!(v.rows.iter().all(|r| r.about.is_empty()));
+        assert!(about_asks(&a.media_followups()).is_empty());
+        a.handle_event(Event::Status(
+            N,
+            Status::Online {
+                live: true,
+                detail: None,
+            },
+        ));
+        assert_eq!(about_asks(&a.media_followups()).len(), 1);
     }
 
     #[test]

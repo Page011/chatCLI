@@ -608,7 +608,8 @@ impl GuiApp {
             ns.data.now_ms = now_ms;
             changed |= ns.data.prune_typing(now_ms);
         }
-        changed || self.notice().map(|n| n.at_ms) != before
+        // A panel list cut short reads on with each tick until it is full.
+        changed || self.notice().map(|n| n.at_ms) != before || self.panel_reading()
     }
 
     /// Earliest clock time (ms) a settle, read or folded-toast timer is due, so the shell sleeps
@@ -795,7 +796,16 @@ impl GuiApp {
         };
         match ev {
             Event::Status(n, status) => {
+                // The session ended: the next one may be another account, so About lines are
+                // read again and none of this one's are shown.
+                let ended = matches!(status, Status::NeedsLogin { .. } | Status::Error { .. });
+                if ended {
+                    self.about_asked.retain(|(net, _)| *net != n);
+                }
                 let ns = self.ns_mut(n);
+                if ended {
+                    ns.about.clear();
+                }
                 match &status {
                     Status::Online { .. } => ns.was_online = true,
                     Status::NeedsLogin { .. } => ns.was_online = false,

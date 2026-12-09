@@ -21,6 +21,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::app::{GuiApp, MsgAction, Out};
 use crate::driver::Shell;
+use crate::pics::{MediaKey, View};
 use crate::prefs::Page;
 use crate::ui::{MainWindow, Theme};
 
@@ -417,17 +418,22 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             };
             out.extend(app.panel_tab_picked(Network::Teams, tab));
             if tab == "media" {
-                // Pictures are the shared messages whose number is not 2 or 3 modulo 5.
+                // Pictures are the shared messages whose number is not 2 or 3 modulo 5. One an
+                // earlier scene showed already is left alone: a click would open it in its app.
                 for i in (0..40)
                     .rev()
                     .filter(|i| ![2, 3].contains(&(i % 5)))
                     .take(14)
                 {
-                    out.extend(app.file_clicked(
-                        Network::Teams,
-                        &format!("{GROUP}-shared{i:02}"),
-                        0,
-                    ));
+                    let key = MediaKey {
+                        chat: GROUP.to_string(),
+                        msg: format!("{GROUP}-shared{i:02}"),
+                        idx: 0,
+                    };
+                    let item = app.ns(Network::Teams).media.get(&key);
+                    if item.is_none_or(|m| m.view == View::Hidden) {
+                        out.extend(app.file_clicked(Network::Teams, &key.msg, 0));
+                    }
                 }
             }
         }
