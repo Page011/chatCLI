@@ -23,6 +23,7 @@ mod pics;
 mod prefs;
 mod qr;
 mod relay;
+mod room;
 mod shot;
 mod switcher;
 mod view;

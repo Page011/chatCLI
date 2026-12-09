@@ -15,7 +15,7 @@ export component ProblemWindow inherits Window {
     preferred-width: 420px;
     preferred-height: 160px;
     background: Theme.app;
-    default-font-size: 13px;
+    default-font-size: 13px * Theme.zoom;
     default-font-family: "Inter Variable";
     in property <string> message;
     callback dismiss();
@@ -44,10 +44,14 @@ export component MainWindow inherits Window {
     icon: @image-url("../../../assets/icon/icon-full-256.png");
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 760px;
-    min-height: 480px;
+    // The smallest window grows with the zoom, but never past what the screen can show (Rust
+    // gives the screen's room; the tests leave it open).
+    in property <length> room-width: 100000px;
+    in property <length> room-height: 100000px;
+    min-width: min(760px * Theme.zoom, root.room-width);
+    min-height: min(480px * Theme.zoom, root.room-height);
     background: Theme.app;
-    default-font-size: 13px;
+    default-font-size: 13px * Theme.zoom;
     default-font-family: "Inter Variable";
 
     // Which pane fills the right side: "chat", "signin" or "empty" (no chat picked yet).
@@ -145,15 +149,16 @@ export component MainWindow inherits Window {
     // The narrow network column (the setting [gui] networks), and the chat list's width as the
     // window shows it: dragged live here, the app saves it when the drag ends.
     in-out property <bool> rail-thin: false;
-    in-out property <length> list-width: Theme.sidebar-width;
+    // At zoom 100: the window draws it times the zoom.
+    in-out property <length> list-width: 280px;
     // Where a dragged edge puts the list: the width it takes (full, avatars or 0).
     callback list-snap(length) -> length;
     callback list-resized(length);
-    property <length> rail-width: root.rail-thin ? 16px : 56px;
+    property <length> rail-width: root.rail-thin ? 16px * Theme.zoom : 56px * Theme.zoom;
     // The list never takes the room the conversation needs at the smallest window (the sign-in
     // pane with its steps, or a chat with the members panel open): 424 px is what is left of
     // 760 px beside the default list. A wider saved width comes back when the window grows.
-    property <length> shown-width: root.list-width <= 0px ? 0px : min(root.list-width, root.width - root.rail-width - 424px);
+    property <length> shown-width: root.list-width <= 0px ? 0px : max(0px, min(root.list-width * Theme.zoom, root.width - root.rail-width - 424px * Theme.zoom));
     property <length> grab;
     property <bool> dragged;
 
@@ -175,6 +180,8 @@ export component MainWindow inherits Window {
     callback key(string, string, bool, bool, bool) -> bool;
     // A click took the keys from the chat list.
     callback keys-left();
+    // A key no pane took (Ctrl or Alt held): the zoom keys. True when the app used it.
+    callback window-key(string, bool, bool, bool) -> bool;
     callback send(string);
     callback draft-edited(string);
     callback older();
@@ -287,6 +294,9 @@ export component MainWindow inherits Window {
                 root.settings-toggle();
                 return accept;
             }
+            if ((e.modifiers.control || e.modifiers.alt) && root.window-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
+                return accept;
+            }
             if (e.text == Key.Return && root.screen == "signin" && root.signin-mode == "signin" && !root.settings-open) {
                 root.sign-in();
                 return accept;
@@ -353,7 +363,7 @@ export component MainWindow inherits Window {
               horizontal-stretch: 1;
               VerticalLayout {
                 if root.banner != "": Rectangle {
-                    height: 30px;
+                    height: 30px * Theme.zoom;
                     background: Theme.warn.with-alpha(0.12);
                     accessible-role: text;
                     accessible-label: root.banner;
@@ -361,7 +371,7 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         padding-left: Theme.s4;
                         spacing: Theme.s2;
-                        Icon { kind: "alert"; width: 14px; height: 14px; y: 8px; tint: Theme.warn; }
+                        Icon { kind: "alert"; width: 14px * Theme.zoom; height: 14px * Theme.zoom; y: 8px * Theme.zoom; tint: Theme.warn; }
                         Text { text: root.banner; font-size: Theme.fs-sm; font-weight: 500; color: Theme.warn; vertical-alignment: center; overflow: elide; }
                     }
                 }
@@ -445,13 +455,13 @@ export component MainWindow inherits Window {
                         background: Theme.main;
                         VerticalLayout {
                             alignment: center;
-                            spacing: 8px;
+                            spacing: 8px * Theme.zoom;
                             HorizontalLayout {
                                 alignment: center;
                                 padding-bottom: Theme.s4;
                                 Image {
                                     source: Theme.dark ? @image-url("../../../assets/icon/logo.svg") : @image-url("../../../assets/icon/logo-dark-text.svg");
-                                    height: 56px;
+                                    height: 56px * Theme.zoom;
                                     width: self.height * self.source.width / self.source.height;
                                     accessible-role: image;
                                     accessible-label: "chatcli";
@@ -469,7 +479,7 @@ export component MainWindow inherits Window {
                 x: Theme.s4;
                 y: parent.height - self.height - Theme.s2;
                 width: parent.width - 2 * Theme.s4;
-                height: 20px;
+                height: 20px * Theme.zoom;
                 background: Theme.main;
                 opacity: root.notice-visible ? 1 : 0;
                 animate opacity { duration: Theme.normal; easing: ease-out; }
@@ -491,9 +501,9 @@ export component MainWindow inherits Window {
         // The chat list's right edge, 6 px wide over its border line. It stays at the edge of
         // the conversation when the list is hidden, so the list can be dragged back out.
         if !root.settings-open: Rectangle {
-            x: root.rail-width + (root.shown-width > 0px ? root.shown-width - 3px : 0px);
+            x: root.rail-width + (root.shown-width > 0px ? root.shown-width - 3px * Theme.zoom : 0px);
             y: 0px;
-            width: 6px;
+            width: 6px * Theme.zoom;
             height: parent.height;
             accessible-role: none;
             TouchArea {
@@ -501,7 +511,7 @@ export component MainWindow inherits Window {
                 moved => {
                     if (self.pressed) {
                         root.dragged = true;
-                        root.list-width = min(root.list-snap(self.absolute-position.x + self.mouse-x - root.rail-width - root.grab), root.width - root.rail-width - 424px);
+                        root.list-width = min(root.list-snap((self.absolute-position.x + self.mouse-x - root.rail-width - root.grab) / Theme.zoom), (root.width - root.rail-width - 424px * Theme.zoom) / Theme.zoom);
                     }
                 }
                 pointer-event(e) => {
@@ -515,8 +525,8 @@ export component MainWindow inherits Window {
                     }
                 }
                 double-clicked => {
-                    root.list-width = Theme.sidebar-width;
-                    root.list-resized(Theme.sidebar-width);
+                    root.list-width = Theme.sidebar-width / Theme.zoom;
+                    root.list-resized(root.list-width);
                 }
             }
         }

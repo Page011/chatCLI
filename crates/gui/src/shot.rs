@@ -6,8 +6,8 @@
 //! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the switcher, the members panel of a group, the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
-//! hidden), then quits. Scenes named `bubbles...` use the bubble layout, the rest the list
-//! layout; the columns are at their defaults except in the scenes that name them. For looking at the window without a screen grab.
+//! hidden, the open chat at 200% and at 80% zoom, and the bubble layout at 200%), then quits.
+//! Scenes named `bubbles...` use the bubble layout, the rest the list layout; the columns are at their defaults except in the scenes that name them. For looking at the window without a screen grab.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -39,7 +39,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 37] = [
     "chat",
     "empty",
     "networks-thin",
@@ -74,6 +74,9 @@ const SCENES: [&str; 34] = [
     "relay-refused",
     "relay-live",
     "relay-failed",
+    "zoom-80",
+    "zoom-200",
+    "bubbles-zoom-200",
 ];
 
 /// The relay scenes show a page much taller than the window: they are drawn in a tall window.
@@ -81,6 +84,8 @@ const TALL: (f32, f32) = (1280.0, 1980.0);
 const NORMAL: (f32, f32) = (1280.0, 800.0);
 /// The smallest window the app allows.
 const NARROW: (f32, f32) = (760.0, 480.0);
+/// The smallest window at 200% zoom: the scenes at that zoom are drawn at it.
+const ZOOMED: (f32, f32) = (1520.0, 960.0);
 
 /// The relay URL the scenes save (nothing is made there).
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
@@ -138,8 +143,9 @@ fn clear(app: &mut GuiApp) {
     app.find_close();
     app.members_hide();
     app.set_settings_open(false);
-    // Colours a scene chose are put back, so the next scene starts plain.
+    // Colours and zoom a scene chose are put back, so the next scene starts plain.
     app.set_pref("gui.reset_colours", "press");
+    app.set_pref("gui.zoom", "100");
     // An empty box, with no list over it.
     app.fill_draft(Network::Teams, "");
 }
@@ -220,6 +226,15 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             out.extend(app.send(Network::Teams, "ok"));
         }
         "bubbles-group" => out.extend(app.open_chat(Network::Teams, GROUP)),
+        // The open chat at the largest and the smallest zoom, with a message selected.
+        "zoom-200" | "bubbles-zoom-200" | "zoom-80" => {
+            app.set_pref("gui.zoom", if name == "zoom-80" { "80" } else { "200" });
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            app.select_newest(Network::Teams);
+            for _ in 0..3 {
+                app.select_step(Network::Teams, -1);
+            }
+        }
         // No chat open: the logo over "Pick a chat".
         "empty" => app.close_chat(Network::Teams),
         "cards" => {
@@ -420,6 +435,8 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                     TALL
                 } else if which == "bubbles-narrow" {
                     NARROW
+                } else if which.ends_with("zoom-200") {
+                    ZOOMED
                 } else {
                     NORMAL
                 };
@@ -434,6 +451,9 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                     _ => 280.0,
                 });
                 shell.act(|app| setup(app, which, &files));
+                // A scene that changes the zoom makes the window take the settings' theme again.
+                theme.set_mode("dark".into());
+                theme.set_bubbles(which.starts_with("bubbles"));
                 // The one-line path box is the window's own state, not the app's.
                 win.set_path_open(which == "path");
                 typed.set(false);

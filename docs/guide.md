@@ -297,6 +297,7 @@ These are the default keys. Your own bindings are below. The same keys mean the 
 | `H` / `L` | To the first / last chat or message on screen |
 | `PgUp` / `PgDn` | A page up / down |
 | `Ctrl+C` | Quit from anywhere (also `:quit`) |
+| `Ctrl++` (or `Ctrl+=`) / `Ctrl+-` / `Ctrl+0` | Window app only: zoom in / zoom out / back to 100% (see [Window app zoom](#window-app-zoom)) |
 
 Chat list:
 
@@ -483,7 +484,7 @@ Your own bindings sit in one table per context, `key = "action"`, over the built
 - A bad binding (unknown action, unreadable key, the same key twice in one table) is skipped with one notice, and the rest load. The notice suggests the closest name. Some terminals send `Ctrl+I` as `Tab`, `Ctrl+M` and `Ctrl+J` as `Enter`, `Ctrl+[` as `Esc` and `Ctrl+H` as `Backspace`: these are warned about and still applied.
 - Two-key sequences (like `gg`) are not supported in your own bindings.
 
-Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `jump_to_quoted` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings`, and `unbound`. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
+Actions (the names are stable): `quit` `next_network` `prev_network` `goto_network_1` `goto_network_2` `help` `up` `down` `top` `bottom` `screen_top` `screen_middle` `screen_bottom` `page_up` `page_down` `accept` `back` `compose` `filter_start` `refresh` `send` `cursor_left` `cursor_right` `word_left` `word_right` `line_start` `line_end` `delete_back` `delete_forward` `delete_word_back` `clear_line` `insert_newline` `emoji_picker` `open_link` `confirm_yes` `confirm_no` `jump_back` `jump_to_quoted` `select_messages` `reply` `cancel_reply` `react` `edit` `delete` `open_media` `copy` `view_image` `attach` `paste_image` `next_unread` `prev_unread` `mark_read` `mark_all_read` `pin` `mute` `hide` `show_hidden` `search` `search_chat` `next_match` `prev_match` `command_bar` `settings` `zoom_in` `zoom_out` `zoom_reset`, and `unbound`. The three zoom actions are for the window app (bound to `Ctrl++` and `Ctrl+=`, `Ctrl+-` and `Ctrl+0` in `[keys.common]`); the terminal app does nothing with them. `up`, `down`, `top`, `bottom`, `screen_top`, `screen_middle`, `screen_bottom`, `page_up`, `page_down`, `accept` and `back` do what they mean where they are pressed: `down` is the next chat in the list, the next message in selection, the next suggestion in a popup, and scrolls help; `accept` goes into a chat (its newest message selected), signs in, keeps the filter or takes a suggestion; `back` goes from the message box to selection and from selection to the chat list, closes the open chat, help or a popup, clears the filter, or answers no. `compose` goes to the message box. The `?` screen lists every action next to its keys. The footer hints follow your bindings too. A binding on an action that makes no sense in that context is accepted and does nothing.
 
 ### Themes
 
@@ -527,6 +528,17 @@ bubble_own = "#1e3a5f"      # "#rrggbb"; leave out for the default
 bubble_other = "#ece6d4"
 chat_background = "#dfe9e0"
 chat_pattern = "dots"       # "plain" (default), "dots" or "grid"
+```
+
+### Window app zoom
+
+**Settings > Appearance > Zoom** makes the text, the spacing and the controls of the window app larger or smaller, from 80% to 200% in steps of 10 (100% is the default). Press **-** or **+** to step, or press the percent and type a number (Enter applies it, Esc leaves it). A number outside 80 to 200, one that is not a step of 10, or text that is not a number is refused with `INVALID - use 80 to 200 in steps of 10` and the old zoom stays. It applies at once and is kept.
+
+From the keyboard, in any pane: `Ctrl++` (or `Ctrl+=`) zooms in, `Ctrl+-` out and `Ctrl+0` goes back to 100%, with a short "Zoom 120%" notice. They are the actions `zoom_in`, `zoom_out` and `zoom_reset` under [Key bindings](#key-bindings), and are listed on the Keys page. Pictures keep their own size, capped by the pane. The smallest window grows with the zoom (at 200% it is 1520 by 960), but never past the room the screen has, so on a small screen a high zoom has less room than the text needs.
+
+```toml
+[gui]
+zoom = 120                  # 80 to 200 in steps of 10. Default 100
 ```
 
 ### Media

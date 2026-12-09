@@ -35,6 +35,7 @@ use crate::pics::{self, Picture};
 use crate::prefs::{self, Page};
 use crate::qr;
 use crate::relay::{self, Line};
+use crate::room;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FindRow, Look as UiLook, MainWindow, MemberRow,
     MenuRow, MsgRow, NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
@@ -193,7 +194,7 @@ struct Shown {
     focus_epoch: u64,
     /// The theme, radius, motion and bubble layout last given to the window, so the window's own
     /// copy (a screenshot's) is not overwritten on every refresh.
-    look: Option<(GuiTheme, u8, bool, bool)>,
+    look: Option<(GuiTheme, u8, bool, bool, u16)>,
     /// The colour settings last turned into the window's colours.
     colours: Option<(String, String, String, String, ChatPattern)>,
     /// The network column and chat list width last given to the window, likewise.
@@ -858,6 +859,26 @@ impl Shell {
                 true
             });
         }
+        {
+            // A key no pane took: the zoom keys work in every pane, the settings and sign-in too.
+            let weak = self.me.clone();
+            window.on_window_key(move |text, ctrl, alt, shift| {
+                let Some(s) = weak.upgrade() else {
+                    return false;
+                };
+                let Some(chord) = crate::app::chord(&text, ctrl, alt, shift) else {
+                    return false;
+                };
+                let Ok(out) = s.app.try_borrow_mut().map(|mut app| app.window_key(chord)) else {
+                    return false;
+                };
+                let Some(out) = out else {
+                    return false;
+                };
+                s.run(|_| out);
+                true
+            });
+        }
         on!(on_keys_left, |s| s.run(|app| {
             app.keys_left();
             Vec::new()
@@ -1065,7 +1086,13 @@ impl Shell {
         };
         let motion = motion::enabled(app.settings().gui.motion, self.system_motion.get());
         let bubbles = app.settings().gui.message_layout == MessageLayout::Bubbles;
-        let look = (app.gui_theme(), app.settings().gui.radius, motion, bubbles);
+        let look = (
+            app.gui_theme(),
+            app.settings().gui.radius,
+            motion,
+            bubbles,
+            app.settings().gui.zoom,
+        );
         let mut shown = self.shown.borrow_mut();
         if shown.look != Some(look) {
             shown.look = Some(look);
@@ -1081,6 +1108,13 @@ impl Shell {
             theme.set_radius(f32::from(look.1));
             theme.set_motion_on(look.2);
             theme.set_bubbles(look.3);
+            let zoom = f32::from(look.4) / 100.0;
+            theme.set_zoom(zoom);
+            if let Some(screen) = room::screen_of(win.window()) {
+                let (w, h) = room::limit(screen, win.window().scale_factor(), zoom);
+                win.set_room_width(w);
+                win.set_room_height(h);
+            }
         }
         let g = &app.settings().gui;
         let key = (
