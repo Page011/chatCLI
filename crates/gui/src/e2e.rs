@@ -181,6 +181,9 @@ fn ctrl(win: &MainWindow, letter: &str) {
     });
 }
 
+/// Unread messages in the chat the steps read. The demo also drops a message of its own into it
+/// some seconds after the sign-in, so while a step waits the count can rise from 2 to 3; only a
+/// drop below 2 is a read.
 fn unread(shell: &Shell) -> u32 {
     let app = shell.app();
     app.ns(Network::Teams)
@@ -422,7 +425,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     {
                         return fail("Esc in the list did not close the chat".into());
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("the keys read a chat in an unfocused window".into());
                     }
                     shell.pick_chat(CHAT);
@@ -445,7 +448,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if !rows().iter().any(|r| r.kind == "new") {
                         return fail("no NEW line before the first unread message".into());
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("an unfocused window read the chat".into());
                     }
                     go(Phase::Unfocused);
@@ -455,7 +458,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if !waited(2_600) {
                         return;
                     }
-                    if unread(&shell) != 2 {
+                    if unread(&shell) < 2 {
                         return fail("the chat was read while the window had no focus".into());
                     }
                     shell.set_focus(true);
@@ -714,6 +717,31 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     win.invoke_pref_changed("gui.motion".into(), "On".into());
                     if (theme.get_fast(), theme.get_normal()) != (100, 150) {
                         return fail("motion on did not bring the durations back".into());
+                    }
+                    // Colours: nothing chosen draws what the window always had, a new accent
+                    // applies at once without a restart, and the old one comes back.
+                    let was = if theme.get_dark() {
+                        0x8b93ff
+                    } else {
+                        0x4c56d4_u32
+                    };
+                    let was =
+                        slint::Color::from_rgb_u8((was >> 16) as u8, (was >> 8) as u8, was as u8);
+                    if theme.get_accent() != was || theme.get_back().set || theme.get_own_ink().set
+                    {
+                        return fail("the default colours are not the old ones".into());
+                    }
+                    win.invoke_pref_changed("gui.accent".into(), "teal".into());
+                    if theme.get_accent() == was || win.get_colour_note().is_empty() {
+                        return fail("a new accent did not apply at once".into());
+                    }
+                    win.invoke_pref_changed("gui.accent".into(), "#12".into());
+                    if theme.get_accent() == was || shell.app().settings().gui.accent != "teal" {
+                        return fail("a bad colour changed the accent".into());
+                    }
+                    win.invoke_pref_changed("gui.reset_colours".into(), "press".into());
+                    if theme.get_accent() != was {
+                        return fail("Reset colours did not bring the old accent back".into());
                     }
                     // A plain k types into the message box and opens nothing.
                     type_text(&win, "k");

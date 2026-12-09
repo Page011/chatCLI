@@ -146,6 +146,13 @@ pub fn pref_row(p: &PrefItem) -> PrefRow {
         kind: p.row.kind.word().into(),
         value: p.row.value.as_str().into(),
         options: ModelRc::new(VecModel::from(options)),
+        swatches: ModelRc::new(VecModel::from(
+            p.row
+                .swatches
+                .iter()
+                .map(|c| slint::Color::from_rgb_u8(c.0, c.1, c.2))
+                .collect::<Vec<_>>(),
+        )),
         error: p.error.as_str().into(),
     }
 }

@@ -9,6 +9,7 @@ mod away;
 mod bind;
 mod clip;
 mod clock;
+mod colours;
 mod compose;
 mod dialog;
 mod driver;

@@ -184,6 +184,63 @@ fn the_durations_are_the_one_set_of_tokens_and_all_zero_when_motion_is_off() {
     assert_eq!((t.get_fast(), t.get_normal()), (100, 150));
 }
 
+/// The colours the window had before the user colours existed, as the numbers in the old
+/// `theme.slint`: a settings file without the new keys must draw exactly these.
+#[test]
+fn the_theme_colours_are_what_they_were_before_the_user_colours() {
+    use slint::Color;
+    let h = start(Rc::new(VecModel::default()));
+    let t = h.global::<Theme>();
+    let rgb = |v: u32| Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let argb =
+        |v: u32| Color::from_argb_u8((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8);
+    // (accent, solid, soft, link, focus, main, raised)
+    for (mode, a, solid, soft, link, focus, main, raised) in [
+        (
+            "dark", 0x8b93ff, 0x5862e0, 0x1f8b93ff, 0x9aa2ff, 0x8b93ff, 0x111215, 0x17181c,
+        ),
+        (
+            "light", 0x4c56d4, 0x4a53d0, 0x144c56d4, 0x3f49c9, 0x4c56d4, 0xffffff, 0xffffff,
+        ),
+    ] {
+        t.set_mode(mode.into());
+        assert_eq!(t.get_accent(), rgb(a), "{mode} accent");
+        assert_eq!(t.get_accent_solid(), rgb(solid), "{mode} solid");
+        assert_eq!(t.get_accent_soft(), argb(soft), "{mode} soft");
+        assert_eq!(t.get_link(), rgb(link), "{mode} link");
+        assert_eq!(t.get_focus(), rgb(focus), "{mode} focus");
+        assert_eq!(
+            t.get_bubble_own(),
+            rgb(a).mix(&rgb(main), 0.12),
+            "{mode} own bubble"
+        );
+        assert_eq!(t.get_bubble_other(), rgb(raised), "{mode} other bubble");
+        // Nothing chosen: the text colours of a message and of the pane are the plain ones.
+        for layout in [false, true] {
+            t.set_bubbles(layout);
+            for ink in [t.get_own_ink(), t.get_other_ink(), t.get_back()] {
+                assert!(!ink.set, "{mode}");
+                assert_eq!(
+                    (ink.fill, ink.text, ink.dim, ink.faint, ink.link, ink.mark),
+                    (
+                        rgb(main),
+                        t.get_text(),
+                        t.get_text_dim(),
+                        t.get_text_faint(),
+                        rgb(link),
+                        rgb(a)
+                    ),
+                    "{mode} bubbles {layout}"
+                );
+                assert_eq!(
+                    (ink.hover, ink.selected, ink.edge),
+                    (t.get_hover(), t.get_selected(), t.get_border_strong())
+                );
+            }
+        }
+    }
+}
+
 /// No `animate` in the app names its own number: every one reads the theme's tokens, so the
 /// switch can end them all, and none runs long.
 #[test]

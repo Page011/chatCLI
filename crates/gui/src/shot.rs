@@ -2,7 +2,8 @@
 //! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
 //! for each scene (the chat, the pane with no chat open, the same chats in the bubble layout, a message selected a few up,
 //! its pictures and files, files waiting in the message box, a file dragged over the window, the
-//! Teams settings, Appearance, the emoji picker, the switcher, the members panel of a group, the
+//! Teams settings, Appearance, Appearance with a custom accent, message colours and a patterned
+//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the switcher, the members panel of a group, the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
 //! hidden), then quits. Scenes named `bubbles...` use the bubble layout, the rest the list
@@ -38,7 +39,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 32] = [
+const SCENES: [&str; 34] = [
     "chat",
     "empty",
     "networks-thin",
@@ -57,6 +58,8 @@ const SCENES: [&str; 32] = [
     "drop",
     "teams",
     "appearance",
+    "colours",
+    "bubbles-colours",
     "picker",
     "switcher",
     "members",
@@ -135,6 +138,8 @@ fn clear(app: &mut GuiApp) {
     app.find_close();
     app.members_hide();
     app.set_settings_open(false);
+    // Colours a scene chose are put back, so the next scene starts plain.
+    app.set_pref("gui.reset_colours", "press");
     // An empty box, with no list over it.
     app.fill_draft(Network::Teams, "");
 }
@@ -239,6 +244,24 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
         "appearance" => {
             app.set_page(Page::Appearance);
             app.set_settings_open(true);
+        }
+        // A custom accent, own and other message colours, a background and the dots pattern.
+        "colours" | "bubbles-colours" => {
+            for (key, value) in [
+                ("gui.accent", "#d97706"),
+                ("gui.bubble_own", "#1e3a5f"),
+                ("gui.bubble_other", "#ece6d4"),
+                ("gui.chat_background", "#dfe9e0"),
+                ("gui.chat_pattern", "Dots"),
+            ] {
+                app.set_pref(key, value);
+            }
+            if name == "colours" {
+                app.set_page(Page::Appearance);
+                app.set_settings_open(true);
+            } else {
+                out.extend(app.open_chat(Network::Teams, GROUP));
+            }
         }
         // The Live updates steps, in the order a person meets them. Each scene carries on from
         // the one before.

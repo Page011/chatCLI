@@ -325,8 +325,28 @@ fn pref(
         kind: s(kind),
         value: s(value),
         options: model(options.iter().map(|o| s(o)).collect()),
+        swatches: model(Vec::new()),
         error: s(error),
     }
+}
+
+/// A colour row: the accent has presets (names and swatches), the others only a box.
+fn colour_pref(id: &str, name: &str, value: &str, presets: &[&str], error: &str) -> PrefRow {
+    let mut row = pref(
+        id,
+        name,
+        "A preset, or type #rrggbb.",
+        "colour",
+        value,
+        presets,
+        error,
+    );
+    row.swatches = model(
+        (0..presets.len())
+            .map(|i| slint::Color::from_rgb_u8(40 + 20 * i as u8, 90, 160 - 10 * i as u8))
+            .collect(),
+    );
+    row
 }
 
 fn pref_rows(page: &str) -> Vec<PrefRow> {
@@ -357,6 +377,43 @@ fn pref_rows(page: &str) -> Vec<PrefRow> {
                 "choice",
                 "System",
                 &["System", "On", "Off"],
+                "",
+            ),
+            colour_pref(
+                "gui.accent",
+                "Accent",
+                "#d97706",
+                &[
+                    "indigo", "blue", "teal", "green", "olive", "bronze", "plum", "purple",
+                    "graphite",
+                ],
+                "",
+            ),
+            colour_pref("gui.bubble_own", "My messages", "#1e3a5f", &[], ""),
+            colour_pref(
+                "gui.bubble_other",
+                "Other messages",
+                "#12",
+                &[],
+                "INVALID - use a colour like #4a53d0",
+            ),
+            colour_pref("gui.chat_background", "Chat background", "", &[], ""),
+            pref(
+                "gui.chat_pattern",
+                "Pattern",
+                "Drawn faintly behind the messages.",
+                "choice",
+                "Dots",
+                &["Plain", "Dots", "Grid"],
+                "",
+            ),
+            pref(
+                "gui.reset_colours",
+                "Reset colours",
+                "Accent, messages and background.",
+                "action",
+                "Reset",
+                &[],
                 "",
             ),
         ],
@@ -817,6 +874,7 @@ fn settings(w: &MainWindow, page: &str) {
     w.set_settings_open(true);
     w.set_settings_page(s(page));
     w.set_pref_rows(model(pref_rows(page)));
+    w.set_colour_note(s("Text 4.5:1 or better"));
     w.set_teams(TeamsForm {
         client_id: s("00000000-0000-0000-0000-000000000000"),
         tenant: s("contoso.onmicrosoft.com"),

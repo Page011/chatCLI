@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, Entrance } from "parts.slint";
+import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, ColourField, Entrance } from "parts.slint";
 import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow } from "data.slint";
 import { RelaySetup } from "relay.slint";
 import { AboutSlint, ListView } from "std-widgets.slint";
@@ -161,6 +161,39 @@ component PrefLine inherits VerticalLayout {
             value: r.value.to-float();
             edited(v) => { root.changed(r.id, "" + v); }
         }
+        if r.kind == "colour": HorizontalLayout {
+            spacing: Theme.s2;
+            for c[i] in r.swatches: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    background: c;
+                    border-radius: Theme.radius;
+                    border-width: r.options[i] == r.value ? 2px : 1px;
+                    border-color: r.options[i] == r.value ? Theme.text : Theme.border-strong;
+                    accessible-role: radio-button;
+                    accessible-label: r.name + " " + r.options[i];
+                    accessible-checked: r.options[i] == r.value;
+                    accessible-action-default => { root.changed(r.id, r.options[i]); field.show-value(); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.changed(r.id, r.options[i]); field.show-value(); } }
+                }
+            }
+            field := ColourField {
+                label: r.name;
+                value: r.value;
+                invalid: r.error != "";
+                committed(v) => { root.changed(r.id, v); }
+            }
+            if r.swatches.length == 0 && r.value != "": SecondaryButton {
+                label: "Default";
+                clicked => { root.changed(r.id, ""); }
+            }
+        }
+        if r.kind == "action": SecondaryButton {
+            label: r.value;
+            clicked => { root.changed(r.id, "press"); }
+        }
         if r.kind == "number": NumberField {
             label: r.name;
             value: r.value;
@@ -172,6 +205,73 @@ component PrefLine inherits VerticalLayout {
         spacing: 6px;
         Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
         Text { text: r.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; horizontal-alignment: right; }
+    }
+}
+
+// What the colours look like: a message from someone else and one of yours on the chat
+// background, drawn with the real theme colours, and the lowest text ratio under it.
+component ColourSample inherits VerticalLayout {
+    in property <string> note;
+    spacing: Theme.s2;
+    Rectangle {
+        height: lines.preferred-height;
+        background: Theme.back.fill;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius;
+        clip: true;
+        Image {
+            source: Theme.pattern;
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+            width: parent.width;
+            height: parent.height;
+            accessible-role: none;
+        }
+        lines := VerticalLayout {
+            padding: Theme.s3;
+            spacing: Theme.s2;
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    background: Theme.bubble-other;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    HorizontalLayout {
+                        padding: Theme.s3;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: Theme.s3;
+                        Text { text: "Their message"; font-size: Theme.fs-body; color: Theme.bubble-other-ink.text; vertical-alignment: center; }
+                        Text { text: "12:04"; font-size: Theme.fs-xs; color: Theme.bubble-other-ink.faint; vertical-alignment: center; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Rectangle {
+                    background: Theme.bubble-own;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    HorizontalLayout {
+                        padding: Theme.s3;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: Theme.s3;
+                        Text { text: "My message with a link"; font-size: Theme.fs-body; color: Theme.bubble-own-ink.link; vertical-alignment: center; }
+                        Text { text: "12:05"; font-size: Theme.fs-xs; color: Theme.bubble-own-ink.faint; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: start;
+        Icon { kind: "check"; width: 14px; height: 14px; y: 1px; tint: Theme.ok; }
+        Text { text: root.note; font-size: Theme.fs-sm; color: Theme.text-dim; vertical-alignment: center; }
     }
 }
 
@@ -200,6 +300,8 @@ component PageHead inherits VerticalLayout {
 export component Settings inherits Rectangle {
     in property <string> page: "Appearance";
     in property <[PrefRow]> rows;
+    // The lowest text contrast of the chosen colours, shown under the sample.
+    in property <string> colour-note;
     in property <TeamsForm> teams;
     // The status of the Teams network, for the chip beside the page title.
     in property <string> teams-status;
@@ -339,9 +441,13 @@ export component Settings inherits Rectangle {
                 }
                 if root.page != "Keys" && root.page != "About": VerticalLayout {
                     spacing: Theme.s6;
-                    for r in root.rows: PrefLine {
-                        r: r;
-                        changed(id, v) => { root.pref-changed(id, v); }
+                    for r in root.rows: VerticalLayout {
+                        spacing: Theme.s6;
+                        if r.id == "gui.accent": ColourSample { note: root.colour-note; }
+                        PrefLine {
+                            r: r;
+                            changed(id, v) => { root.pref-changed(id, v); }
+                        }
                     }
                 }
                 if root.page == "Keys": VerticalLayout {
