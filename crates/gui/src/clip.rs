@@ -73,14 +73,15 @@ fn rgba_of(w: u32, h: u32, bytes: std::borrow::Cow<'_, [u8]>) -> Rgba {
     Rgba { w, h, bytes }
 }
 
-/// Ctrl+V: saves a copied picture as a PNG named `paste-<ms>.png` in `dir` and returns where.
-/// None when there is nothing to attach: the clipboard holds text (an ordinary paste, which the
-/// message box does itself), or holds no picture. A picture over 25 megapixels is refused.
-pub fn save_picture(
-    clip: &mut dyn Clipboard,
-    dir: &Path,
-    now_ms: i64,
-) -> Result<Option<PathBuf>, String> {
+/// Ctrl+V: the copied picture to attach. None when there is nothing to attach: the clipboard
+/// holds text (an ordinary paste, which the message box does itself), or holds no picture. A
+/// picture over 25 megapixels is refused.
+///
+/// Call it on the window's thread, before the message box's own paste. The clipboard must never
+/// be read from two threads at once: on Windows the clipboard hook the system loads into the
+/// process (wtdccm.dll) corrupts the heap when two GetClipboardData calls overlap, and the
+/// process dies with no panic to log. A worker reading here while the box pasted did exactly that.
+pub fn copied_picture(clip: &mut dyn Clipboard) -> Result<Option<Rgba>, String> {
     if clip.text().is_some_and(|t| !t.trim().is_empty()) {
         return Ok(None);
     }
@@ -90,6 +91,12 @@ pub fn save_picture(
     if u64::from(img.w) * u64::from(img.h) > MAX_PIXELS {
         return Err("IMAGE TOO LARGE - pick a picture under 25 megapixels".to_string());
     }
+    Ok(Some(img))
+}
+
+/// Saves a copied picture as a PNG named `paste-<ms>.png` in `dir` and returns where. Only the
+/// file system is touched, so a worker can do it.
+pub fn save_picture(img: Rgba, dir: &Path, now_ms: i64) -> Result<PathBuf, String> {
     let rgba = image::RgbaImage::from_raw(img.w, img.h, img.bytes).ok_or_else(|| {
         "The clipboard picture is not readable: attach a file instead.".to_string()
     })?;
@@ -98,7 +105,7 @@ pub fn save_picture(
         .map_err(|e| {
             format!("Could not save the clipboard picture ({e}): check the data folder.")
         })?;
-    Ok(Some(path))
+    Ok(path)
 }
 
 /// Deletes a clipboard picture the window is done with. Only a file the paste made (its name
@@ -162,7 +169,8 @@ mod tests {
             image: Some((4, 3)),
             ..Fake::default()
         };
-        let path = save_picture(&mut c, &dir, 1234).unwrap().expect("a path");
+        let picture = copied_picture(&mut c).unwrap().expect("a picture");
+        let path = save_picture(picture, &dir, 1234).unwrap();
         assert_eq!(path, dir.join("paste-1234.png"));
         let back = image::open(&path).unwrap();
         assert_eq!((back.width(), back.height()), (4, 3));
@@ -171,36 +179,27 @@ mod tests {
 
     #[test]
     fn text_on_the_clipboard_is_an_ordinary_paste_even_with_a_picture_beside_it() {
-        let dir = temp("text");
         let mut c = Fake {
             text: Some("cells".into()),
             image: Some((4, 3)),
         };
-        assert_eq!(save_picture(&mut c, &dir, 1).unwrap(), None);
-        assert!(
-            std::fs::read_dir(&dir).unwrap().next().is_none(),
-            "nothing saved"
-        );
+        assert!(copied_picture(&mut c).unwrap().is_none());
         // Blank text does not count as text.
         c.text = Some("  \n".into());
-        assert!(save_picture(&mut c, &dir, 2).unwrap().is_some());
+        assert!(copied_picture(&mut c).unwrap().is_some());
         // Nothing at all: nothing to attach, and no error.
         let mut empty = Fake::default();
-        assert_eq!(save_picture(&mut empty, &dir, 3).unwrap(), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(copied_picture(&mut empty).unwrap().is_none());
     }
 
     #[test]
     fn a_picture_over_25_megapixels_is_refused_before_anything_is_written() {
-        let dir = temp("big");
         let mut c = Fake {
             text: None,
             image: Some((5001, 5000)),
         };
-        let err = save_picture(&mut c, &dir, 1).unwrap_err();
+        let err = copied_picture(&mut c).err().expect("refused");
         assert!(err.starts_with("IMAGE TOO LARGE"), "{err}");
-        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -4,15 +4,19 @@ import { NetTab, ChatRow } from "data.slint";
 import { ListView } from "std-widgets.slint";
 
 // Far left: one button per network. Selected = tint + full border, never an edge stripe.
+// Thin: a 16 px strip with one upright bar per network instead of the buttons.
 export component Rail inherits Rectangle {
     in property <[NetTab]> nets;
     in property <string> active;
     in property <bool> settings-open;
+    in property <bool> thin;
     callback picked(string);
     callback settings();
-    width: 56px;
+    callback collapse();
+    callback expand();
+    width: root.thin ? 16px : 56px;
     background: Theme.rail;
-    VerticalLayout {
+    if !root.thin: VerticalLayout {
         padding-top: Theme.s2;
         padding-bottom: Theme.s3;
         spacing: Theme.s3;
@@ -30,10 +34,19 @@ export component Rail inherits Rectangle {
                 border-width: 1px;
                 border-color: on ? Theme.border-strong : transparent;
                 animate background, border-color { duration: Theme.fast; easing: ease-out; }
-                Avatar {
-                    initials: n.initials;
-                    tint: n.tint;
-                    size: 28px;
+                // The network's own mark, white on its tint.
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: min(Theme.radius, 14px);
+                    background: n.tint;
+                    accessible-role: none;
+                    Image {
+                        width: 18px;
+                        height: 18px;
+                        source: n.key == "whatsapp" ? @image-url("../../../assets/brands/whatsapp.svg") : @image-url("../../../assets/brands/teams.svg");
+                        colorize: #ffffff;
+                    }
                 }
                 // Attention needed (sign-in, error): a "!" mark, not a colour alone.
                 if n.tone == "danger" || n.tone == "warn": Rectangle {
@@ -68,9 +81,19 @@ export component Rail inherits Rectangle {
         }
         Rectangle { vertical-stretch: 1; }
     }
-    VerticalLayout {
+    if !root.thin: VerticalLayout {
         alignment: end;
         padding-bottom: Theme.s3;
+        spacing: Theme.s1;
+        HorizontalLayout {
+            alignment: center;
+            IconButton {
+                icon: "left";
+                label: "Hide networks";
+                size: 32px;
+                clicked => { root.collapse(); }
+            }
+        }
         HorizontalLayout {
             alignment: center;
             IconButton {
@@ -82,6 +105,57 @@ export component Rail inherits Rectangle {
             }
         }
     }
+    if root.thin: VerticalLayout {
+        padding-top: Theme.s2;
+        spacing: Theme.s2;
+        alignment: start;
+        for n in root.nets: Rectangle {
+            width: 16px;
+            height: 38px;
+            accessible-role: tab;
+            accessible-label: n.label + (n.unread > 0 ? ", " + n.unread + " unread" : "") + ", " + n.status;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                width: 4px;
+                height: 28px;
+                border-radius: 2px;
+                background: n.tint;
+                opacity: n.key == root.active && !root.settings-open ? 1 : 0.45;
+                animate opacity { duration: Theme.fast; easing: ease-out; }
+            }
+            if n.unread > 0 || n.tone == "danger" || n.tone == "warn": Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 31px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: n.tone == "danger" ? Theme.danger : n.tone == "warn" ? Theme.warn : Theme.text-dim;
+            }
+            TouchArea {
+                clicked => { root.picked(n.key); }
+            }
+        }
+    }
+    if root.thin: Rectangle {
+        x: 0px;
+        y: parent.height - self.height - Theme.s3;
+        width: 16px;
+        height: 28px;
+        accessible-role: button;
+        accessible-label: "Show networks";
+        background: te.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; easing: ease-out; }
+        Icon {
+            kind: "right";
+            width: 12px;
+            height: 12px;
+            tint: te.has-hover ? Theme.text : Theme.text-dim;
+        }
+        te := TouchArea {
+            clicked => { root.expand(); }
+        }
+    }
     Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
 }
 
@@ -90,11 +164,18 @@ component ChatItem inherits Rectangle {
     in property <bool> current;
     // The chat list has the keys: the current row's border is the focus colour.
     in property <bool> keyed;
+    // Only the avatar: the narrow list.
+    in property <bool> compact;
     callback picked();
     // The chat menu was asked for at this place in the window (right-click or "more").
     callback menu(length, length);
     height: chat.section != "" ? 30px : 50px;
-    if chat.section != "": HorizontalLayout {
+    if chat.section != "" && root.compact: Rectangle {
+        accessible-role: text;
+        accessible-label: chat.section;
+        Rectangle { x: Theme.s3; y: parent.height / 2; width: parent.width - 2 * Theme.s3; height: 1px; background: Theme.border; }
+    }
+    if chat.section != "" && !root.compact: HorizontalLayout {
         padding-left: Theme.s4;
         padding-top: Theme.s2;
         Text {
@@ -116,7 +197,34 @@ component ChatItem inherits Rectangle {
         accessible-role: list-item;
         accessible-label: chat.title + (chat.unread > 0 ? ", " + chat.unread + " unread" : "") + ", " + chat.preview;
         opacity: chat.muted || chat.hidden ? 0.6 : 1;
-        HorizontalLayout {
+        if root.compact: Rectangle {
+            Avatar {
+                initials: chat.initials;
+                tint: chat.tint;
+                photo: chat.photo;
+                has-photo: chat.has-photo;
+                size: 32px;
+            }
+            if chat.unread > 0: Rectangle {
+                x: parent.width / 2 + 16px - self.width + 10px;
+                y: parent.height / 2 - 16px - 6px;
+                width: cb.width + 4px;
+                height: cb.height + 4px;
+                border-radius: min(Theme.radius + 2px, 10px);
+                background: Theme.sidebar;
+                cb := CountBadge { x: 2px; y: 2px; count: chat.unread; quiet: chat.muted; }
+            }
+            if chat.mention: Rectangle {
+                x: parent.width / 2 + 16px - self.width + 10px;
+                y: parent.height / 2 + 16px - self.height + 6px;
+                width: 20px;
+                height: 20px;
+                border-radius: min(Theme.radius + 2px, 10px);
+                background: Theme.sidebar;
+                MentionBadge {}
+            }
+        }
+        if !root.compact: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
             spacing: 10px;
@@ -178,7 +286,7 @@ component ChatItem inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 24px;
             height: 24px;
-            visible: t.has-hover || more.hovered;
+            visible: (t.has-hover || more.hovered) && !root.compact;
             more := IconButton {
                 icon: "more";
                 label: "More actions for " + chat.title;
@@ -207,7 +315,9 @@ export component Sidebar inherits Rectangle {
     // A key while the list has the focus (Slint's text, Ctrl, Alt, Shift): true when used.
     callback key(string, bool, bool, bool) -> bool;
     callback keys-left();
-    width: Theme.sidebar-width;
+    // The window sets the width: 72 px or less shows only the avatars, 0 hides the list.
+    property <bool> compact: root.width <= 100px;
+    property <color> mark: root.net.tone == "ok" ? Theme.ok : root.net.tone == "warn" ? Theme.warn : root.net.tone == "danger" ? Theme.danger : Theme.text-faint;
     background: Theme.sidebar;
     init => { if (root.keys-on) { ks.focus(); } }
     changed keys-on => { if (self.keys-on) { ks.focus(); } }
@@ -225,8 +335,23 @@ export component Sidebar inherits Rectangle {
             if (reason == FocusReason.pointer-click) { root.keys-left(); }
         }
     }
-    VerticalLayout {
-        HorizontalLayout {
+    Rectangle { visible: root.width > 0px; VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        if root.compact: Rectangle {
+            height: 48px;
+            accessible-role: text;
+            accessible-label: root.net.label + ", " + root.net.status;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.mark;
+            }
+        }
+        if !root.compact: HorizontalLayout {
             height: 48px;
             padding-left: Theme.s4;
             padding-right: Theme.s3;
@@ -245,7 +370,18 @@ export component Sidebar inherits Rectangle {
             }
         }
         // Quick switcher entry (Ctrl+K): looks like a search box, opens the switcher.
-        HorizontalLayout {
+        if root.compact: HorizontalLayout {
+            padding-bottom: Theme.s2;
+            alignment: center;
+            if root.can-search: IconButton {
+                icon: "search";
+                label: "Find a chat (Ctrl K)";
+                size: 30px;
+                clicked => { root.find(); }
+            }
+            if !root.can-search: Rectangle { width: 30px; height: 30px; }
+        }
+        if !root.compact: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
             padding-bottom: Theme.s2;
@@ -292,10 +428,11 @@ export component Sidebar inherits Rectangle {
                 chat: c;
                 current: c.id == root.current;
                 keyed: ks.has-focus;
+                compact: root.compact;
                 picked => { root.picked(c.id); }
                 menu(x, y) => { root.menu(c.id, x, y); }
             }
         }
-    }
-    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+    } }
+    Rectangle { visible: root.width > 0px; x: parent.width - 1px; width: 1px; background: Theme.border; }
 }

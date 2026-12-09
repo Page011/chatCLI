@@ -150,6 +150,9 @@ pub struct NetState {
     sel_msg: Option<String>,
     /// How the selection last moved: -1 up, 1 down, 2 to the newest, 0 not at all.
     sel_dir: i32,
+    /// Counts the clicks on a quote: a second click on the same quote changes no selection,
+    /// so the window is told to go to it again by this.
+    jumps: i32,
     /// A reply or an edit waiting in a chat's message box.
     targets: HashMap<String, Target>,
     /// Files chosen for a chat's next message.
@@ -182,6 +185,7 @@ impl NetState {
             composing: HashSet::new(),
             sel_msg: None,
             sel_dir: 0,
+            jumps: 0,
             targets: HashMap::new(),
             cards: HashMap::new(),
             mentions: HashMap::new(),

@@ -45,7 +45,14 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 4] = ["theme", "radius", "motion", "message_layout"];
+const GUI_KEYS: [&str; 6] = [
+    "theme",
+    "radius",
+    "motion",
+    "message_layout",
+    "networks",
+    "chat_list_width",
+];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
 /// read these, so a name can never be written that would not load.
@@ -87,6 +94,14 @@ pub const MESSAGE_LAYOUTS: [(&str, MessageLayout); 2] = [
     ("list", MessageLayout::List),
     ("bubbles", MessageLayout::Bubbles),
 ];
+pub const NETWORK_COLUMNS: [(&str, NetworkColumn); 2] =
+    [("full", NetworkColumn::Full), ("thin", NetworkColumn::Thin)];
+/// Widths of the chat list in the window app, in pixels. 0 is hidden, `CHAT_LIST_AVATARS` shows
+/// only the avatars, and `CHAT_LIST_MIN..=CHAT_LIST_MAX` is the full list.
+pub const CHAT_LIST_DEFAULT: u16 = 280;
+pub const CHAT_LIST_AVATARS: u16 = 72;
+pub const CHAT_LIST_MIN: u16 = 220;
+pub const CHAT_LIST_MAX: u16 = 480;
 /// Corner radius of the window app, in pixels.
 pub const GUI_RADIUS_MAX: u8 = 10;
 pub const IMAGE_PROTOCOLS: [(&str, ImageProtocol); 6] = [
@@ -342,6 +357,26 @@ pub enum MessageLayout {
     Bubbles,
 }
 
+/// How wide the window app's column of networks is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkColumn {
+    /// A button for each network.
+    #[default]
+    Full,
+    /// A thin strip with a bar for each network.
+    Thin,
+}
+
+/// A saved chat list width as the window shows it: 0 and the avatars width stay, anything
+/// between them or below the full range moves to the nearest allowed width.
+pub fn clamp_chat_list_width(n: u16) -> u16 {
+    match n {
+        0 => 0,
+        1..=CHAT_LIST_AVATARS => CHAT_LIST_AVATARS,
+        _ => n.clamp(CHAT_LIST_MIN, CHAT_LIST_MAX),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuiSettings {
     pub theme: GuiTheme,
@@ -349,6 +384,9 @@ pub struct GuiSettings {
     pub radius: u8,
     pub motion: GuiMotion,
     pub message_layout: MessageLayout,
+    pub networks: NetworkColumn,
+    /// Pixels, always one of the widths `clamp_chat_list_width` gives.
+    pub chat_list_width: u16,
 }
 
 impl Default for GuiSettings {
@@ -358,6 +396,8 @@ impl Default for GuiSettings {
             radius: 2,
             motion: GuiMotion::default(),
             message_layout: MessageLayout::default(),
+            networks: NetworkColumn::default(),
+            chat_list_width: CHAT_LIST_DEFAULT,
         }
     }
 }
@@ -829,6 +869,14 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
         )? as u8,
         motion: choice(t, "motion", d.motion, &GUI_MOTIONS)?,
         message_layout: choice(t, "message_layout", d.message_layout, &MESSAGE_LAYOUTS)?,
+        networks: choice(t, "networks", d.networks, &NETWORK_COLUMNS)?,
+        chat_list_width: clamp_chat_list_width(number(
+            t,
+            "chat_list_width",
+            u64::from(d.chat_list_width),
+            0,
+            u64::from(u16::MAX),
+        )? as u16),
     })
 }
 
@@ -1060,6 +1108,12 @@ impl GuiMotion {
 impl MessageLayout {
     pub fn to_setting(self) -> SettingValue {
         SettingValue::str(spelling(&MESSAGE_LAYOUTS, self))
+    }
+}
+
+impl NetworkColumn {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&NETWORK_COLUMNS, self))
     }
 }
 
@@ -1500,6 +1554,57 @@ download_images = false
     }
 
     #[test]
+    fn the_network_column_takes_the_default_unless_told_and_round_trips() {
+        assert_eq!(Settings::default().gui.networks, NetworkColumn::Full);
+        assert_eq!(load("[gui]\n").settings.gui.networks, NetworkColumn::Full);
+        for (name, column) in NETWORK_COLUMNS {
+            let r = load(&format!("[gui]\nnetworks = \"{name}\"\n"));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.settings.gui.networks, column);
+            assert_eq!(column.to_setting(), SettingValue::str(name));
+        }
+        let out = edited(
+            "[gui]\nradius = 4\n",
+            &[set("gui", "networks", NetworkColumn::Thin.to_setting())],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.settings.gui.networks, NetworkColumn::Thin);
+        assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
+    fn the_chat_list_width_is_clamped_on_load_and_round_trips() {
+        assert_eq!(Settings::default().gui.chat_list_width, 280);
+        assert_eq!(load("[gui]\n").settings.gui.chat_list_width, 280);
+        for (saved, shown) in [
+            (0, 0),
+            (1, 72),
+            (71, 72),
+            (72, 72),
+            (73, 220),
+            (219, 220),
+            (220, 220),
+            (300, 300),
+            (480, 480),
+            (481, 480),
+            (9000, 480),
+        ] {
+            let r = load(&format!("[gui]\nchat_list_width = {saved}\n"));
+            assert!(r.problems.is_empty(), "{saved}: {:?}", r.problems);
+            assert_eq!(r.settings.gui.chat_list_width, shown, "{saved}");
+        }
+        let out = edited(
+            "[gui]\nradius = 4\n",
+            &[set("gui", "chat_list_width", SettingValue::Int(350))],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.settings.gui.chat_list_width, 350);
+        assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
     fn a_bad_gui_value_is_one_error_and_the_defaults_with_other_sections_kept() {
         for bad in [
             "motion = \"fast\"",
@@ -1512,6 +1617,12 @@ download_images = false
             "radius = 2.5",
             "message_layout = \"bubble\"",
             "message_layout = true",
+            "networks = \"wide\"",
+            "networks = 1",
+            "chat_list_width = -1",
+            "chat_list_width = 280.5",
+            "chat_list_width = \"280\"",
+            "chat_list_width = 70000",
         ] {
             let r = load(&format!("[notifications]\nsound = false\n\n[gui]\n{bad}\n"));
             let e = errors(&r);

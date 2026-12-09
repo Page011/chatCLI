@@ -13,7 +13,7 @@ use std::time::Duration;
 use chatcli_core::log;
 use chatcli_core::model::{now_ms, CommandTx, Event, EventRx, Network, Status};
 use chatcli_core::runtime::UiCtx;
-use chatcli_core::settings::{GuiTheme, MessageLayout};
+use chatcli_core::settings::{GuiTheme, MessageLayout, NetworkColumn};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use tokio::time::{timeout_at, Instant};
@@ -29,7 +29,7 @@ use crate::dialog;
 use crate::find;
 use crate::motion;
 use crate::pics::{self, Picture};
-use crate::prefs::Page;
+use crate::prefs::{self, Page};
 use crate::qr;
 use crate::relay::{self, Line};
 use crate::ui::{
@@ -127,6 +127,8 @@ struct Shown {
     /// The theme, radius, motion and bubble layout last given to the window, so the window's own
     /// copy (a screenshot's) is not overwritten on every refresh.
     look: Option<(GuiTheme, u8, bool, bool)>,
+    /// The network column and chat list width last given to the window, likewise.
+    columns: Option<(bool, u16)>,
     qr_code: String,
     qr: Image,
     cards: Vec<CardItem>,
@@ -456,8 +458,9 @@ impl Shell {
         });
     }
 
-    /// Ctrl+V: a worker looks at the clipboard for a picture, and the app hears if it found
-    /// one. Text on the clipboard is left to the message box, which pastes it itself.
+    /// Ctrl+V: a copied picture is taken off the clipboard here, then a worker saves it and the
+    /// app hears where. Text on the clipboard is left to the message box, which pastes it itself
+    /// once this returns. The clipboard is read on this thread only: see `clip::copied_picture`.
     fn paste_picture(&self) {
         let (n, chat) = {
             let app = self.app.borrow();
@@ -467,10 +470,25 @@ impl Shell {
         let Some(chat) = chat else {
             return;
         };
+        // ponytail: a big picture is decoded on the window's thread (one short stall per paste);
+        // a clipboard thread of its own that the box's paste also used would remove it.
+        let picture = clip::copied_picture(&mut **self.clipboard.borrow_mut());
+        let picture = match picture {
+            Ok(Some(picture)) => picture,
+            Ok(None) => return,
+            Err(e) => {
+                self.run(|app| {
+                    app.clipboard_done(n, &chat, Err(e));
+                    Vec::new()
+                });
+                return;
+            }
+        };
         let root = self.app.borrow().paste_root();
         std::thread::spawn(move || {
             let result = paste_dir(root)
-                .and_then(|dir| clip::save_picture(&mut clip::System::default(), &dir, now_ms()));
+                .and_then(|dir| clip::save_picture(picture, &dir, now_ms()))
+                .map(Some);
             let _ = slint::invoke_from_event_loop(move || {
                 SHELL.with(|s| {
                     if let Some(shell) = s.borrow().clone() {
@@ -834,6 +852,10 @@ impl Shell {
         }));
         on!(on_pref_changed, |s, id, v| s
             .run(|app| app.set_pref(&id, &v)));
+        window.on_list_snap(|wanted| f32::from(prefs::chat_list_width_for(wanted)));
+        on!(on_list_resized, |s, px| s.run(|app| {
+            app.set_chat_list_width(px.round().clamp(0.0, 1000.0) as u16)
+        }));
         on!(on_teams_edited, |s, i, t| s.run(|app| {
             app.teams_edited(usize::try_from(i).unwrap_or(usize::MAX), &t);
             Vec::new()
@@ -991,6 +1013,15 @@ impl Shell {
             theme.set_motion_on(look.2);
             theme.set_bubbles(look.3);
         }
+        let columns = (
+            app.settings().gui.networks == NetworkColumn::Thin,
+            app.settings().gui.chat_list_width,
+        );
+        if shown.columns != Some(columns) {
+            shown.columns = Some(columns);
+            win.set_rail_thin(columns.0);
+            win.set_list_width(f32::from(columns.1));
+        }
         app.set_dark(win.global::<Theme>().get_dark());
     }
 
@@ -1132,6 +1163,7 @@ impl Shell {
         win.set_select_rows(i32::try_from(shown.messages.len()).unwrap_or(0));
         win.set_selected(app.selected(active).unwrap_or_default().into());
         win.set_select_dir(app.select_dir(active));
+        win.set_jump_token(app.jump_token(active));
         let (kind, name) = app.target_bar(active);
         win.set_target(kind.into());
         win.set_target_name(name.as_str().into());

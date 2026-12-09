@@ -109,8 +109,9 @@ def raster(shapes, W, H, textcol):
     return im.resize((W, H), Image.LANCZOS)
 
 
-# ---------- icons: the two bars up to 32 px, the whole mark from 48 px ----------
-SMALL = (16, 20, 24, 32)
+# ---------- icons: the two bars up to 36 px, the whole mark from 48 px ----------
+# 16/20/24 = title bar and taskbar at 100% and 125%; 30/36 = the taskbar at 125% and 150%.
+SMALL = (16, 20, 24, 30, 32, 36)
 LARGE = (48, 64, 128, 256)
 
 

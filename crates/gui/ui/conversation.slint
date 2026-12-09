@@ -909,6 +909,9 @@ export component Conversation inherits Rectangle {
     // How it got there: -1 one message up (older), 1 one down, 2 the newest. The list only
     // draws the rows near the view, so a message just out of it is found by moving that way.
     in property <int> select-dir;
+    // Changes with every click on a quote: the selection may not change (the same quote twice),
+    // so this starts the way to the row again.
+    in property <int> jump-token;
     // Bumped when the message box should take the focus back.
     in property <int> focus-token;
     // The chat list has the keys: nothing here takes the focus.
@@ -995,7 +998,10 @@ export component Conversation inherits Rectangle {
         if (root.select-row < 0 || root.select-rows <= 0) { return 100000px; }
         return abs(list.content-height * root.select-row / root.select-rows + list.content-y - list.visible-height / 2);
     }
-    changed selected => {
+    changed selected => { root.follow-selection(); }
+    changed jump-token => { root.follow-selection(); }
+    // Takes the view to the selected row, as the way it moved says.
+    function follow-selection() {
         root.shown = false;
         root.smooth = false;
         if (root.selected != "" && root.select-dir == 2) { root.stick = true; root.to-bottom(); }
@@ -1120,6 +1126,22 @@ export component Conversation inherits Rectangle {
                     more(id, x, y) => { root.more(id, x, y); }
                     reveal(top, height) => { root.reveal(top, height); }
                     hovering(id) => { root.hovered-id = id; }
+                }
+                // The reader moved the list (wheel, drag, scroll bar): that alone decides whether
+                // it keeps following the newest message. Rows coming into view are measured as
+                // they appear, so the content height changes in the same frame; deciding from
+                // `changed content-y` below skipped such moves and the list jumped back down.
+                scrolled => {
+                    // A jump still on its way to the selected row stops: the reader's own move
+                    // wins (a repeated jump to a row already drawn would otherwise keep pulling).
+                    root.shown = true;
+                    root.jump-ticks = 60;
+                    if (!root.anchoring) {
+                        root.stick = root.at-bottom;
+                        if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
+                            root.older();
+                        }
+                    }
                 }
                 // The box under the list grew or shrank (a reply bar, files, more lines of text):
                 // the newest message stays in view.

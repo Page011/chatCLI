@@ -2,7 +2,8 @@
 //! by another element. Scenes with the awkward content (long titles and names, one long word or
 //! address, wide emoji) and every overlay and settings page are laid out at the smallest window,
 //! at 1280x800 and at 1920x1080, at scale 1 and 1.5, each in both message layouts (the list and
-//! the bubbles), and every element that says what it is to a
+//! the bubbles), then again with the network column thin and with the chat list narrow (only
+//! the avatars), hidden, and at its widest, and every element that says what it is to a
 //! screen reader (text, buttons, rows, boxes, switches, sliders, pictures) is held to three rules:
 //!
 //! 1. It lies inside the window, and inside the visible part of the scrolling area it sits in
@@ -23,6 +24,51 @@ include!(concat!(env!("OUT_DIR"), "/window.rs"));
 /// The smallest window the app allows (`min-width` and `min-height` of `MainWindow`), then two
 /// common sizes. Logical pixels.
 const SIZES: [(f32, f32); 3] = [(760.0, 480.0), (1280.0, 800.0), (1920.0, 1080.0)];
+
+/// How the two resizable columns are set for a run: the network column thin or not, and the
+/// chat list's width in pixels (280 is the default, 72 the avatars, 0 hidden, 480 the widest).
+#[derive(Clone, Copy)]
+struct Columns {
+    name: &'static str,
+    thin: bool,
+    list: f32,
+}
+
+const DEFAULT_COLUMNS: Columns = Columns {
+    name: "",
+    thin: false,
+    list: 280.0,
+};
+
+/// The other settings of the columns, each run on top of the two message layouts. The widest
+/// list is only worth the smallest window: the conversation is narrowest there.
+fn column_variants(size: (f32, f32)) -> Vec<Columns> {
+    let mut v = vec![
+        Columns {
+            name: "with a thin network column",
+            thin: true,
+            list: 280.0,
+        },
+        Columns {
+            name: "with the chat list as avatars",
+            thin: false,
+            list: 72.0,
+        },
+        Columns {
+            name: "with the chat list hidden",
+            thin: false,
+            list: 0.0,
+        },
+    ];
+    if size == SIZES[0] {
+        v.push(Columns {
+            name: "with the chat list at 480",
+            thin: false,
+            list: 480.0,
+        });
+    }
+    v
+}
 
 const LONG_TITLE: &str = "Quarterly financial planning working group for the Northern Beaches and Hunter regions (finance, operations, procurement)";
 const LONG_SENDER: &str = "Alexandria Montgomery-Featherstonehaugh the Third of Westminster";
@@ -1133,10 +1179,13 @@ fn run_scene(
     size: (f32, f32),
     scale: f32,
     bubbles: bool,
+    columns: Columns,
 ) -> Vec<String> {
     let (w, h) = size;
     let win = MainWindow::new().expect("a window");
     win.global::<Theme>().set_bubbles(bubbles);
+    win.set_rail_thin(columns.thin);
+    win.set_list_width(columns.list);
     setup(&win);
     win.window()
         .dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -1174,8 +1223,9 @@ fn run_scene(
         .into_iter()
         .map(|m| {
             format!(
-                "[{name} {} @ {w:.0}x{h:.0} x{scale}] {m}",
-                layout_name(bubbles)
+                "[{name} {} {} @ {w:.0}x{h:.0} x{scale}] {m}",
+                layout_name(bubbles),
+                columns.name
             )
         })
         .collect()
@@ -1203,7 +1253,9 @@ fn check_all(size: (f32, f32), scale: f32) {
     let mut found: Vec<String> = Vec::new();
     for (name, setup) in scenes() {
         for bubbles in [false, true] {
-            found.extend(run_scene(name, setup, size, scale, bubbles));
+            for columns in std::iter::once(DEFAULT_COLUMNS).chain(column_variants(size)) {
+                found.extend(run_scene(name, setup, size, scale, bubbles, columns));
+            }
         }
     }
     found.sort();
@@ -1618,4 +1670,91 @@ fn the_newest_message_is_wholly_above_the_box_and_its_toolbar_is_inside_the_list
 #[test]
 fn the_newest_message_is_wholly_above_the_box_and_its_toolbar_is_inside_the_list_at_1280x800() {
     check_bottom(SIZES[1]);
+}
+
+/// The y of every list row on screen left of `split` (the chat list) or right of it (the
+/// conversation), top first.
+fn rows_y(win: &MainWindow, left: bool, split: f32) -> Vec<f32> {
+    let mut ys: Vec<f32> = ElementQuery::from_root(win)
+        .match_accessible_role(AccessibleRole::ListItem)
+        .find_all()
+        .iter()
+        .filter(|e| e.computed_opacity() > 0.01)
+        .map(|e| (e.absolute_position().x, e.absolute_position().y))
+        .filter(|(x, _)| (*x < split) == left)
+        .map(|(_, y)| y)
+        .collect();
+    ys.sort_by(f32::total_cmp);
+    ys
+}
+
+fn wheel(win: &MainWindow, x: f32, y: f32, dy: f32) {
+    win.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(x, y),
+        delta_x: 0.0,
+        delta_y: dy,
+    });
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+        win.window().take_snapshot().expect("a headless frame");
+    }
+}
+
+/// The mouse wheel moves the conversation and the chat list, with the network column and the
+/// list at every width. The conversation opens at the newest message, and its rows differ in
+/// height: rows measured as they come into view change the content height in the same frame as
+/// the wheel, which once made the list jump straight back to the bottom.
+#[test]
+fn the_wheel_scrolls_the_conversation_and_the_chat_list() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut failures = Vec::new();
+    for (thin, list) in [(false, 280.0), (true, 280.0), (false, 72.0), (false, 0.0)] {
+        let win = MainWindow::new().expect("a window");
+        win.set_rail_thin(thin);
+        win.set_list_width(list);
+        base(&win);
+        let mut many = Vec::new();
+        for i in 0..6 {
+            many.extend(messages().into_iter().map(|mut m| {
+                m.id = s(&format!("{}-{i}", m.id));
+                m
+            }));
+        }
+        win.set_messages(model(many));
+        win.window().set_size(LogicalSize::new(1280.0, 800.0));
+        win.show().expect("shown");
+        win.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        wheel(&win, 900.0, 400.0, 0.0);
+        let split = (if thin { 16.0 } else { 56.0 }) + list;
+        let tag = format!("thin {thin}, list {list}:");
+        let before = rows_y(&win, false, split);
+        wheel(&win, split + 400.0, 400.0, 300.0);
+        let after = rows_y(&win, false, split);
+        if before.is_empty() || before == after {
+            failures.push(format!(
+                "{tag} the wheel did not move the conversation ({} rows)",
+                before.len()
+            ));
+        }
+        if list > 0.0 {
+            let before = rows_y(&win, true, split);
+            wheel(&win, split / 2.0 + 28.0, 500.0, -300.0);
+            let after = rows_y(&win, true, split);
+            if before.is_empty() || before == after {
+                failures.push(format!(
+                    "{tag} the wheel did not move the chat list ({} rows)",
+                    before.len()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

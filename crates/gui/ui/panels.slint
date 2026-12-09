@@ -351,11 +351,34 @@ export component Settings inherits Rectangle {
                         min-height: 24px;
                         padding-top: k.keys == "" ? Theme.s3 : 0px;
                         if k.keys == "": Text { text: k.what; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                        // A long list of keys widens its column (the words wrap beside it), never
-                        // runs over the words or gets cut.
+                        // A long list of keys widens its column up to 240 px, then wraps inside
+                        // its box: the words beside it always keep their room.
                         if k.keys != "": Rectangle {
-                            width: max(160px, kb.width);
-                            HorizontalLayout { alignment: start; VerticalLayout { alignment: center; kb := Kbd { keys: k.keys; } } }
+                            width: min(max(160px, kt.preferred-width + 10px), 240px);
+                            HorizontalLayout {
+                                alignment: start;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: min(kt.preferred-width + 10px, 240px);
+                                        height: max(18px, kt.preferred-height + 4px);
+                                        border-radius: Theme.radius;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        background: Theme.hover;
+                                        kt := Text {
+                                            x: 5px;
+                                            width: parent.width - 10px;
+                                            text: k.keys;
+                                            wrap: word-wrap;
+                                            font-size: Theme.fs-xs;
+                                            font-weight: 500;
+                                            color: Theme.text-dim;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if k.keys != "": Text { text: k.what; font-size: Theme.fs-md; color: Theme.text-dim; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                     }

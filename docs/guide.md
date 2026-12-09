@@ -55,7 +55,7 @@ Enter send  F1 help  Esc back  Ctrl+J newline  Ctrl+E emoji  Ctrl+O attach
 
 They share your sign-ins and messages, and one runs at a time. `chatcli-v<version>-x86_64-pc-windows-msvc.zip` holds both (winget and Scoop install from it).
 
-Verify the download before you run it. Every file has a `.sha256` file beside it on the release. In `cmd`, in the folder with the download:
+Verify the download before you run it. Every file has a `.sha256` file beside it on the release. In `cmd`, in the folder with the download, run this with the name of the file you downloaded (the terminal app is shown; use the `chatcli-gui-...exe` or `.zip` name for those):
 
 ```
 certutil -hashfile chatcli-v<version>-x86_64-pc-windows-msvc.exe SHA256
@@ -116,7 +116,11 @@ You enter the first two with `chatcli teams setup <client-id> <tenant>`, and the
 9. Leave the permissions as they are. In most tenants you approve them yourself the first time you sign in ("Not granted for ..." in the **Status** column is normal). If sign-in later says the app needs admin approval (`AADSTS65001` or "Need admin approval"), your tenant blocks user consent: ask a tenant admin to open this page and select **Grant admin consent for <tenant>**.
 10. Open **Overview**. Copy **Application (client) ID** and **Directory (tenant) ID**. For the tenant you can also use a verified domain such as `contoso.onmicrosoft.com`. `common` and `organizations` are not accepted: chatcli signs in to one named tenant.
 
-Save them in chatcli, then sign in:
+Save them in chatcli, then sign in.
+
+**In the window app:** open **Settings > Teams**, paste the ID into **App (client) ID** and the tenant into **Tenant**, and press **Save** (or Ctrl+S). Close Settings, open the Teams tab and press **Sign in** (or Enter). Your browser opens for the Microsoft sign-in. The same page sets up live updates: see [From the window app](#from-the-window-app).
+
+**In the terminal:**
 
 ```
 chatcli teams setup <client-id> <tenant-id>
@@ -127,7 +131,7 @@ chatcli teams login
 
 Sign-in redirects the browser back to a port on the same computer that runs chatcli (`http://localhost:<port>`). Sign in from a browser on that computer. Over Remote Desktop it works if you open the browser inside the remote session. Over SSH, or with the browser on another machine, the redirect fails unless you forward that port, which changes every time.
 
-Check it works:
+Check it works: the window app lists your Teams chats, or in the terminal:
 
 ```
 chatcli teams chats
