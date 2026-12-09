@@ -1163,6 +1163,7 @@ impl Shell {
         win.set_select_rows(i32::try_from(shown.messages.len()).unwrap_or(0));
         win.set_selected(app.selected(active).unwrap_or_default().into());
         win.set_select_dir(app.select_dir(active));
+        win.set_jump_token(app.jump_token(active));
         let (kind, name) = app.target_bar(active);
         win.set_target(kind.into());
         win.set_target_name(name.as_str().into());

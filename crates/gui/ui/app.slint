@@ -75,6 +75,8 @@ export component MainWindow inherits Window {
     in property <string> target-name;
     in property <string> selected;
     in property <int> select-dir;
+    // Changes with every click on a quote, so a second click on the same one goes there again.
+    in property <int> jump-token;
     // The selected message's row among the rows (for a jump to find it), and how many rows.
     in property <int> select-row: -1;
     in property <int> select-rows;
@@ -383,6 +385,7 @@ export component MainWindow inherits Window {
                         target-name: root.target-name;
                         selected: root.selected;
                         select-dir: root.select-dir;
+                        jump-token: root.jump-token;
                         focus-token: root.focus-token;
                         list-keys: root.list-keys;
                         key(c, t, ctrl, alt, shift) => { return root.key(c, t, ctrl, alt, shift); }

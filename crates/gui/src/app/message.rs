@@ -138,6 +138,11 @@ impl GuiApp {
         self.ns(n).sel_dir
     }
 
+    /// Changes with every click on a quote (see `jump_to_held`).
+    pub fn jump_token(&self, n: Network) -> i32 {
+        self.ns(n).jumps
+    }
+
     pub(super) fn set_selected(&mut self, n: Network, id: Option<String>, dir: i32) {
         // A selected message holds the keys, wherever they were.
         if id.is_some() {
@@ -202,12 +207,19 @@ impl GuiApp {
     }
 
     /// A click on the quote of a reply: selects the quoted message and scrolls to it when the
-    /// chat holds it. It does not read older history, so a quote that is not held says so.
+    /// chat holds it, again on a second click after scrolling away. It does not read older
+    /// history, so a quote that is not held says so, and a deleted one says that instead.
     pub fn jump_to_held(&mut self, n: Network, id: &str) {
-        if self.message(n, id).is_some_and(selectable) {
-            self.set_selected(n, Some(id.to_string()), 3);
-        } else {
-            self.push_notice(n, "That message is not loaded.", false);
+        match self.message(n, id) {
+            Some(m) if selectable(m) => {
+                self.set_selected(n, Some(id.to_string()), 3);
+                let ns = self.ns_mut(n);
+                ns.jumps = ns.jumps.wrapping_add(1);
+            }
+            Some(m) if matches!(m.state, MessageState::Deleted) => {
+                self.push_notice(n, "That message was deleted.", false);
+            }
+            _ => self.push_notice(n, "That message is not loaded.", false),
         }
     }
 
@@ -768,9 +780,27 @@ mod tests {
         a.jump_to_held(N, "m1");
         assert_eq!(a.selected(N), Some("m1"));
         assert_eq!(a.select_dir(N), 3, "the window is told to scroll to it");
+        // A second click on the same quote, after scrolling away, goes there again.
+        let first = a.jump_token(N);
+        a.jump_to_held(N, "m1");
+        assert_ne!(a.jump_token(N), first, "the window is told to go again");
         a.select_clear(N);
         a.jump_to_held(N, "not-held");
         assert_eq!(a.selected(N), None, "nothing to select");
+        assert_eq!(
+            a.notice().map(|n| n.text.as_str()),
+            Some("That message is not loaded.")
+        );
+        // A quoted message that was deleted is held, but says so instead.
+        let mut gone = msg("m1", "Alex", "");
+        gone.state = MessageState::Deleted;
+        a.handle_event(Event::MessageChanged(gone));
+        a.jump_to_held(N, "m1");
+        assert_eq!(a.selected(N), None);
+        assert_eq!(
+            a.notice().map(|n| n.text.as_str()),
+            Some("That message was deleted.")
+        );
     }
 
     #[test]

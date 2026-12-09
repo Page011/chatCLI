@@ -1706,6 +1706,14 @@ fn wheel(win: &MainWindow, x: f32, y: f32, dy: f32) {
 /// the wheel, which once made the list jump straight back to the bottom.
 #[test]
 fn the_wheel_scrolls_the_conversation_and_the_chat_list() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
     let mut failures = Vec::new();
     for (thin, list) in [(false, 280.0), (true, 280.0), (false, 72.0), (false, 0.0)] {
         let win = MainWindow::new().expect("a window");
