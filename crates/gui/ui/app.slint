@@ -226,6 +226,13 @@ export component MainWindow inherits Window {
     callback now-toggle();
     callback now-stop();
     callback now-show();
+    // The microphone button, and the strip shown while a voice note is recorded.
+    in property <bool> mic-offer;
+    in property <bool> recording;
+    in property <string> rec-clock;
+    callback record-start();
+    callback record-send();
+    callback record-cancel();
     callback attach-pick();
     callback attach-path(string);
     callback attach-remove(int);
@@ -305,6 +312,7 @@ export component MainWindow inherits Window {
                 if (root.find-open) { root.find-close(); return accept; }
                 if (root.switcher-open) { root.switcher-close(); return accept; }
                 if (root.settings-open) { root.settings-toggle(); return accept; }
+                if (root.recording) { root.record-cancel(); return accept; }
                 if (root.panel-shown > 0px) { root.panel-toggle(); return accept; }
             }
             if (e.text == "k" && e.modifiers.control && root.screen != "signin" && !root.settings-open && !root.prompt-open) {
@@ -460,6 +468,12 @@ export component MainWindow inherits Window {
                         now-who: root.now-who;
                         now-clock: root.now-clock;
                         now-playing: root.now-playing;
+                        mic-offer: root.mic-offer;
+                        recording: root.recording;
+                        rec-clock: root.rec-clock;
+                        record-start => { root.record-start(); }
+                        record-send => { root.record-send(); }
+                        record-cancel => { root.record-cancel(); }
                         now-toggle => { root.now-toggle(); }
                         now-stop => { root.now-stop(); }
                         now-show => { root.now-show(); }

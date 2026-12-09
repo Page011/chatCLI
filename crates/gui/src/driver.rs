@@ -23,7 +23,9 @@ use tokio::time::{timeout_at, Instant};
 use crate::app::{
     CardItem, Decode, DecodeJob, GuiApp, InspectJob, KeyLine, MsgAction, OpenJob, Out,
 };
+use crate::audio::input::{self, Mic, Tone};
 use crate::audio::output::{Device, Factory, Null};
+use crate::audio::record::{self, Recorder};
 use crate::audio::Player;
 use crate::away;
 use crate::bind::{self, PrefItem};
@@ -66,6 +68,19 @@ fn audio_factory(demo: bool) -> Factory {
         Null::factory()
     } else {
         Device::factory()
+    }
+}
+
+/// How often the window asks the recorder how long the note is while one is made.
+const RECORD_POLL: Duration = Duration::from_millis(250);
+
+/// The microphone for a real run. The demo, the screenshots and every test record from a
+/// generated tone: the real microphone is never opened by anything but a real run.
+fn input_factory(demo: bool) -> input::Factory {
+    if std::env::var_os("CHATCLI_GUI_SHOT").is_some() || demo || cfg!(test) {
+        Tone::factory()
+    } else {
+        Mic::factory()
     }
 }
 
@@ -256,6 +271,9 @@ pub struct Shell {
     player: RefCell<Option<Player>>,
     /// Asks the audio thread where it is while something plays or waits.
     audio_timer: Timer,
+    /// The recording thread, started with the first note, and the timer that asks it.
+    recorder: RefCell<Option<Recorder>>,
+    record_timer: Timer,
     /// Window changes that could not be applied at once (the app was busy).
     pending: RefCell<Vec<Change>>,
     /// Drag and drop events that could not be applied at once.
@@ -315,6 +333,8 @@ impl Shell {
             cache: RefCell::new(BodyCache::default()),
             player: RefCell::new(None),
             audio_timer: Timer::default(),
+            recorder: RefCell::new(None),
+            record_timer: Timer::default(),
             pending: RefCell::new(Vec::new()),
             drags: RefCell::new(Vec::new()),
             clipboard: RefCell::new(Box::new(clip::System::default())),
@@ -398,6 +418,8 @@ impl Shell {
             let mut out = f(&mut app);
             // Pictures that load by themselves, and photos for the people on screen.
             out.extend(app.media_followups());
+            // "Stopped recording" for a note that a tab or settings change cancelled.
+            out.extend(app.take_rec_out());
             app.show_toasts();
             (out, app.take_find())
         };
@@ -446,6 +468,7 @@ impl Shell {
             drop(slot);
             self.watch_audio();
         }
+        self.drain_record();
         let (relay_copy, relay_check) = match self.app.try_borrow_mut() {
             Ok(mut app) => (app.take_relay_copy(), app.take_relay_check()),
             Err(_) => (None, None),
@@ -519,6 +542,74 @@ impl Shell {
         }
         if let Some((n, result)) = copied {
             app.copy_done(n, result);
+        }
+    }
+
+    /// Hands the recorder what the app queued. A note is made in the folder the clipboard
+    /// pictures use, so the same cleanup removes it after the send.
+    fn drain_record(&self) {
+        let (cmds, demo, root) = {
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                return;
+            };
+            (app.take_record(), app.is_demo(), app.paste_root())
+        };
+        if cmds.is_empty() {
+            return;
+        }
+        let mut slot = self.recorder.borrow_mut();
+        let recorder = slot.get_or_insert_with(|| Recorder::spawn(input_factory(demo)));
+        let mut failed = None;
+        for cmd in cmds {
+            match cmd {
+                record::Cmd::Start { serial, path } => match paste_dir(root.clone()) {
+                    Ok(dir) => recorder.send(record::Cmd::Start {
+                        serial,
+                        path: dir.join(path),
+                    }),
+                    Err(_) => failed = Some(serial),
+                },
+                other => recorder.send(other),
+            }
+        }
+        drop(slot);
+        if let Some(serial) = failed {
+            if let Ok(mut app) = self.app.try_borrow_mut() {
+                let why = record::Snapshot {
+                    serial,
+                    state: record::State::Failed(record::Fail::Write),
+                    ms: 0,
+                };
+                // Nothing to send: a failed start only ends the note.
+                let _ = app.record_snapshot(&why);
+            }
+        }
+        self.watch_record();
+    }
+
+    /// While a note is made or finished the recorder is asked a few times a second; the timer
+    /// stops itself when nothing is.
+    fn watch_record(&self) {
+        if self.record_timer.running() {
+            return;
+        }
+        let weak = self.me.clone();
+        self.record_timer
+            .start(TimerMode::Repeated, RECORD_POLL, move || {
+                if let Some(s) = weak.upgrade() {
+                    s.poll_record();
+                }
+            });
+    }
+
+    fn poll_record(&self) {
+        let snap = self.recorder.borrow().as_ref().map(Recorder::snapshot);
+        if let Some(snap) = snap {
+            self.run(|app| app.record_snapshot(&snap));
+        }
+        let idle = self.app.try_borrow().is_ok_and(|a| !a.record_waiting());
+        if idle {
+            self.record_timer.stop();
         }
     }
 
@@ -875,6 +966,9 @@ impl Shell {
             &what,
             value
         ));
+        act!(on_record_start, |app, n| app.record_start(n));
+        on!(on_record_send, |s| s.run(|app| app.record_send()));
+        on!(on_record_cancel, |s| s.run(|app| app.record_cancel()));
         on!(on_now_toggle, |s| s.run(|app| app.audio_bar_toggle()));
         on!(on_now_stop, |s| s.run(|app| {
             app.audio_stop();
@@ -1282,6 +1376,10 @@ impl Shell {
         win.set_now_who(bar.as_ref().map_or("", |b| b.who.as_str()).into());
         win.set_now_clock(bar.as_ref().map_or("", |b| b.clock.as_str()).into());
         win.set_now_playing(bar.as_ref().is_some_and(|b| b.playing));
+        let rec = app.recording_view();
+        win.set_mic_offer(app.mic_offer(active));
+        win.set_recording(rec.is_some());
+        win.set_rec_clock(rec.as_ref().map_or("", |r| r.clock.as_str()).into());
 
         let media = &ns.media;
         bind::sync(

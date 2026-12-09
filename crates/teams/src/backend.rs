@@ -23,8 +23,9 @@ use tokio::time::Instant;
 use chatcli_core::limits::{text_fits, TEAMS_TEXT_MAX_BYTES};
 use chatcli_core::media::{self, MediaCache};
 use chatcli_core::model::{
-    now_ms, Capabilities, ChatFlag, ChatKind, ChatMessage, ChatSummary, Command, CommandRx, Event,
-    EventTx, MediaKind, MessageState, Network, PersonRef, QuotedRef, Status, MUTE_FOREVER,
+    now_ms, unsupported, Capabilities, ChatFlag, ChatKind, ChatMessage, ChatSummary, Command,
+    CommandRx, Event, EventTx, MediaKind, MessageState, Network, PersonRef, QuotedRef, Status,
+    MUTE_FOREVER,
 };
 use chatcli_core::runtime::BackendCtx;
 use chatcli_core::settings::Settings;
@@ -926,7 +927,13 @@ impl Backend {
                 before_id,
             } => self.load_older(&chat_id, before_ts, &before_id).await,
             Command::LoadMembers { chat_id } => self.load_members(&chat_id).await,
-            Command::Typing { .. } => {}
+            Command::Typing { .. } | Command::Recording { .. } => {}
+            // No voice-note type in Teams (`caps.voice_note` is off): the contract's answer.
+            cmd @ Command::SendVoice { .. } => {
+                for event in unsupported(NET, &cmd) {
+                    self.emit(event);
+                }
+            }
             // Teams has no About lines (`caps.about` is off): answered empty, never silent.
             Command::LoadAbout { .. } => self.emit(Event::About {
                 network: NET,

@@ -67,6 +67,8 @@ pub(crate) trait Wa: Send + Sync {
         oldest_ts_ms: i64,
     ) -> Result<String, String>;
     async fn typing(&self, chat: Jid, composing: bool) -> Result<(), String>;
+    /// "Recording a voice note" in a chat (`typing(chat, false)` ends it).
+    async fn recording(&self, chat: Jid) -> Result<(), String>;
     async fn members(&self, chat: Jid) -> Result<Vec<Member>, String>;
     /// The About line of each address that has one (an empty line is left out).
     async fn about(&self, people: Vec<Jid>) -> Result<Vec<(Jid, String)>, String>;
@@ -315,6 +317,14 @@ impl Wa for RealWa {
             state.send_paused(&chat).await
         };
         sent.map_err(|e| chain(&e))
+    }
+
+    async fn recording(&self, chat: Jid) -> Result<(), String> {
+        self.client
+            .chatstate()
+            .send_recording(&chat)
+            .await
+            .map_err(|e| chain(&e))
     }
 
     async fn mark_chat_read(&self, chat: Jid) -> Result<(), String> {

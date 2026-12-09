@@ -38,6 +38,7 @@ enum Call {
         ts: i64,
     },
     Typing(Jid, bool),
+    Recording(Jid),
     Members(Jid),
     About(Vec<Jid>),
     MarkRead(Jid),
@@ -179,6 +180,10 @@ impl Wa for FakeWa {
 
     async fn typing(&self, chat: Jid, composing: bool) -> Result<(), String> {
         self.record(Call::Typing(chat, composing))
+    }
+
+    async fn recording(&self, chat: Jid) -> Result<(), String> {
+        self.record(Call::Recording(chat))
     }
 
     async fn members(&self, chat: Jid) -> Result<Vec<Member>, String> {
@@ -1969,6 +1974,77 @@ async fn an_image_is_re_encoded_uploaded_and_sent_with_its_caption() {
 }
 
 #[tokio::test]
+async fn a_voice_note_goes_up_as_audio_and_out_as_a_voice_message() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("voice");
+    let path = dir.join("note.ogg");
+    std::fs::write(&path, b"OggS not really").unwrap();
+    let waveform: Vec<u8> = (0..64).collect();
+    b.on_command(Command::SendVoice {
+        chat_id: ALEX.into(),
+        client_id: "v1".into(),
+        path: path.clone(),
+        seconds: 7,
+        waveform: waveform.clone(),
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(
+        matches!(&calls[0], Call::Upload { kind: MediaKind::Audio, bytes: None, path: Some(p) } if p == &path),
+        "{calls:?}"
+    );
+    let Call::Send(to, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(to, &jid(ALEX));
+    let a = msg.audio_message.as_option().unwrap();
+    assert_eq!(a.ptt, Some(true));
+    assert_eq!(a.seconds, Some(7));
+    assert_eq!(a.waveform.as_deref(), Some(&waveform[..]));
+    assert_eq!(a.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+    assert_eq!(a.direct_path.as_deref(), Some("/v/up"));
+    assert!(!msg.document_message.is_set());
+
+    let evs = drain(&mut erx);
+    let Some(Out::MessageConfirmed { client_id, message }) = evs
+        .iter()
+        .find(|e| matches!(e, Out::MessageConfirmed { .. }))
+    else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(client_id, "v1");
+    assert_eq!(message.text, "[voice message]");
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].kind, MediaKind::Audio);
+    assert_eq!(
+        message.attachments[0].mime.as_deref(),
+        Some("audio/ogg; codecs=opus")
+    );
+    assert!(!message.attachments[0].fetch_ref.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_missing_voice_file_fails_before_any_network_call() {
+    let (mut b, mut erx, _rx) = backend();
+    let fake = linked(&mut b);
+    b.on_command(Command::SendVoice {
+        chat_id: ALEX.into(),
+        client_id: "v2".into(),
+        path: PathBuf::from("no-such-note.ogg"),
+        seconds: 1,
+        waveform: vec![0; 64],
+    })
+    .await;
+    assert!(fake.calls().is_empty());
+    assert!(drain(&mut erx)
+        .iter()
+        .any(|e| matches!(e, Out::MessageFailed { client_id, .. } if client_id == "v2")));
+}
+
+#[tokio::test]
 async fn a_document_streams_from_disk_and_goes_out_as_a_document() {
     let (mut b, mut erx, mut rx) = backend();
     let fake = linked(&mut b);
@@ -2434,6 +2510,45 @@ async fn typing_while_offline_sends_nothing_and_says_nothing() {
     assert!(drain(&mut erx).is_empty());
 }
 
+fn recording_cmd(chat: &str, active: bool) -> Command {
+    Command::Recording {
+        chat_id: chat.into(),
+        active,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recording_goes_out_like_typing_and_paused_follows_it() {
+    let (mut b, _erx, _rx) = backend_with(typing_on());
+    let fake = linked(&mut b);
+    for _ in 0..3 {
+        b.on_command(recording_cmd(ALEX, true)).await;
+    }
+    assert_eq!(fake.calls().len(), 1, "once per 5 s per chat");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    b.on_command(recording_cmd(ALEX, true)).await;
+    b.on_command(recording_cmd(ALEX, false)).await;
+    b.on_command(recording_cmd(ALEX, false)).await;
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(matches!(&calls[0], Call::Recording(j) if j == &jid(ALEX)));
+    assert!(matches!(&calls[1], Call::Recording(_)));
+    assert!(
+        matches!(&calls[2], Call::Typing(j, false) if j == &jid(ALEX)),
+        "paused ends it, once"
+    );
+}
+
+#[tokio::test]
+async fn with_send_typing_off_recording_sends_no_presence() {
+    let (mut b, _erx, _rx) = backend_with(quiet());
+    let fake = linked(&mut b);
+    for active in [true, false, true] {
+        b.on_command(recording_cmd(ALEX, active)).await;
+    }
+    assert!(fake.calls().is_empty());
+}
+
 fn presence(chat: &str, sender: &str, state: ChatPresence, from_me: bool) -> Event {
     let source = MessageSource {
         chat: chat.parse().unwrap(),
@@ -2557,6 +2672,7 @@ async fn online_announces_what_this_backend_can_do() {
         caps.send_image && caps.send_file && caps.fetch_media && caps.load_older && caps.typing
     );
     assert!(caps.pin && caps.mute && caps.hide);
+    assert!(caps.voice_note);
     assert!(!caps.fetch_files, "Teams files only");
 }
 

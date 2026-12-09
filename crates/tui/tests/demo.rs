@@ -270,7 +270,14 @@ async fn open_first_chat(
         _ => None,
     })
     .await;
-    assert_eq!(caps, chatcli_core::model::Capabilities::all());
+    // Like the real Teams backend: everything but voice notes.
+    assert_eq!(
+        caps,
+        chatcli_core::model::Capabilities {
+            voice_note: false,
+            ..chatcli_core::model::Capabilities::all()
+        }
+    );
     let chats = next(rx, |e| match e {
         Event::Chats(Network::Teams, c) => Some(c),
         _ => None,

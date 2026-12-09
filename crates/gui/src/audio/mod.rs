@@ -6,12 +6,21 @@
 //! with a plain `Snapshot` the window reads a few times a second.
 //!
 //! Tests never open a device: they run the engine on `output::Null`.
+//!
+//! Recording a voice note is the other way round: `input` is the seam to the microphone,
+//! `encode` turns what it gives into Opus in OGG, and `record` runs one thread that owns the
+//! microphone and the file while a note is made.
 
 pub mod decode;
+pub mod encode;
+pub mod input;
 pub mod output;
 pub mod player;
+pub mod record;
 pub mod track;
 
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod tests;
 

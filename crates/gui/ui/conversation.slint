@@ -1,5 +1,5 @@
 import { Theme, Look } from "theme.slint";
-import { Icon, Avatar, IconButton, Entrance } from "parts.slint";
+import { Icon, Avatar, IconButton, Entrance, PrimaryButton, SecondaryButton } from "parts.slint";
 import { MsgRow, Reaction, Attachment, FileCard, PopupRow } from "data.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -1127,6 +1127,14 @@ export component Conversation inherits Rectangle {
     callback now-toggle();
     callback now-stop();
     callback now-show();
+    // The microphone button shows in place of Send (WhatsApp, an empty box). While a note is
+    // recorded a strip with the time, Cancel and Send replaces the box.
+    in property <bool> mic-offer;
+    in property <bool> recording;
+    in property <string> rec-clock;
+    callback record-start();
+    callback record-send();
+    callback record-cancel();
     // A file is being dragged over the window. A drop attaches it to this chat's message box.
     in property <bool> dropping;
     // Why a drop cannot attach here ("" when it can).
@@ -1172,7 +1180,8 @@ export component Conversation inherits Rectangle {
     out property <string> hovered-id;
     init => { if (!root.list-keys) { input.focus-input(); } }
     function refocus() {
-        if (root.list-keys) { return; }
+        // While a note is recorded the strip has the keys (Enter sends, Esc cancels).
+        if (root.list-keys || root.recording) { return; }
         if (root.selected != "") { sel.focus(); } else { input.focus-input(); }
     }
     // True once the selected row is in view.
@@ -1526,6 +1535,7 @@ export component Conversation inherits Rectangle {
                 border-width: 1px;
                 border-color: input.has-focus ? Theme.focus : Theme.border-strong;
                 box := VerticalLayout {
+                    visible: !root.recording;
                     if root.attachments.length > 0: Flickable {
                         height: 44px * Theme.zoom + Theme.s2;
                         content-width: cards.preferred-width;
@@ -1575,13 +1585,61 @@ export component Conversation inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: end;
-                            IconButton {
+                            if root.mic-offer && root.draft == "": IconButton {
+                                icon: "mic";
+                                label: "Record a voice note";
+                                size: 30px * Theme.zoom;
+                                clicked => { root.record-start(); }
+                            }
+                            if !(root.mic-offer && root.draft == ""): IconButton {
                                 icon: "send";
                                 label: root.target == "edit" ? "Save edit (Enter)" : "Send (Enter)";
                                 size: 30px * Theme.zoom;
                                 opacity: root.draft == "" && root.attachments.length == 0 ? 0.45 : 1;
                                 clicked => { root.send(root.draft); }
                             }
+                        }
+                    }
+                }
+                // The recording strip covers the box while a note is made.
+                if root.recording: Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: Theme.radius;
+                    background: Theme.composer;
+                    accessible-role: groupbox;
+                    accessible-label: "Recording a voice note, " + root.rec-clock;
+                    FocusScope {
+                        init => { self.focus(); }
+                        key-pressed(e) => {
+                            if (e.text == Key.Return && !e.modifiers.shift) { root.record-send(); return accept; }
+                            if (e.text == Key.Escape) { root.record-cancel(); return accept; }
+                            reject
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s2;
+                            spacing: Theme.s3;
+                            alignment: stretch;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 10px * Theme.zoom;
+                                    height: 10px * Theme.zoom;
+                                    border-radius: self.width / 2;
+                                    background: Theme.danger;
+                                }
+                            }
+                            Text {
+                                text: root.rec-clock;
+                                font-size: Theme.fs-body;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            VerticalLayout { alignment: center; SecondaryButton { label: "Cancel"; clicked => { root.record-cancel(); } } }
+                            VerticalLayout { alignment: center; PrimaryButton { label: "Send"; keys: "Enter"; clicked => { root.record-send(); } } }
                         }
                     }
                 }

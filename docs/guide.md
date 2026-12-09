@@ -574,6 +574,20 @@ Voice notes and audio files (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV, and the Opus i
 
 Only the note that plays is held in memory: its sound is dropped when it ends or is stopped.
 
+#### Recording a voice note
+
+On WhatsApp, with the message box empty, the button at the right of the box is a microphone instead of Send. Press it to start recording in the open chat.
+
+- **While recording:** a strip replaces the box with a red dot, the time, **Cancel** and **Send**. **Enter** sends, **Esc** cancels. There is no pause and no preview. The note stops at 10 minutes (`10:00 LIMIT`) and waits for Send or Cancel. The other person sees "recording" in their chat while you record (turned off with `[whatsapp] send_typing = false`, the same switch as typing).
+- **Leaving:** another chat, the other network or Settings cancels a note that is still being recorded and deletes it; a note you already sent is not affected.
+- **What is sent:** Opus in OGG, mono, about 32 kbit/s, as a voice note with its length and a waveform. Anything under half a second is not a note (`TOO SHORT`).
+- **Teams:** Teams has no voice-note message type, so there is no microphone button there.
+- **Problems:** with no microphone you get `NO MICROPHONE`. A blocked microphone or a recording of nothing but silence sends nothing and reads `MICROPHONE BLOCKED OR SILENT`. On Windows allow it in Settings > Privacy & security > Microphone, and turn on "Let desktop apps access your microphone" (with that switch off, Windows gives desktop apps silence). A microphone unplugged while recording ends the note with `MICROPHONE LOST`.
+- **macOS:** chatcli is a bare program, not an app bundle, so macOS asks for the microphone through the terminal app you started it from; allow that app in System Settings > Privacy & Security > Microphone.
+- **Demo:** `chatcli-gui --demo` records a quiet generated tone and never opens a microphone.
+
+The note is encoded as it is recorded and written to the `tmp\` folder in the data folder, which is where clipboard pictures go too; the file is deleted when the send is over or the note is cancelled.
+
 ### Media
 
 Nothing downloads until you press `o` or `v` on a message, except WhatsApp pictures: those from others in the 20 newest messages of the open chat download by themselves (`[whatsapp] download_images`, see WhatsApp above). `o` fetches the attachment into the media cache and opens it in the default app. `v` shows a thumbnail under the message.

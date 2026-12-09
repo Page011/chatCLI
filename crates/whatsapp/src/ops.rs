@@ -164,6 +164,7 @@ impl Backend {
             load_older: true,
             // The setting gates what the TUI sends; the library can always do it.
             typing: true,
+            voice_note: true,
             pin: true,
             mute: true,
             hide: true,
@@ -743,8 +744,57 @@ impl Backend {
         let events = self.events.clone();
         let tx = self.tx.clone();
         self.tasks.spawn(async move {
-            let (draft, result) =
-                media_job(wa, events, jid, path, kind, name, caption, draft, limit).await;
+            let (draft, result) = media_job(
+                wa, events, jid, path, kind, name, caption, draft, limit, None,
+            )
+            .await;
+            let _ = tx.send(Msg::Sent(Box::new(Sent {
+                chat_id: draft.chat_id.clone(),
+                client_id,
+                draft,
+                result,
+            })));
+        });
+    }
+
+    /// Sends a recorded voice note: the window app made the file, its length and its waveform.
+    /// The checks are the ones a file gets, and it goes up as audio, not as a document.
+    pub(super) fn send_voice(
+        &mut self,
+        chat_id: String,
+        client_id: String,
+        path: PathBuf,
+        seconds: u32,
+        waveform: Vec<u8>,
+    ) {
+        let draft = self.draft(&chat_id, &client_id, VOICE_MARKER);
+        let Some(wa) = self.wa() else {
+            return self.send_failed(draft, NOT_CONNECTED.into());
+        };
+        let Ok(jid) = chat_id.parse::<Jid>() else {
+            return self.send_failed(draft, NO_ADDRESS.into());
+        };
+        let limit = limits::send_limit_bytes(NET, MediaKind::Audio);
+        if let Err(error) = check_file(&path, MediaKind::Audio, limit) {
+            return self.send_failed(draft, error);
+        }
+        let events = self.events.clone();
+        let tx = self.tx.clone();
+        let voice = Voice { seconds, waveform };
+        self.tasks.spawn(async move {
+            let (draft, result) = media_job(
+                wa,
+                events,
+                jid,
+                path,
+                MediaKind::Audio,
+                String::new(),
+                String::new(),
+                draft,
+                limit,
+                Some(voice),
+            )
+            .await;
             let _ = tx.send(Msg::Sent(Box::new(Sent {
                 chat_id: draft.chat_id.clone(),
                 client_id,
@@ -954,6 +1004,18 @@ impl Backend {
     /// is ever sent. On, "composing" goes out at most once per 5 s per chat, and "paused" only
     /// after a "composing".
     pub(super) async fn typing(&mut self, chat_id: String, active: bool) {
+        self.chat_state(chat_id, active.then_some(false)).await;
+    }
+
+    /// Our own "recording a voice note", on the same terms as typing: the `send_typing` setting,
+    /// at most once per 5 s per chat, and "paused" only after it.
+    pub(super) async fn recording(&mut self, chat_id: String, active: bool) {
+        self.chat_state(chat_id, active.then_some(true)).await;
+    }
+
+    /// `Some(false)` is composing, `Some(true)` recording, `None` paused.
+    async fn chat_state(&mut self, chat_id: String, on: Option<bool>) {
+        let active = on.is_some();
         if !self.settings.whatsapp.send_typing {
             return;
         }
@@ -975,7 +1037,12 @@ impl Backend {
         } else if !self.typing_open.remove(&chat_id) {
             return;
         }
-        match tokio::time::timeout(TYPING_TIMEOUT, wa.typing(jid, active)).await {
+        let sent = if on == Some(true) {
+            tokio::time::timeout(TYPING_TIMEOUT, wa.recording(jid)).await
+        } else {
+            tokio::time::timeout(TYPING_TIMEOUT, wa.typing(jid, active)).await
+        };
+        match sent {
             Ok(Ok(())) => {}
             Ok(Err(e)) => log::error(AREA, &format!("typing state not sent: {}", wa_log(&e))),
             Err(_) => log::error(AREA, "typing state not sent: no answer in 5 s"),
@@ -1510,7 +1577,16 @@ pub(super) fn progress_to(events: EventTx, chat_id: String, client_id: String) -
     })
 }
 
-/// Prepares, uploads and sends one image or document. Returns the message as it will be stored
+/// What marks a recorded voice note: its length and waveform.
+pub(super) struct Voice {
+    seconds: u32,
+    waveform: Vec<u8>,
+}
+
+/// The text a voice note has in the chat: the one an incoming voice note gets.
+const VOICE_MARKER: &str = "[voice message]";
+
+/// Prepares, uploads and sends one image, document or voice note. Returns the message as it will be stored
 /// and the network id, or the reason it failed.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn media_job(
@@ -1523,6 +1599,7 @@ pub(super) async fn media_job(
     caption: String,
     mut draft: ChatMessage,
     limit: u64,
+    voice: Option<Voice>,
 ) -> (ChatMessage, Result<String, String>) {
     let result = async {
         // A picture is decoded and encoded again: that drops EXIF (it can hold a location).
@@ -1535,6 +1612,13 @@ pub(super) async fn media_job(
                 UploadInput::Bytes(image.bytes),
                 image.mime.to_string(),
                 Some((image.width, image.height)),
+                None,
+            )
+        } else if voice.is_some() {
+            (
+                UploadInput::File(path),
+                rich::VOICE_MIME.to_string(),
+                None,
                 None,
             )
         } else {
@@ -1551,9 +1635,10 @@ pub(super) async fn media_job(
                 Ok(r) => r?,
                 Err(_) => return Err("The upload took too long. Try again.".to_string()),
             };
-        let message = match size {
-            Some((w, h)) => rich::image_message(&up, &mime, w, h, &caption),
-            None => rich::document_message(&up, &name, &mime, &caption),
+        let message = match (size, &voice) {
+            (Some((w, h)), _) => rich::image_message(&up, &mime, w, h, &caption),
+            (None, Some(v)) => rich::voice_message(&up, v.seconds, &v.waveform),
+            (None, None) => rich::document_message(&up, &name, &mime, &caption),
         };
         draft.attachments = vec![rich::sent_attachment(
             kind,

@@ -448,6 +448,8 @@ pub fn capabilities(granted: &[String], settings: &TeamsSettings) -> Capabilitie
         fetch_files: settings.files_read && has_scope(granted, "Files.Read.All"),
         load_older: true,
         typing: false,
+        // Teams has no voice-note message type.
+        voice_note: false,
         pin: true,
         mute: true,
         hide: true,
@@ -1029,6 +1031,7 @@ mod tests {
         assert!(c.reply && c.react && c.edit && c.delete && c.mentions && c.send_image);
         assert!(c.fetch_media && c.load_older && c.pin && c.mute && c.hide);
         assert!(!c.send_file && !c.fetch_files && !c.typing);
+        assert!(!c.voice_note, "Teams has no voice-note message type");
         // The scope alone is not enough: the setting is the user's opt-in.
         let both = granted("Chat.ReadWrite ChatMessage.Send Files.Read.All Files.ReadWrite");
         let c = capabilities(&both, &off);

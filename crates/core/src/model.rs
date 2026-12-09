@@ -216,6 +216,8 @@ pub struct Capabilities {
     pub fetch_files: bool,
     pub load_older: bool,
     pub typing: bool,
+    /// Voice notes can be sent (`Command::SendVoice`): the window app offers the microphone.
+    pub voice_note: bool,
     pub pin: bool,
     pub mute: bool,
     pub hide: bool,
@@ -238,6 +240,7 @@ impl Capabilities {
             fetch_files: true,
             load_older: true,
             typing: true,
+            voice_note: true,
             pin: true,
             mute: true,
             hide: true,
@@ -541,6 +544,16 @@ pub enum Command {
         kind: MediaKind,
         caption: String,
     },
+    /// Send a recorded voice note (WhatsApp only): Opus in OGG, mono, at `path`. The backend
+    /// reads the file and checks it like `SendMedia`; the window app made it, so `seconds` and
+    /// the 64-byte `waveform` (each 0 to 100) are the window's. Answered like `Send`.
+    SendVoice {
+        chat_id: String,
+        client_id: String,
+        path: PathBuf,
+        seconds: u32,
+        waveform: Vec<u8>,
+    },
     /// Set (remove=false) or remove the signed-in user's reaction. One reaction per user per
     /// message: setting a different emoji replaces the old one.
     React {
@@ -588,6 +601,12 @@ pub enum Command {
         chat_id: String,
         active: bool,
     },
+    /// Own "recording a voice note" state (WhatsApp), the way `Typing` is own typing: active
+    /// while the window records, resent every 5 s, and false when it stops.
+    Recording {
+        chat_id: String,
+        active: bool,
+    },
     /// Profile photos for the avatars beside messages: people of this network (Teams AAD user
     /// id, WhatsApp JID). Answered with one `Event::Avatar` per person, in any order, never
     /// silent. The TUI asks once per person per session, only for people whose avatar is on
@@ -610,9 +629,9 @@ pub enum Command {
 /// The contract's default answer (spec section 3) for a command a backend does not support (yet):
 /// never silent. Returns the outcome events for the commands that can fail, nothing for the
 /// rest. `SetChatFlag` also needs a `ChatUpdated` with the stored, unchanged flags: the backend
-/// emits that itself, because only it can read its store. `Typing` is dropped silently: the
-/// TUI never sends it to a network that cannot use it. Commands handled by every backend
-/// (Login, Send, ...) give nothing.
+/// emits that itself, because only it can read its store. `Typing` and `Recording` are dropped
+/// silently: the TUI never sends them to a network that cannot use it. Commands handled by
+/// every backend (Login, Send, ...) give nothing.
 pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
     let no = |feature: &str| format!("{feature} is not available on {}.", network.label());
     let notice = |feature: &str| Event::Notice {
@@ -628,6 +647,14 @@ pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
             chat_id: chat_id.clone(),
             client_id: client_id.clone(),
             error: no("Sending files"),
+        }],
+        Command::SendVoice {
+            chat_id, client_id, ..
+        } => vec![Event::MessageFailed {
+            network,
+            chat_id: chat_id.clone(),
+            client_id: client_id.clone(),
+            error: no("Voice notes"),
         }],
         Command::React { .. } => vec![notice("Reactions")],
         Command::Edit { .. } => vec![notice("Editing")],
@@ -679,6 +706,7 @@ pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
         | Command::Send { .. }
         | Command::MarkRead { .. }
         | Command::Typing { .. }
+        | Command::Recording { .. }
         | Command::Settings(_)
         | Command::Shutdown => Vec::new(),
     }
@@ -803,6 +831,13 @@ mod tests {
             Command::FetchAvatars {
                 people: vec!["p".into()],
             },
+            Command::SendVoice {
+                chat_id: chat_id(),
+                client_id: "k".into(),
+                path: PathBuf::from("x"),
+                seconds: 3,
+                waveform: vec![0; 64],
+            },
         ];
         for cmd in &answered {
             let events = unsupported(n, cmd);
@@ -826,8 +861,13 @@ mod tests {
         };
         assert!(
             unsupported(n, &typing).is_empty(),
-            "typing is the one silent drop"
+            "typing is a silent drop"
         );
+        let recording = Command::Recording {
+            chat_id: chat_id(),
+            active: true,
+        };
+        assert!(unsupported(n, &recording).is_empty());
         let settings = Command::Settings(Arc::new(crate::settings::Settings::default()));
         assert!(
             unsupported(n, &settings).is_empty(),

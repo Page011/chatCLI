@@ -626,6 +626,10 @@ fn fetch_answer(
             b"Demo notes\r\n\r\nThis file came from the chatcli demo backend.\r\n",
         ),
         "demo:voice" => cache_file(media, net, &att.fetch_ref, "ogg", DEMO_VOICE),
+        // A note recorded in the demo was put in the cache when it was sent.
+        r if r.starts_with("demo:sent:") => media
+            .lookup(net, &att.fetch_ref, "ogg")
+            .ok_or_else(|| "The demo no longer has that note.".to_string()),
         "demo:mp3" => cache_file(media, net, &att.fetch_ref, "mp3", DEMO_MP3),
         "demo:expired" => Err("MEDIA EXPIRED".to_string()),
         "demo:browser" => return failed("FILE: open in browser".to_string(), att.open_url),
@@ -763,7 +767,8 @@ async fn backend(
                             sleep(Duration::from_millis(1500)).await;
                         }
                         send(Event::Status(net, Status::Online { live: true, detail: None }));
-                        send(Event::Capabilities { network: net, caps: Capabilities::all() });
+                        // Like the real Teams backend, the demo's has no voice notes.
+                        send(Event::Capabilities { network: net, caps: Capabilities { voice_note: net == Network::WhatsApp, ..Capabilities::all() } });
                         send(Event::Chats(net, chats.clone()));
                         incoming_at = Some(Instant::now() + Duration::from_secs(6));
                         if net == Network::WhatsApp {
@@ -986,6 +991,55 @@ async fn backend(
                             let _ = events.send(Event::MessageConfirmed { client_id, message });
                         });
                     }
+                    // A voice note the window recorded: kept in the media cache, so the sent note
+                    // plays like a downloaded one. The demo reads the file, as a backend does.
+                    cmd @ Command::SendVoice { .. } if net != Network::WhatsApp => {
+                        for ev in unsupported(net, &cmd) {
+                            send(ev);
+                        }
+                    }
+                    Command::SendVoice { chat_id, client_id, path, .. } => {
+                        let events = events.clone();
+                        next_id += 1;
+                        let fetch_ref = FetchRef::new(format!("demo:sent:{next_id}"));
+                        let bytes = std::fs::read(&path).map_err(|e| format!("demo: could not read the note ({e})"));
+                        let cached = bytes.and_then(|b| cache_file(&media, net, &fetch_ref, "ogg", &b).map(|_| b.len() as u64));
+                        let total = match cached {
+                            Ok(n) if chat_id != REFUSING_CHAT => n,
+                            other => {
+                                let error = other.err().unwrap_or_else(|| "demo: this chat refuses messages".to_string());
+                                send(Event::MessageFailed { network: net, chat_id, client_id, error });
+                                continue;
+                            }
+                        };
+                        let message = ChatMessage {
+                            network: net,
+                            chat_id: chat_id.clone(),
+                            id: format!("demo-out-{next_id}"),
+                            ts: now_ms(),
+                            sender: "You".to_string(),
+                            sender_id: demo_id("You"),
+                            from_me: true,
+                            text: "[voice message]".to_string(),
+                            state: MessageState::Sent,
+                            attachments: vec![Attachment {
+                                kind: MediaKind::Audio,
+                                name: None,
+                                mime: Some("audio/ogg; codecs=opus".to_string()),
+                                size: Some(total),
+                                fetch_ref,
+                                open_url: None,
+                            }],
+                            ..ChatMessage::blank(net)
+                        };
+                        held.entry(chat_id).or_default().push(message.clone());
+                        tokio::spawn(async move {
+                            sleep(Duration::from_millis(350)).await;
+                            let _ = events.send(Event::MessageConfirmed { client_id, message });
+                        });
+                    }
+                    // Presence needs no answer; the window's own tests read what it sent.
+                    Command::Recording { .. } => {}
                     Command::LoadOlder { chat_id, before_ts, before_id } => {
                         // Like a real backend: the store first, the "network" only when the
                         // store has nothing older. The demo network has OLDER_PAGES pages.

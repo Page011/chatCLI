@@ -2101,6 +2101,32 @@ async fn typing_is_dropped_silently_and_every_other_command_is_answered() {
 }
 
 #[tokio::test]
+async fn recording_is_dropped_and_a_voice_note_is_refused_cleanly() {
+    let mut t = env(|_| Reply::empty(500));
+    t.cmd(Command::Recording {
+        chat_id: "19:a".into(),
+        active: true,
+    })
+    .await;
+    assert!(t.drain().is_empty());
+    t.cmd(Command::SendVoice {
+        chat_id: "19:a".into(),
+        client_id: "v1".into(),
+        path: "note.ogg".into(),
+        seconds: 3,
+        waveform: vec![0; 64],
+    })
+    .await;
+    let events = t.drain();
+    assert!(
+        matches!(&events[..], [Event::MessageFailed { client_id, error, .. }]
+            if client_id == "v1" && error == "Voice notes is not available on Teams."),
+        "{events:?}"
+    );
+    assert_eq!(t.mock.count(), 0);
+}
+
+#[tokio::test]
 async fn signed_out_commands_fail_with_a_clear_text_instead_of_hanging() {
     let mut t = env(|_| Reply::empty(500));
     t.b.me_id = None;
