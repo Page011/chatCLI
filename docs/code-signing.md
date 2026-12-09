@@ -38,7 +38,7 @@ Whichever option is chosen, SmartScreen reputation will still take downloads to 
 Not started. These are the steps, in order:
 
 1. Apply (SignPath) or validate identity (Azure). Add the code-signing policy section SignPath asks for to the README.
-2. In `.github/workflows/release.yml`, sign `chatcli.exe` **before** zipping it, so the `.sha256` covers the signed file.
+2. In `.github/workflows/release.yml`, sign `chatcli.exe` and `chatcli-gui.exe` **before** the Package step copies and zips them, so every `.sha256` covers the signed files.
 3. Put the signing credentials in a GitHub **environment** that needs a required reviewer, and sign **only on tags**. Signing secrets in CI are a new attack surface: a pull request must never reach them.
 4. Add a step that runs `signtool verify /pa chatcli.exe` and fails the job on a bad signature.
 5. Update the README SmartScreen paragraph, and the winget and Scoop notes.

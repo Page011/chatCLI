@@ -11,6 +11,7 @@ export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchR
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
     title: "chatcli";
+    icon: @image-url("../../../assets/icon/icon-full-256.png");
     preferred-width: 420px;
     preferred-height: 160px;
     background: Theme.app;
@@ -40,6 +41,7 @@ export component ProblemWindow inherits Window {
 // and reports what the user did, through callbacks. Nothing here decides.
 export component MainWindow inherits Window {
     title: "chatcli";
+    icon: @image-url("../../../assets/icon/icon-full-256.png");
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 760px;
@@ -163,6 +165,8 @@ export component MainWindow inherits Window {
     callback message-action(string, string);
     callback message-react(string, string);
     callback message-menu-requested(string, length, length);
+    // A click on the quote of a reply: the id of the quoted message.
+    callback jump-to(string);
     callback file-clicked(string, int);
     callback file-browser(string, int);
     callback attach-pick();
@@ -371,6 +375,7 @@ export component MainWindow inherits Window {
                         older => { root.older(); }
                         action(id, word) => { root.message-action(id, word); }
                         react(id, emoji) => { root.message-react(id, emoji); }
+                        jump(id) => { root.jump-to(id); }
                         file-clicked(id, i) => { root.file-clicked(id, i); }
                         file-browser(id, i) => { root.file-browser(id, i); }
                         more(id, x, y) => { root.message-menu-requested(id, x, y); }
@@ -412,6 +417,17 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             spacing: 8px;
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-bottom: Theme.s4;
+                                Image {
+                                    source: Theme.dark ? @image-url("../../../assets/icon/logo.svg") : @image-url("../../../assets/icon/logo-dark-text.svg");
+                                    height: 56px;
+                                    width: self.height * self.source.width / self.source.height;
+                                    accessible-role: image;
+                                    accessible-label: "chatcli";
+                                }
+                            }
                             Text { text: "Pick a chat"; font-size: Theme.fs-xl; font-weight: 600; letter-spacing: -0.2px; color: Theme.text; horizontal-alignment: center; }
                             Text { text: "Or press Ctrl+K to jump to one."; font-size: Theme.fs-md; color: Theme.text-faint; horizontal-alignment: center; }
                         }

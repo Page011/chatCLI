@@ -13,7 +13,7 @@ use std::time::Duration;
 use chatcli_core::log;
 use chatcli_core::model::{now_ms, CommandTx, Event, EventRx, Network, Status};
 use chatcli_core::runtime::UiCtx;
-use chatcli_core::settings::GuiTheme;
+use chatcli_core::settings::{GuiTheme, MessageLayout};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use tokio::time::{timeout_at, Instant};
@@ -124,9 +124,9 @@ struct Shown {
     cursor_epoch: u64,
     pin_epoch: u64,
     focus_epoch: u64,
-    /// The theme, radius and motion last given to the window, so the window's own copy (a
-    /// screenshot's) is not overwritten on every refresh.
-    look: Option<(GuiTheme, u8, bool)>,
+    /// The theme, radius, motion and bubble layout last given to the window, so the window's own
+    /// copy (a screenshot's) is not overwritten on every refresh.
+    look: Option<(GuiTheme, u8, bool, bool)>,
     qr_code: String,
     qr: Image,
     cards: Vec<CardItem>,
@@ -697,6 +697,10 @@ impl Shell {
         });
         act!(on_message_react, |app, n, id, emoji| app
             .react(n, &id, &emoji));
+        act!(on_jump_to, |app, n, id| {
+            app.jump_to_held(n, &id);
+            Vec::new()
+        });
         act!(on_file_clicked, |app, n, id, i| app.file_clicked(
             n,
             &id,
@@ -962,14 +966,15 @@ impl Shell {
         }
     }
 
-    /// Gives the window the theme and corner radius of the settings, and tells the app which
+    /// Gives the window the theme, corner radius and message layout of the settings, and tells the app which
     /// colours are on now (the system's, when the setting follows it).
     fn sync_look(&self, win: &MainWindow) {
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };
         let motion = motion::enabled(app.settings().gui.motion, self.system_motion.get());
-        let look = (app.gui_theme(), app.settings().gui.radius, motion);
+        let bubbles = app.settings().gui.message_layout == MessageLayout::Bubbles;
+        let look = (app.gui_theme(), app.settings().gui.radius, motion, bubbles);
         let mut shown = self.shown.borrow_mut();
         if shown.look != Some(look) {
             shown.look = Some(look);
@@ -984,6 +989,7 @@ impl Shell {
             );
             theme.set_radius(f32::from(look.1));
             theme.set_motion_on(look.2);
+            theme.set_bubbles(look.3);
         }
         app.set_dark(win.global::<Theme>().get_dark());
     }
@@ -1466,6 +1472,8 @@ pub fn run(
             crate::shot::start(&window, &shell, prefix.into());
         }
     }
+    #[cfg(windows)]
+    crate::winicon::apply_soon(&window);
     window.run().map_err(|e| {
         let text = format!("the window stopped: {e}");
         log::error("gui", &text);

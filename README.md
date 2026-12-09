@@ -1,4 +1,10 @@
-# chatcli
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon/logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icon/logo-dark-text.svg">
+    <img alt="chatcli" src="assets/icon/logo-dark-text.svg" height="48">
+  </picture>
+</h1>
 
 [![CI](https://github.com/Page011/chatCLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Page011/chatCLI/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Page011/chatCLI)](https://github.com/Page011/chatCLI/releases)
@@ -19,7 +25,7 @@
 
 ## Get started
 
-**Windows 10/11:** Download the Windows ZIP from [Releases](https://github.com/Page011/chatCLI/releases), extract `chatcli.exe`, and run it in your terminal. Windows builds are not code-signed; verify the release's SHA-256 checksum before running.
+**Windows 10/11:** From [Releases](https://github.com/Page011/chatCLI/releases), download the app you want: `chatcli-v<version>-x86_64-pc-windows-msvc.exe` (terminal app, run it in your terminal) or `chatcli-gui-v<version>-x86_64-pc-windows-msvc.exe` (window app). Both share your sign-ins and messages; one runs at a time. Windows builds are not code-signed; verify each file's SHA-256 checksum before running.
 
 **Build from source** (Rust stable and platform C build tools required):
 

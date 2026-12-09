@@ -516,6 +516,7 @@ mod tests {
         a.set_pref("layout.date_order", "YYYY-MM-DD");
         a.set_pref("gui.theme", "Light");
         a.set_pref("gui.radius", "6");
+        a.set_pref("gui.message_layout", "Bubbles");
         a.set_pref("notifications.sound", "off");
         a.set_pref("media.retention_days", "90");
         a.set_pref("whatsapp.send_typing", "off");
@@ -530,6 +531,10 @@ mod tests {
             chatcli_core::settings::DateOrder::Ymd
         );
         assert_eq!((back.gui.theme, back.gui.radius), (GuiTheme::Light, 6));
+        assert_eq!(
+            back.gui.message_layout,
+            chatcli_core::settings::MessageLayout::Bubbles
+        );
         assert!(!back.notifications.sound && !back.whatsapp.send_typing);
         assert_eq!(back.media.retention_days, 90);
         let text = std::fs::read_to_string(dir.join("settings.toml")).unwrap();

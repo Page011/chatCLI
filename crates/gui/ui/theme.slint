@@ -11,6 +11,9 @@ export global Theme {
     out property <bool> dark: mode == "dark" || (mode == "system" && Palette.color-scheme != ColorScheme.light);
     // Every corner in the app. Settings > Appearance moves it from 0 (square) to 10 px.
     in-out property <length> radius: 2px;
+    // The message layout: false is the list, true is the bubbles (the setting [gui]
+    // message_layout; Rust sets it).
+    in-out property <bool> bubbles: false;
 
     // Surfaces, back to front.
     out property <color> app: dark ? #08090a : #efeff1;
@@ -45,6 +48,10 @@ export global Theme {
     out property <color> ok: dark ? #4cc08c : #17734a;
     out property <color> warn: dark ? #f0b04f : #8a5300;
     // The @ badge: dark text on amber in dark, white on deep amber in light.
+    // Message bubbles: yours a tint of the accent over the pane, the others' the raised surface.
+    // Opaque, so the text on them keeps its contrast whatever is behind the row.
+    out property <color> bubble-own: accent.mix(main, 0.12);
+    out property <color> bubble-other: raised;
     out property <color> mention-fill: dark ? #e8a23c : #8f5600;
     out property <color> mention-text: dark ? #1a1205 : #ffffff;
     // Text on a warn or error fill (the rail "!").

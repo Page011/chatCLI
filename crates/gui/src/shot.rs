@@ -1,10 +1,11 @@
 //! `CHATCLI_GUI_SHOT=<prefix>` with `--demo`: signs the demo's Teams in, opens its first chat,
 //! and writes the window itself as `<prefix>-<scene>-dark.png` and `<prefix>-<scene>-light.png`
-//! for each scene (the chat, its pictures and files, files waiting in the message box, a file
-//! dragged over the window, the Teams settings, Appearance, the emoji picker, the switcher, the
-//! members panel of a group, the `@` and `:` lists, the Ctrl+F search, the Teams page's Live
-//! updates in each state with the secrets panel showing fake values), then quits. For looking at
-//! the window without a screen grab.
+//! for each scene (the chat, the pane with no chat open, the same chats in the bubble layout, a message selected a few up,
+//! its pictures and files, files waiting in the message box, a file dragged over the window, the
+//! Teams settings, Appearance, the emoji picker, the switcher, the members panel of a group, the
+//! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
+//! secrets panel showing fake values), then quits. Scenes named `bubbles...` use the bubble
+//! layout, the rest the list layout. For looking at the window without a screen grab.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,16 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 29] = [
     "chat",
+    "empty",
+    "bubbles",
+    "bubbles-group",
+    "select",
+    "bubbles-select",
+    "bubbles-files",
+    "bubbles-sent",
+    "bubbles-narrow",
     "reply",
     "files",
     "cards",
@@ -63,12 +72,14 @@ const SCENES: [&str; 21] = [
 /// The relay scenes show a page much taller than the window: they are drawn in a tall window.
 const TALL: (f32, f32) = (1280.0, 1980.0);
 const NORMAL: (f32, f32) = (1280.0, 800.0);
+/// The smallest window the app allows.
+const NARROW: (f32, f32) = (760.0, 480.0);
 
 /// The relay URL the scenes save (nothing is made there).
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
-const SLOW: [&str; 1] = ["files"];
+const SLOW: [&str; 2] = ["files", "bubbles-files"];
 const SLOW_DRAW: Duration = Duration::from_millis(2_200);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,7 +168,8 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
     clear(app);
     let mut out = Out::new();
     match name {
-        "files" => {
+        "files" | "bubbles-files" => {
+            out.extend(app.open_chat(Network::Teams, CHAT));
             // The picture loads, the expired one fails, the text file is downloaded and opened,
             // the OneDrive file offers the browser, and the executable stays refused.
             for file in ["sunset.png", "old-photo.jpg", "notes.txt", "report.docx"] {
@@ -179,6 +191,28 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
                 app.message_action(Network::Teams, &id, MsgAction::Reply);
             }
         }
+        // A message a few above the newest selected with Up, in both layouts.
+        "select" | "bubbles-select" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            app.select_newest(Network::Teams);
+            for _ in 0..3 {
+                app.select_step(Network::Teams, -1);
+            }
+        }
+        // The bubble layout (set by `start`) in the one-to-one chat and in the group.
+        "bubbles" | "bubbles-narrow" => out.extend(app.open_chat(Network::Teams, CHAT)),
+        // Your own messages: one long enough to wrap, and a short one, on their way.
+        "bubbles-sent" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.send(
+                Network::Teams,
+                "A message of mine that is long enough to wrap onto a second line in the bubble",
+            ));
+            out.extend(app.send(Network::Teams, "ok"));
+        }
+        "bubbles-group" => out.extend(app.open_chat(Network::Teams, GROUP)),
+        // No chat open: the logo over "Pick a chat".
+        "empty" => app.close_chat(Network::Teams),
         "cards" => {
             // The files are tiny and local: looked at here instead of on the worker, so the
             // scene is whole when it is shot.
@@ -357,11 +391,14 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                 let which = SCENES[scene.get()];
                 let (w, h) = if which.starts_with("relay") {
                     TALL
+                } else if which == "bubbles-narrow" {
+                    NARROW
                 } else {
                     NORMAL
                 };
                 win.window().set_size(slint::LogicalSize::new(w, h));
                 theme.set_mode("dark".into());
+                theme.set_bubbles(which.starts_with("bubbles"));
                 shell.act(|app| setup(app, which, &files));
                 // The one-line path box is the window's own state, not the app's.
                 win.set_path_open(which == "path");

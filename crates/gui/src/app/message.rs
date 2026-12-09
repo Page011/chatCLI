@@ -201,6 +201,16 @@ impl GuiApp {
         self.set_selected(n, None, 0);
     }
 
+    /// A click on the quote of a reply: selects the quoted message and scrolls to it when the
+    /// chat holds it. It does not read older history, so a quote that is not held says so.
+    pub fn jump_to_held(&mut self, n: Network, id: &str) {
+        if self.message(n, id).is_some_and(selectable) {
+            self.set_selected(n, Some(id.to_string()), 3);
+        } else {
+            self.push_notice(n, "That message is not loaded.", false);
+        }
+    }
+
     /// The held messages of `chat_id` changed (history, an edit, a delete): the selection must
     /// still be on a message that can be selected. One that went away hands it to its nearest
     /// neighbour; with none left, selection ends. A delete question about a message that is
@@ -274,6 +284,8 @@ impl GuiApp {
                     .targets
                     .insert(chat_id, Target::Reply(quote_of(&m)));
                 self.set_selected(n, None, 0);
+                // The reply is typed next: the box takes the keys, wherever they were.
+                self.set_list_keys(false);
             }
             MsgAction::React => self.open_picker(n, &chat_id, Some(&m.id)),
             MsgAction::Edit => {
@@ -291,6 +303,7 @@ impl GuiApp {
                 );
                 self.draft_epoch += 1;
                 self.set_selected(n, None, 0);
+                self.set_list_keys(false);
             }
             MsgAction::Delete => {
                 self.prompt = Some(Prompt::Delete {
@@ -747,6 +760,17 @@ mod tests {
         assert!(!empty.select_newest(N));
         empty.select_step(N, -1);
         assert_eq!(empty.selected(N), None);
+    }
+
+    #[test]
+    fn a_click_on_a_quote_selects_the_quoted_message_if_it_is_held() {
+        let mut a = two();
+        a.jump_to_held(N, "m1");
+        assert_eq!(a.selected(N), Some("m1"));
+        assert_eq!(a.select_dir(N), 3, "the window is told to scroll to it");
+        a.select_clear(N);
+        a.jump_to_held(N, "not-held");
+        assert_eq!(a.selected(N), None, "nothing to select");
     }
 
     #[test]

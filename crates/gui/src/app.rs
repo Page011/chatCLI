@@ -25,7 +25,7 @@ use chatcli_core::model::{
     ChatKind, ChatMessage, Command, Event, MessageState, Network, PersonRef, Status,
 };
 use chatcli_core::runtime::{Notifier, StartupNotice, Toast, UiCtx};
-use chatcli_core::settings::{Settings, Severity};
+use chatcli_core::settings::Settings;
 use chatcli_core::store::Store;
 use chatcli_core::{limits, log};
 
@@ -421,9 +421,14 @@ impl GuiApp {
         for StartupNotice { text, is_error } in &ctx.startup_notices {
             app.push_notice(app.active, text, *is_error);
         }
-        // Bindings the keymap refused (the terminal app reports the same ones its own way).
-        for p in Keymap::build(&ctx.settings.keys).1 {
-            app.push_notice(app.active, &p.text(), p.severity == Severity::Error);
+        // Bindings the keymap refused, all in the log and one notice (a notice replaces the
+        // one before it, so one per problem would show only the last).
+        let refused = Keymap::build(&ctx.settings.keys).1;
+        for p in &refused {
+            log::error("gui", &p.text());
+        }
+        if let Some((text, is_error)) = keys::refused_notice(&refused) {
+            app.push_notice(app.active, &text, is_error);
         }
         app
     }
@@ -944,7 +949,8 @@ impl GuiApp {
 
     /// Puts a chat in the pane. `commit` false is a preview from the chat list's keys: the
     /// reader asks the backend for it once the keys rest and counts it read after a while on
-    /// screen, as in the terminal app.
+    /// screen, as in the terminal app. Only a commit (a click, Enter, `i`) makes the chat a
+    /// recent one in the switcher and asks for a group's members.
     fn show_chat(&mut self, n: Network, id: &str, commit: bool) -> Out {
         let now = self.now_ms;
         let visible = self.visible(n);
@@ -979,7 +985,6 @@ impl GuiApp {
             }
             self.draft_epoch += 1;
             self.pin_epoch += 1;
-            self.remember_chat(n, id);
             self.box_cursor = self.ns(n).draft().len();
             self.cursor_epoch += 1;
             self.popup = None;
@@ -999,9 +1004,15 @@ impl GuiApp {
                 ns.reader.previewing = true;
             }
         }
-        // The members panel stays open from chat to chat: this group's members are asked for.
-        if first_open && self.members_open {
-            out.extend(self.ask_members(n));
+        // A preview neither joins the switcher's recent chats nor asks for members: both wait
+        // until the chat is opened for good, which can follow a preview of it.
+        if commit {
+            self.remember_chat(n, id);
+            // The members panel stays open from chat to chat: this group's members are asked
+            // for (once per chat per run).
+            if self.members_open {
+                out.extend(self.ask_members(n));
+            }
         }
         out
     }

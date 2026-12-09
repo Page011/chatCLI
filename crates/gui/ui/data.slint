@@ -66,6 +66,7 @@ export struct MsgRow {
     can-delete: bool,
     label: string,      // day or divider text
     head: bool,         // first of a run from one sender: avatar + name row
+    run-end: bool,      // last message of its run (the bubbles close their corner there)
     sender: string,
     initials: string,
     tint: color,
@@ -74,6 +75,7 @@ export struct MsgRow {
     fresh: bool,        // arrived a moment ago (live or sent by you): fades in
     body: styled-text,
     mine: bool,
+    reply-id: string,   // the quoted message's id: a click on the quote jumps to it
     reply-sender: string,
     reply-text: string,
     reactions: [Reaction],

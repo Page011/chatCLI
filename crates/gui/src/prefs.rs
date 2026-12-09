@@ -8,7 +8,7 @@
 
 use chatcli_core::settings::{
     SettingEdit, SettingValue, Settings, DATE_ORDERS, GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES,
-    NOTIFY_PREVIEWS, TIME_FORMATS,
+    MESSAGE_LAYOUTS, NOTIFY_PREVIEWS, TIME_FORMATS,
 };
 
 /// A page of the settings screen, in the order the list shows them.
@@ -62,6 +62,7 @@ pub enum Id {
     Motion,
     TimeFormat,
     DateOrder,
+    MessageLayout,
     NotifEnabled,
     NotifPreview,
     NotifSound,
@@ -77,12 +78,13 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 17] = [
+    pub const ALL: [Id; 18] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
         Id::TimeFormat,
         Id::DateOrder,
+        Id::MessageLayout,
         Id::NotifEnabled,
         Id::NotifPreview,
         Id::NotifSound,
@@ -105,6 +107,7 @@ impl Id {
             Id::Motion => "gui.motion",
             Id::TimeFormat => "layout.time_format",
             Id::DateOrder => "layout.date_order",
+            Id::MessageLayout => "gui.message_layout",
             Id::NotifEnabled => "notifications.enabled",
             Id::NotifPreview => "notifications.preview",
             Id::NotifSound => "notifications.sound",
@@ -173,6 +176,7 @@ pub const MSG_FILE: &str = "INVALID - use a whole number from 1 to 2048";
 const THEME_LABELS: [(&str, &str); 3] =
     [("dark", "Dark"), ("light", "Light"), ("system", "System")];
 const MOTION_LABELS: [(&str, &str); 3] = [("system", "System"), ("on", "On"), ("off", "Off")];
+const LAYOUT_LABELS: [(&str, &str); 2] = [("list", "List"), ("bubbles", "Bubbles")];
 const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
 const DATE_LABELS: [(&str, &str); 3] = [
     ("dmy", "DD/MM/YY"),
@@ -296,6 +300,16 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                     .iter()
                     .find(|(_, d)| *d == s.layout.date_order)
                     .map_or("dmy", |(n, _)| n),
+            ),
+            choice(
+                Id::MessageLayout,
+                "Message layout",
+                "Bubbles: yours on the right, theirs on the left.",
+                &LAYOUT_LABELS,
+                MESSAGE_LAYOUTS
+                    .iter()
+                    .find(|(_, l)| *l == s.gui.message_layout)
+                    .map_or("", |(n, _)| n),
             ),
         ],
         Page::Notifications => vec![
@@ -478,6 +492,16 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             n.layout.date_order = v;
             edit(table, key, v.to_setting())
         }
+        Id::MessageLayout => {
+            let sp = spelled(&LAYOUT_LABELS)?;
+            let (_, v) = MESSAGE_LAYOUTS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such layout")?;
+            n.gui.message_layout = v;
+            edit(table, key, v.to_setting())
+        }
         Id::NotifPreview => {
             let sp = spelled(&PREVIEW_LABELS)?;
             let (_, v) = NOTIFY_PREVIEWS
@@ -558,7 +582,9 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatcli_core::settings::{DateOrder, GuiMotion, GuiTheme, NotifyPreview, TimeFormat};
+    use chatcli_core::settings::{
+        DateOrder, GuiMotion, GuiTheme, MessageLayout, NotifyPreview, TimeFormat,
+    };
 
     fn run(s: &Settings, id: Id, v: &str) -> (Settings, Vec<SettingEdit>) {
         change(s, id, v).expect("change ok")
@@ -664,6 +690,37 @@ mod tests {
         );
         assert_eq!(run(&n, Id::Motion, "on").0.gui.motion, GuiMotion::On);
         assert!(err(&s, Id::Motion, "Slow").starts_with("INVALID"));
+    }
+
+    #[test]
+    fn the_message_layout_is_a_choice_on_the_layout_page_that_writes_its_spelling() {
+        let mut s = Settings::default();
+        s.gui.message_layout = MessageLayout::List;
+        let row = rows(Page::Layout, &s)
+            .into_iter()
+            .find(|r| r.id == Id::MessageLayout)
+            .expect("a row on the Layout page");
+        assert_eq!(
+            (row.kind, row.value.as_str(), row.options.clone()),
+            (Kind::Choice, "List", vec!["List", "Bubbles"])
+        );
+        let (n, e) = run(&s, Id::MessageLayout, "Bubbles");
+        assert_eq!(n.gui.message_layout, MessageLayout::Bubbles);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "message_layout",
+                SettingValue::str("bubbles")
+            )]
+        );
+        let shown = rows(Page::Layout, &n);
+        assert_eq!(shown[shown.len() - 1].value, "Bubbles");
+        assert_eq!(
+            run(&n, Id::MessageLayout, "list").0.gui.message_layout,
+            MessageLayout::List
+        );
+        assert!(err(&s, Id::MessageLayout, "Tiles").starts_with("INVALID"));
     }
 
     #[test]

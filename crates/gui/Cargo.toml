@@ -44,3 +44,6 @@ i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"
 
 [build-dependencies]
 slint-build = "~1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

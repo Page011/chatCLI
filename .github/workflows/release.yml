@@ -52,13 +52,26 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          name="chatcli-${TAG}-x86_64-pc-windows-msvc"
+          # Each app on its own, so a user downloads only the one they want, plus the zip with
+          # both that winget and Scoop install from. Every file gets a .sha256 beside it.
+          target="x86_64-pc-windows-msvc"
+          name="chatcli-${TAG}-${target}"
+          tui="chatcli-${TAG}-${target}.exe"
+          gui="chatcli-gui-${TAG}-${target}.exe"
           mkdir "$name"
           cp target/release/chatcli.exe target/release/chatcli-gui.exe README.md LICENSE "$name/"
           7z a -tzip "$name.zip" "$name"
-          sha256sum "$name.zip" > "$name.zip.sha256"
-          cat "$name.zip.sha256"
-          echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          cp target/release/chatcli.exe "$tui"
+          cp target/release/chatcli-gui.exe "$gui"
+          for f in "$tui" "$gui" "$name.zip"; do
+            sha256sum "$f" > "$f.sha256"
+            cat "$f.sha256"
+          done
+          {
+            echo "TUI=$tui"
+            echo "GUI=$gui"
+            echo "ZIP=$name.zip"
+          } >> "$GITHUB_ENV"
       - name: Release notes
         env:
           TAG: ${{ github.ref_name }}
@@ -83,8 +96,12 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET }}.sha256
+            ${{ env.TUI }}
+            ${{ env.TUI }}.sha256
+            ${{ env.GUI }}
+            ${{ env.GUI }}.sha256
+            ${{ env.ZIP }}
+            ${{ env.ZIP }}.sha256
           body_path: release-notes.md
           fail_on_unmatched_files: true
           # A tag is not gated on CI, so the release lands as a draft: the owner checks CI is
