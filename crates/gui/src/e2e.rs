@@ -159,6 +159,17 @@ fn key(win: &MainWindow, key: Key) {
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
+/// A character typed with Ctrl held.
+fn ctrl_text(win: &MainWindow, text: &str) {
+    win.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(win, text);
+    win.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
 /// Presses and releases keys: one per character.
 fn type_text(win: &MainWindow, text: &str) {
     for c in text.chars() {
@@ -742,6 +753,25 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     win.invoke_pref_changed("gui.reset_colours".into(), "press".into());
                     if theme.get_accent() != was {
                         return fail("Reset colours did not bring the old accent back".into());
+                    }
+                    // Zoom: Ctrl+= and Ctrl+- from the message box change the window at once
+                    // and type nothing, Ctrl+0 brings it back.
+                    ctrl_text(&win, "=");
+                    if (theme.get_zoom() - 1.1).abs() > 1e-4 || !win.get_draft().is_empty() {
+                        return fail(format!(
+                            "Ctrl+= must zoom in and type nothing: zoom {}, draft {:?}",
+                            theme.get_zoom(),
+                            win.get_draft()
+                        ));
+                    }
+                    ctrl_text(&win, "-");
+                    ctrl_text(&win, "-");
+                    if (theme.get_zoom() - 0.9).abs() > 1e-4 {
+                        return fail(format!("Ctrl+- did not zoom out: {}", theme.get_zoom()));
+                    }
+                    ctrl_text(&win, "0");
+                    if theme.get_zoom() != 1.0 || shell.app().settings().gui.zoom != 100 {
+                        return fail("Ctrl+0 did not put the zoom back".into());
                     }
                     // A plain k types into the message box and opens nothing.
                     type_text(&win, "k");

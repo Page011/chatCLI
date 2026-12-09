@@ -14,7 +14,7 @@ export component Rail inherits Rectangle {
     callback settings();
     callback collapse();
     callback expand();
-    width: root.thin ? 16px : 56px;
+    width: root.thin ? 16px * Theme.zoom : 56px * Theme.zoom;
     background: Theme.rail;
     if !root.thin: VerticalLayout {
         padding-top: Theme.s2;
@@ -24,8 +24,8 @@ export component Rail inherits Rectangle {
         for n in root.nets: HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 40px;
-                height: 40px;
+                width: 40px * Theme.zoom;
+                height: 40px * Theme.zoom;
                 accessible-role: tab;
                 accessible-label: n.label + (n.unread > 0 ? ", " + n.unread + " unread" : "") + ", " + n.status;
                 property <bool> on: n.key == root.active && !root.settings-open;
@@ -36,24 +36,24 @@ export component Rail inherits Rectangle {
                 animate background, border-color { duration: Theme.fast; easing: ease-out; }
                 // The network's own mark, white on its tint.
                 Rectangle {
-                    width: 28px;
-                    height: 28px;
+                    width: 28px * Theme.zoom;
+                    height: 28px * Theme.zoom;
                     border-radius: min(Theme.radius, 14px);
                     background: n.tint;
                     accessible-role: none;
                     Image {
-                        width: 18px;
-                        height: 18px;
+                        width: 18px * Theme.zoom;
+                        height: 18px * Theme.zoom;
                         source: n.key == "whatsapp" ? @image-url("../../../assets/brands/whatsapp.svg") : @image-url("../../../assets/brands/teams.svg");
                         colorize: #ffffff;
                     }
                 }
                 // Attention needed (sign-in, error): a "!" mark, not a colour alone.
                 if n.tone == "danger" || n.tone == "warn": Rectangle {
-                    x: parent.width - 14px;
-                    y: -2px;
-                    width: 16px;
-                    height: 16px;
+                    x: parent.width - 14px * Theme.zoom;
+                    y: -2px * Theme.zoom;
+                    width: 16px * Theme.zoom;
+                    height: 16px * Theme.zoom;
                     border-radius: min(Theme.radius, 8px);
                     background: n.tone == "danger" ? Theme.danger : Theme.warn;
                     border-width: 2px;
@@ -61,18 +61,18 @@ export component Rail inherits Rectangle {
                     Text {
                         text: "!";
                         color: Theme.on-status;
-                        font-size: 10px;
+                        font-size: 10px * Theme.zoom;
                         font-weight: 700;
                     }
                 }
                 if n.unread > 0: Rectangle {
-                    x: parent.width - self.width + 6px;
-                    y: parent.height - 12px;
-                    width: rb.width + 4px;
-                    height: rb.height + 4px;
+                    x: parent.width - self.width + 6px * Theme.zoom;
+                    y: parent.height - 12px * Theme.zoom;
+                    width: rb.width + 4px * Theme.zoom;
+                    height: rb.height + 4px * Theme.zoom;
                     border-radius: min(Theme.radius + 2px, 10px);
                     background: Theme.rail;
-                    rb := CountBadge { x: 2px; y: 2px; count: n.unread; }
+                    rb := CountBadge { x: 2px * Theme.zoom; y: 2px * Theme.zoom; count: n.unread; }
                 }
                 t := TouchArea {
                     clicked => { root.picked(n.key); }
@@ -90,7 +90,7 @@ export component Rail inherits Rectangle {
             IconButton {
                 icon: "left";
                 label: "Hide networks";
-                size: 32px;
+                size: 32px * Theme.zoom;
                 clicked => { root.collapse(); }
             }
         }
@@ -99,7 +99,7 @@ export component Rail inherits Rectangle {
             IconButton {
                 icon: "sliders";
                 label: "Settings (F2)";
-                size: 32px;
+                size: 32px * Theme.zoom;
                 forced-hover: root.settings-open;
                 clicked => { root.settings(); }
             }
@@ -110,15 +110,15 @@ export component Rail inherits Rectangle {
         spacing: Theme.s2;
         alignment: start;
         for n in root.nets: Rectangle {
-            width: 16px;
-            height: 38px;
+            width: 16px * Theme.zoom;
+            height: 38px * Theme.zoom;
             accessible-role: tab;
             accessible-label: n.label + (n.unread > 0 ? ", " + n.unread + " unread" : "") + ", " + n.status;
             Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: 0px;
-                width: 4px;
-                height: 28px;
+                width: 4px * Theme.zoom;
+                height: 28px * Theme.zoom;
                 border-radius: 2px;
                 background: n.tint;
                 opacity: n.key == root.active && !root.settings-open ? 1 : 0.45;
@@ -126,9 +126,9 @@ export component Rail inherits Rectangle {
             }
             if n.unread > 0 || n.tone == "danger" || n.tone == "warn": Rectangle {
                 x: (parent.width - self.width) / 2;
-                y: 31px;
-                width: 6px;
-                height: 6px;
+                y: 31px * Theme.zoom;
+                width: 6px * Theme.zoom;
+                height: 6px * Theme.zoom;
                 border-radius: 3px;
                 background: n.tone == "danger" ? Theme.danger : n.tone == "warn" ? Theme.warn : Theme.text-dim;
             }
@@ -140,16 +140,16 @@ export component Rail inherits Rectangle {
     if root.thin: Rectangle {
         x: 0px;
         y: parent.height - self.height - Theme.s3;
-        width: 16px;
-        height: 28px;
+        width: 16px * Theme.zoom;
+        height: 28px * Theme.zoom;
         accessible-role: button;
         accessible-label: "Show networks";
         background: te.has-hover ? Theme.hover : transparent;
         animate background { duration: Theme.fast; easing: ease-out; }
         Icon {
             kind: "right";
-            width: 12px;
-            height: 12px;
+            width: 12px * Theme.zoom;
+            height: 12px * Theme.zoom;
             tint: te.has-hover ? Theme.text : Theme.text-dim;
         }
         te := TouchArea {
@@ -169,7 +169,7 @@ component ChatItem inherits Rectangle {
     callback picked();
     // The chat menu was asked for at this place in the window (right-click or "more").
     callback menu(length, length);
-    height: chat.section != "" ? 30px : 50px;
+    height: chat.section != "" ? 30px * Theme.zoom : 50px * Theme.zoom;
     if chat.section != "" && root.compact: Rectangle {
         accessible-role: text;
         accessible-label: chat.section;
@@ -203,22 +203,22 @@ component ChatItem inherits Rectangle {
                 tint: chat.tint;
                 photo: chat.photo;
                 has-photo: chat.has-photo;
-                size: 32px;
+                size: 32px * Theme.zoom;
             }
             if chat.unread > 0: Rectangle {
-                x: parent.width / 2 + 16px - self.width + 10px;
-                y: parent.height / 2 - 16px - 6px;
-                width: cb.width + 4px;
-                height: cb.height + 4px;
+                x: parent.width / 2 + 16px * Theme.zoom - self.width + 10px * Theme.zoom;
+                y: parent.height / 2 - 16px * Theme.zoom - 6px * Theme.zoom;
+                width: cb.width + 4px * Theme.zoom;
+                height: cb.height + 4px * Theme.zoom;
                 border-radius: min(Theme.radius + 2px, 10px);
                 background: Theme.sidebar;
-                cb := CountBadge { x: 2px; y: 2px; count: chat.unread; quiet: chat.muted; }
+                cb := CountBadge { x: 2px * Theme.zoom; y: 2px * Theme.zoom; count: chat.unread; quiet: chat.muted; }
             }
             if chat.mention: Rectangle {
-                x: parent.width / 2 + 16px - self.width + 10px;
-                y: parent.height / 2 + 16px - self.height + 6px;
-                width: 20px;
-                height: 20px;
+                x: parent.width / 2 + 16px * Theme.zoom - self.width + 10px * Theme.zoom;
+                y: parent.height / 2 + 16px * Theme.zoom - self.height + 6px * Theme.zoom;
+                width: 20px * Theme.zoom;
+                height: 20px * Theme.zoom;
                 border-radius: min(Theme.radius + 2px, 10px);
                 background: Theme.sidebar;
                 MentionBadge {}
@@ -227,18 +227,18 @@ component ChatItem inherits Rectangle {
         if !root.compact: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
-            spacing: 10px;
+            spacing: 10px * Theme.zoom;
             Avatar {
                 y: (parent.height - self.height) / 2;
                 initials: chat.initials;
                 tint: chat.tint;
                 photo: chat.photo;
                 has-photo: chat.has-photo;
-                size: 32px;
+                size: 32px * Theme.zoom;
             }
             VerticalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 2px * Theme.zoom;
                 HorizontalLayout {
                     spacing: Theme.s1;
                     Text {
@@ -250,7 +250,7 @@ component ChatItem inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     if chat.hidden: Text { text: "hidden"; font-size: Theme.fs-xs; color: Theme.text-faint; }
-                    if chat.muted: Icon { kind: "mute"; width: 12px; height: 12px; tint: Theme.text-faint; y: 2px; }
+                    if chat.muted: Icon { kind: "mute"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: Theme.text-faint; y: 2px * Theme.zoom; }
                     Text {
                         text: chat.time;
                         font-size: Theme.fs-xs;
@@ -284,13 +284,13 @@ component ChatItem inherits Rectangle {
         Rectangle {
             x: parent.width - self.width - Theme.s2;
             y: (parent.height - self.height) / 2;
-            width: 24px;
-            height: 24px;
+            width: 24px * Theme.zoom;
+            height: 24px * Theme.zoom;
             visible: (t.has-hover || more.hovered) && !root.compact;
             more := IconButton {
                 icon: "more";
                 label: "More actions for " + chat.title;
-                size: 24px;
+                size: 24px * Theme.zoom;
                 clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
             }
         }
@@ -316,7 +316,7 @@ export component Sidebar inherits Rectangle {
     callback key(string, bool, bool, bool) -> bool;
     callback keys-left();
     // The window sets the width: 72 px or less shows only the avatars, 0 hides the list.
-    property <bool> compact: root.width <= 100px;
+    property <bool> compact: root.width <= 100px * Theme.zoom;
     property <color> mark: root.net.tone == "ok" ? Theme.ok : root.net.tone == "warn" ? Theme.warn : root.net.tone == "danger" ? Theme.danger : Theme.text-faint;
     background: Theme.sidebar;
     init => { if (root.keys-on) { ks.focus(); } }
@@ -341,18 +341,18 @@ export component Sidebar inherits Rectangle {
         width: parent.width;
         height: parent.height;
         if root.compact: Rectangle {
-            height: 48px;
+            height: 48px * Theme.zoom;
             accessible-role: text;
             accessible-label: root.net.label + ", " + root.net.status;
             Rectangle {
-                width: 8px;
-                height: 8px;
+                width: 8px * Theme.zoom;
+                height: 8px * Theme.zoom;
                 border-radius: 4px;
                 background: root.mark;
             }
         }
         if !root.compact: HorizontalLayout {
-            height: 48px;
+            height: 48px * Theme.zoom;
             padding-left: Theme.s4;
             padding-right: Theme.s3;
             spacing: Theme.s2;
@@ -376,27 +376,27 @@ export component Sidebar inherits Rectangle {
             if root.can-search: IconButton {
                 icon: "search";
                 label: "Find a chat (Ctrl K)";
-                size: 30px;
+                size: 30px * Theme.zoom;
                 clicked => { root.find(); }
             }
-            if !root.can-search: Rectangle { width: 30px; height: 30px; }
+            if !root.can-search: Rectangle { width: 30px * Theme.zoom; height: 30px * Theme.zoom; }
         }
         if !root.compact: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
             padding-bottom: Theme.s2;
             Rectangle {
-                height: 30px;
+                height: 30px * Theme.zoom;
                 border-radius: Theme.radius;
                 background: Theme.field;
                 border-width: 1px;
                 border-color: Theme.border;
                 HorizontalLayout {
                     padding-left: Theme.s2;
-                    padding-right: 6px;
+                    padding-right: 6px * Theme.zoom;
                     spacing: Theme.s2;
                     opacity: root.can-search ? 1 : 0.5;
-                    Icon { kind: "search"; y: (parent.height - self.height) / 2; width: 14px; height: 14px; tint: Theme.text-faint; }
+                    Icon { kind: "search"; y: (parent.height - self.height) / 2; width: 14px * Theme.zoom; height: 14px * Theme.zoom; tint: Theme.text-faint; }
                     Text {
                         text: "Find a chat";
                         color: Theme.text-faint;

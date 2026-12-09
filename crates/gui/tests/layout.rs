@@ -1,7 +1,8 @@
 //! A layout check on the whole window, headless: nothing may be cut off by the window's edge or
 //! by another element. Scenes with the awkward content (long titles and names, one long word or
 //! address, wide emoji) and every overlay and settings page are laid out at the smallest window,
-//! at 1280x800 and at 1920x1080, at scale 1 and 1.5, each in both message layouts (the list and
+//! at 1280x800 and at 1920x1080, at scale 1 and 1.5, and at zoom 80 and 200 (the setting [gui]
+//! zoom; the smallest window at that zoom, and 1920x1080), each in both message layouts (the list and
 //! the bubbles), then again with the network column thin and with the chat list narrow (only
 //! the avatars), hidden, and at its widest, and every element that says what it is to a
 //! screen reader (text, buttons, rows, boxes, switches, sliders, pictures) is held to three rules:
@@ -378,6 +379,15 @@ fn pref_rows(page: &str) -> Vec<PrefRow> {
                 "System",
                 &["System", "On", "Off"],
                 "",
+            ),
+            pref(
+                "gui.zoom",
+                "Zoom",
+                "Text, spacing and controls. The keys are on the Keys page.",
+                "zoom",
+                "120",
+                &["80", "200"],
+                "INVALID - use 80 to 200 in steps of 10",
             ),
             colour_pref(
                 "gui.accent",
@@ -1134,23 +1144,28 @@ fn broken(win: &MainWindow, width: f32, height: f32, front: Option<&str>) -> Vec
         }
     };
     let in_front = |el: &El| !behind.contains(&el.key());
-    // What is seen of an element in a scrolling area is the part inside the area.
+    // What is seen of an element in a scrolling area is the part inside the area, and inside
+    // every scrolling area that holds that one (a strip of reactions in the message list).
     let seen = |el: &El| -> Option<El> {
-        let Some((a, _)) = areas
+        let mut out = el.clone();
+        for (a, _) in areas
             .iter()
-            .find(|(a, inside)| a.key() != el.key() && inside.contains(&el.key()))
-        else {
-            return Some(el.clone());
-        };
-        let (x, y) = (el.x.max(a.x), el.y.max(a.y));
-        let (r, b) = (el.right().min(a.right()), el.bottom().min(a.bottom()));
-        (r > x && b > y).then(|| El {
-            x,
-            y,
-            w: r - x,
-            h: b - y,
-            ..el.clone()
-        })
+            .filter(|(a, inside)| a.key() != el.key() && inside.contains(&el.key()))
+        {
+            let (x, y) = (out.x.max(a.x), out.y.max(a.y));
+            let (r, b) = (out.right().min(a.right()), out.bottom().min(a.bottom()));
+            if r <= x || b <= y {
+                return None;
+            }
+            out = El {
+                x,
+                y,
+                w: r - x,
+                h: b - y,
+                ..out
+            };
+        }
+        Some(out)
     };
     let pick = |want: &dyn Fn(AccessibleRole) -> bool| -> Vec<(ElementHandle, El)> {
         shown
@@ -1236,12 +1251,14 @@ fn run_scene(
     setup: fn(&MainWindow),
     size: (f32, f32),
     scale: f32,
+    zoom: f32,
     bubbles: bool,
     columns: Columns,
 ) -> Vec<String> {
     let (w, h) = size;
     let win = MainWindow::new().expect("a window");
     win.global::<Theme>().set_bubbles(bubbles);
+    win.global::<Theme>().set_zoom(zoom);
     win.set_rail_thin(columns.thin);
     win.set_list_width(columns.list);
     setup(&win);
@@ -1272,7 +1289,7 @@ fn run_scene(
     let found = broken(&win, w, h, front_of(name));
     if std::env::var_os("LAYOUT_TIME").is_some() {
         eprintln!(
-            "{name} @ {w}x{h} x{scale}: drew {drew:?}, measured {:?}, {} elements",
+            "{name} @ {w}x{h} x{scale} zoom {zoom}: drew {drew:?}, measured {:?}, {} elements",
             t.elapsed(),
             count_elements(&win)
         );
@@ -1281,7 +1298,7 @@ fn run_scene(
         .into_iter()
         .map(|m| {
             format!(
-                "[{name} {} {} @ {w:.0}x{h:.0} x{scale}] {m}",
+                "[{name} {} {} @ {w:.0}x{h:.0} x{scale} zoom {zoom}] {m}",
                 layout_name(bubbles),
                 columns.name
             )
@@ -1299,7 +1316,7 @@ fn layout_name(bubbles: bool) -> &'static str {
 
 /// Every scene at one size and scale, in both message layouts. The headless renderer keeps the buffer it first drew into,
 /// so each size and scale is a test of its own (its own thread, its own renderer).
-fn check_all(size: (f32, f32), scale: f32) {
+fn check_all(size: (f32, f32), scale: f32, zoom: f32) {
     let backend = i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions {
             mock_time: true,
@@ -1312,7 +1329,7 @@ fn check_all(size: (f32, f32), scale: f32) {
     for (name, setup) in scenes() {
         for bubbles in [false, true] {
             for columns in std::iter::once(DEFAULT_COLUMNS).chain(column_variants(size)) {
-                found.extend(run_scene(name, setup, size, scale, bubbles, columns));
+                found.extend(run_scene(name, setup, size, scale, zoom, bubbles, columns));
             }
         }
     }
@@ -1340,14 +1357,20 @@ fn check_all(size: (f32, f32), scale: f32) {
     );
 }
 
-/// The smallest size the check starts from is the one the window really refuses to go under.
+/// The smallest size the check starts from is the one the window really refuses to go under at
+/// zoom 100 (the zoom multiplies it, and the screen caps it).
 #[test]
 fn the_window_has_the_minimum_size_the_check_starts_from() {
     let ui = include_str!("../ui/app.slint");
     assert!(
-        ui.contains(&format!("min-width: {}px;", SIZES[0].0))
-            && ui.contains(&format!("min-height: {}px;", SIZES[0].1)),
-        "MainWindow's min-width and min-height are not {:?}",
+        ui.contains(&format!(
+            "min-width: min({}px * Theme.zoom, root.room-width);",
+            SIZES[0].0
+        )) && ui.contains(&format!(
+            "min-height: min({}px * Theme.zoom, root.room-height);",
+            SIZES[0].1
+        )),
+        "MainWindow's min-width and min-height are not {:?} times the zoom",
         SIZES[0]
     );
 }
@@ -1356,7 +1379,13 @@ macro_rules! at {
     ($name:ident, $size:expr, $scale:expr) => {
         #[test]
         fn $name() {
-            check_all($size, $scale);
+            check_all($size, $scale, 1.0);
+        }
+    };
+    ($name:ident, $size:expr, $scale:expr, zoom $zoom:expr) => {
+        #[test]
+        fn $name() {
+            check_all($size, $scale, $zoom);
         }
     };
 }
@@ -1376,6 +1405,27 @@ at!(
     nothing_is_cut_off_or_overlapped_at_1280x800_scaled_1_5,
     SIZES[1],
     1.5
+);
+// The zoom multiplies the smallest window (760x480 at zoom 100), so the smallest window at 200%
+// is 1520x960 and at 80% 608x384: a window below that is not one the app opens. A screen that
+// cannot show it caps the minimum, and then the content has no room it can be promised.
+at!(
+    nothing_is_cut_off_or_overlapped_at_the_smallest_window_zoomed_200,
+    (SIZES[0].0 * 2.0, SIZES[0].1 * 2.0),
+    1.0,
+    zoom 2.0
+);
+at!(
+    nothing_is_cut_off_or_overlapped_at_1920x1080_zoomed_200,
+    SIZES[2],
+    1.0,
+    zoom 2.0
+);
+at!(
+    nothing_is_cut_off_or_overlapped_at_the_smallest_window_zoomed_80,
+    (SIZES[0].0 * 0.8, SIZES[0].1 * 0.8),
+    1.0,
+    zoom 0.8
 );
 at!(nothing_is_cut_off_or_overlapped_at_1920x1080, SIZES[2], 1.0);
 at!(

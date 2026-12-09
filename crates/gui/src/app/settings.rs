@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chatcli_client::keymap::Action;
 use chatcli_core::config::{self, Config, TeamsField};
 use chatcli_core::model::{Command, Network, Status};
 use chatcli_core::settings::{self, SettingEdit, Settings};
@@ -156,6 +157,20 @@ impl GuiApp {
                 Vec::new()
             }
         }
+    }
+
+    /// A zoom key: one step, or back to 100%. The new zoom shows as a notice that fades.
+    pub(super) fn zoom_key(&mut self, action: Action) -> Out {
+        let value = match action {
+            Action::ZoomIn => "+",
+            Action::ZoomOut => "-",
+            _ => "reset",
+        };
+        let out = self.set_pref(Id::Zoom.key(), value);
+        let n = self.active;
+        let text = format!("Zoom {}%", self.settings.gui.zoom);
+        self.push_notice(n, &text, false);
+        out
     }
 
     /// The chat list was dragged or double-clicked to `px` wide: kept and written like any other

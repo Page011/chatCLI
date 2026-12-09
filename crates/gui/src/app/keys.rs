@@ -169,6 +169,9 @@ const PAGE: &[Section] = &[
                 "Search every saved message; Enter jumps to the chosen one",
             ),
             (Action::Settings, "Open or close settings"),
+            (Action::ZoomIn, "Zoom in (larger text and controls)"),
+            (Action::ZoomOut, "Zoom out"),
+            (Action::ZoomReset, "Zoom back to 100%"),
             (Action::Help, "This page"),
         ],
     ),
@@ -270,6 +273,9 @@ impl GuiApp {
             }
             Action::Search => self.find_open(),
             Action::CommandBar => self.switcher_show(),
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                return Some(self.zoom_key(action))
+            }
             _ => {
                 return match ctx {
                     // The sign-in panel: Enter there is the window's sign-in key.
@@ -281,6 +287,16 @@ impl GuiApp {
             }
         }
         Some(Vec::new())
+    }
+
+    /// A key of the window as a whole, which no pane took: Some when it is a zoom key. Zoom works
+    /// in every pane, the settings and the sign-in too.
+    pub fn window_key(&mut self, chord: KeyChord) -> Option<Out> {
+        let action = self
+            .keys
+            .lookup(Context::Panel, chord)
+            .filter(|a| matches!(a, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset))?;
+        Some(self.zoom_key(action))
     }
 
     /// The chats of `n` in list order, as the list shows them.
@@ -535,8 +551,12 @@ mod tests {
     /// A focused window, Teams online with every capability, chats a, b (2 unread) and c, and
     /// two messages held in a. Nothing open.
     fn app() -> GuiApp {
+        app_with(Settings::default())
+    }
+
+    fn app_with(settings: Settings) -> GuiApp {
         let mut a = GuiApp::new(
-            Arc::new(Settings::default()),
+            Arc::new(settings),
             Some(Store::open_in_memory().unwrap()),
             Arc::new(NoNotifier),
             T0,
@@ -796,6 +816,99 @@ mod tests {
         let (one, _) = refused_notice(&refused[..1]).expect("a notice");
         assert_eq!(one, refused[0].text());
         assert_eq!(refused_notice(&[]), None);
+    }
+
+    fn zoom(a: &GuiApp) -> u16 {
+        a.settings().gui.zoom
+    }
+
+    #[test]
+    fn the_zoom_keys_step_and_reset_in_every_pane() {
+        for ctx in [Context::List, Context::Composer] {
+            let mut a = app();
+            for (key, want) in [
+                ("ctrl++", 110),
+                ("ctrl+=", 120),
+                ("ctrl+-", 110),
+                ("ctrl+0", 100),
+                ("ctrl+-", 90),
+            ] {
+                press(&mut a, ctx, key).expect("taken");
+                assert_eq!(zoom(&a), want, "{ctx:?} {key}");
+            }
+        }
+        // A message is selected: the keys still reach the zoom.
+        let mut a = app();
+        press(&mut a, Context::List, "enter");
+        assert_eq!(a.selected(N), Some("m2"));
+        press(&mut a, Context::Select, "ctrl++").expect("taken");
+        assert_eq!(zoom(&a), 110);
+        assert_eq!(a.selected(N), Some("m2"), "the selection stays");
+        // A key no pane took (the settings page, the sign-in): the window's own handler.
+        let chord = |k: &str| parse_key(k).expect("key");
+        assert!(a.window_key(chord("ctrl+=")).is_some());
+        assert_eq!(zoom(&a), 120);
+        assert!(a.window_key(chord("ctrl+0")).is_some());
+        assert_eq!(zoom(&a), 100);
+        assert!(a.window_key(chord("j")).is_none(), "only the zoom keys");
+        assert!(a.window_key(chord("ctrl+k")).is_none());
+    }
+
+    #[test]
+    fn the_zoom_stops_at_80_and_200_and_a_key_says_where_it_is() {
+        let mut a = app();
+        for _ in 0..20 {
+            press(&mut a, Context::List, "ctrl++");
+        }
+        assert_eq!(zoom(&a), 200);
+        assert_eq!(a.notice().map(|n| n.text.as_str()), Some("Zoom 200%"));
+        for _ in 0..20 {
+            press(&mut a, Context::List, "ctrl+-");
+        }
+        assert_eq!(zoom(&a), 80);
+        press(&mut a, Context::List, "ctrl+0");
+        assert_eq!(a.notice().map(|n| n.text.as_str()), Some("Zoom 100%"));
+        press(&mut a, Context::List, "ctrl++");
+        let n = a.notice().expect("a notice");
+        assert_eq!((n.text.as_str(), n.is_error), ("Zoom 110%", false));
+    }
+
+    #[test]
+    fn the_zoom_keys_can_be_rebound_and_taken_away() {
+        let report = chatcli_core::settings::parse(
+            "[keys.common]
+\"alt+z\" = \"zoom_in\"
+\"ctrl+0\" = \"unbound\"
+",
+            std::path::Path::new("settings.toml"),
+        );
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        let mut a = app_with(report.settings);
+        press(&mut a, Context::List, "alt+z").expect("taken");
+        assert_eq!(zoom(&a), 110);
+        assert!(a.window_key(parse_key("alt+z").unwrap()).is_some());
+        assert_eq!(zoom(&a), 120);
+        // Ctrl+0 is unbound: nothing resets, and the window leaves the key alone.
+        assert_eq!(press(&mut a, Context::List, "ctrl+0"), None);
+        assert!(a.window_key(parse_key("ctrl+0").unwrap()).is_none());
+        assert_eq!(zoom(&a), 120);
+    }
+
+    #[test]
+    fn the_keys_page_lists_the_zoom_keys() {
+        let lines = app().key_lines();
+        let line = |what: &str| {
+            lines
+                .iter()
+                .find(|l| l.what == what)
+                .map(|l| l.keys.clone())
+        };
+        assert_eq!(
+            line("Zoom in (larger text and controls)").as_deref(),
+            Some("Ctrl++ / Ctrl+=")
+        );
+        assert_eq!(line("Zoom out").as_deref(), Some("Ctrl+-"));
+        assert_eq!(line("Zoom back to 100%").as_deref(), Some("Ctrl+0"));
     }
 
     #[test]

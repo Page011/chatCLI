@@ -9,8 +9,8 @@
 use chatcli_core::settings::{
     accent_rgb, accent_spelling, fill_spelling, GuiSettings, SettingEdit, SettingValue, Settings,
     CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN, CHAT_PATTERNS, DATE_ORDERS, GUI_ACCENTS,
-    GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS,
-    TIME_FORMATS,
+    GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, GUI_ZOOM_DEFAULT, GUI_ZOOM_MAX, GUI_ZOOM_MIN,
+    GUI_ZOOM_STEP, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS, TIME_FORMATS,
 };
 
 use crate::colours::{self, Rgb};
@@ -64,6 +64,7 @@ pub enum Id {
     Theme,
     Radius,
     Motion,
+    Zoom,
     Accent,
     BubbleOwn,
     BubbleOther,
@@ -89,10 +90,11 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 25] = [
+    pub const ALL: [Id; 26] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
+        Id::Zoom,
         Id::Accent,
         Id::BubbleOwn,
         Id::BubbleOther,
@@ -121,6 +123,7 @@ impl Id {
     pub fn key(self) -> &'static str {
         match self {
             Id::Theme => "gui.theme",
+            Id::Zoom => "gui.zoom",
             Id::Radius => "gui.radius",
             Id::Motion => "gui.motion",
             Id::Accent => "gui.accent",
@@ -171,6 +174,8 @@ pub enum Kind {
     Colour,
     /// A button: pressing it sends the id with the value "press".
     Action,
+    /// The zoom: a "-" button, the percent and a "+" button; the percent can be typed.
+    Zoom,
 }
 
 impl Kind {
@@ -182,6 +187,7 @@ impl Kind {
             Kind::Slider => "slider",
             Kind::Colour => "colour",
             Kind::Action => "action",
+            Kind::Zoom => "zoom",
         }
     }
 }
@@ -195,7 +201,8 @@ pub struct Row {
     pub kind: Kind,
     /// "on" / "off", the chosen label, or the number as text.
     pub value: String,
-    /// The labels of a Choice, in the order they are shown.
+    /// The labels of a Choice, in the order they are shown. A Zoom row has its least and its
+    /// most.
     pub options: Vec<&'static str>,
     /// The colours of a Colour row's presets, in the order of `options`.
     pub swatches: Vec<Rgb>,
@@ -205,6 +212,7 @@ pub const MSG_CACHE: &str = "INVALID - use a whole number from 1 to 100000";
 pub const MSG_DAYS: &str = "INVALID - use a whole number from 1 to 3650";
 pub const MSG_FILE: &str = "INVALID - use a whole number from 1 to 2048";
 pub const MSG_COLOUR: &str = "INVALID - use a colour like #4a53d0";
+pub const MSG_ZOOM: &str = "INVALID - use 80 to 200 in steps of 10";
 
 // Spelling in `settings.toml` and the label the window shows for it.
 const THEME_LABELS: [(&str, &str); 3] =
@@ -331,6 +339,15 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                     .find(|(_, m)| *m == s.gui.motion)
                     .map_or("system", |(n, _)| n),
             ),
+            Row {
+                id: Id::Zoom,
+                name: "Zoom",
+                note: "Text, spacing and controls. The keys are on the Keys page.",
+                kind: Kind::Zoom,
+                value: s.gui.zoom.to_string(),
+                options: vec!["80", "200"],
+                swatches: Vec::new(),
+            },
             Row {
                 id: Id::Accent,
                 name: "Accent",
@@ -567,6 +584,27 @@ fn whole(value: &str, low: u64, high: u64, message: &str) -> Result<u64, String>
         .ok_or_else(|| message.to_string())
 }
 
+/// The zoom after `value` from `now`: "+" and "-" are a step (not past the ends), "reset" is the
+/// default, anything else is a percent as typed (a trailing % is fine) that must be on a step.
+pub fn zoom_after(now: u16, value: &str) -> Result<u16, String> {
+    let v = value.trim();
+    let wanted = match v {
+        "+" => now.saturating_add(GUI_ZOOM_STEP),
+        "-" => now.saturating_sub(GUI_ZOOM_STEP),
+        "reset" => GUI_ZOOM_DEFAULT,
+        _ => v
+            .trim_end_matches('%')
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|z| {
+                (GUI_ZOOM_MIN..=GUI_ZOOM_MAX).contains(z) && z.is_multiple_of(GUI_ZOOM_STEP)
+            })
+            .ok_or(MSG_ZOOM)?,
+    };
+    Ok(wanted.clamp(GUI_ZOOM_MIN, GUI_ZOOM_MAX))
+}
+
 fn edit(table: &str, key: &str, v: SettingValue) -> Vec<SettingEdit> {
     vec![SettingEdit::set(table, key, v)]
 }
@@ -590,6 +628,11 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
                 .ok_or("INVALID - no such theme")?;
             n.gui.theme = theme;
             edit(table, key, theme.to_setting())
+        }
+        Id::Zoom => {
+            let z = zoom_after(s.gui.zoom, value)?;
+            n.gui.zoom = z;
+            edit(table, key, SettingValue::Int(i64::from(z)))
         }
         Id::Radius => {
             let r = whole(
@@ -1051,6 +1094,7 @@ mod tests {
                 Kind::Number | Kind::Slider => r.value.clone(),
                 Kind::Colour if !r.options.is_empty() => r.options[1].to_string(),
                 Kind::Colour => "#102030".to_string(),
+                Kind::Zoom => "150".to_string(),
                 // Reset writes one edit for each colour key (tested on its own).
                 Kind::Action => continue,
             };
@@ -1062,6 +1106,83 @@ mod tests {
                 (table, key)
             );
         }
+    }
+
+    fn zoom_row(s: &Settings) -> Row {
+        rows(Page::Appearance, s)
+            .into_iter()
+            .find(|r| r.id == Id::Zoom)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_zoom_row_shows_the_percent_and_its_ends_on_the_appearance_page() {
+        let mut s = Settings::default();
+        let r = zoom_row(&s);
+        assert_eq!((r.kind, r.value.as_str()), (Kind::Zoom, "100"));
+        assert_eq!(r.options, vec!["80", "200"]);
+        assert_eq!(r.kind.word(), "zoom");
+        assert_eq!(page_of(Id::Zoom), Page::Appearance);
+        s.gui.zoom = 130;
+        assert_eq!(zoom_row(&s).value, "130");
+    }
+
+    #[test]
+    fn the_minus_and_plus_buttons_step_by_ten_and_stop_at_the_ends() {
+        let mut s = Settings::default();
+        let (n, edits) = run(&s, Id::Zoom, "+");
+        assert_eq!(n.gui.zoom, 110);
+        assert_eq!(
+            edits,
+            vec![SettingEdit::set("gui", "zoom", SettingValue::Int(110))]
+        );
+        assert_eq!(run(&s, Id::Zoom, "-").0.gui.zoom, 90);
+        s.gui.zoom = 200;
+        assert_eq!(run(&s, Id::Zoom, "+").0, s, "nothing past 200");
+        s.gui.zoom = 80;
+        assert_eq!(run(&s, Id::Zoom, "-").0, s, "nothing under 80");
+        assert_eq!(run(&s, Id::Zoom, "+").0.gui.zoom, 90);
+    }
+
+    #[test]
+    fn a_typed_zoom_is_taken_when_it_is_a_step_from_80_to_200() {
+        let s = Settings::default();
+        for (typed, want) in [
+            ("150", 150),
+            (" 150 ", 150),
+            ("150%", 150),
+            ("80", 80),
+            ("200", 200),
+            ("100", 100),
+        ] {
+            assert_eq!(run(&s, Id::Zoom, typed).0.gui.zoom, want, "{typed:?}");
+        }
+        assert_eq!(
+            run(&s, Id::Zoom, "170").1,
+            vec![SettingEdit::set("gui", "zoom", SettingValue::Int(170))]
+        );
+    }
+
+    #[test]
+    fn a_zoom_that_is_out_of_range_or_not_a_number_is_refused_and_the_old_one_stays() {
+        let mut s = Settings::default();
+        s.gui.zoom = 120;
+        for bad in [
+            "70", "210", "0", "-100", "85", "12.5", "abc", "", "%", "1e2", "99999999",
+        ] {
+            assert_eq!(err(&s, Id::Zoom, bad), MSG_ZOOM, "{bad:?}");
+        }
+        assert_eq!(MSG_ZOOM, "INVALID - use 80 to 200 in steps of 10");
+        assert_eq!(s.gui.zoom, 120);
+    }
+
+    #[test]
+    fn reset_is_a_hundred() {
+        let mut s = Settings::default();
+        s.gui.zoom = 170;
+        assert_eq!(run(&s, Id::Zoom, "reset").0.gui.zoom, 100);
+        assert_eq!(zoom_after(170, "reset"), Ok(100));
+        assert_eq!(zoom_after(80, "-"), Ok(80));
     }
 
     #[test]

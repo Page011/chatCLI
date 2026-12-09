@@ -200,6 +200,9 @@ actions! {
     PrevMatch "prev_match" "select the next newer message in this chat matching the last search",
     CommandBar "command_bar" "open the command bar: commands and chats",
     Settings "settings" "open the settings screen",
+    ZoomIn "zoom_in" "make the window app's text and controls larger (window app only)",
+    ZoomOut "zoom_out" "make the window app's text and controls smaller (window app only)",
+    ZoomReset "zoom_reset" "put the window app's zoom back to 100% (window app only)",
 }
 
 impl Action {
@@ -215,6 +218,11 @@ impl Action {
             first.make_ascii_uppercase();
         }
         s
+    }
+
+    /// An action only the window app runs: the terminal's help and keys pages leave it out.
+    pub fn window_only(self) -> bool {
+        matches!(self, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset)
     }
 
     pub fn from_name(s: &str) -> Option<Action> {
@@ -536,6 +544,11 @@ const COMMON: &[Row] = &[
     (Context::Common, "f1", Action::Help),
     (Context::Common, "f2", Action::Settings),
     (Context::Common, "ctrl+f", Action::Search),
+    // The window app's zoom. Ctrl+= is the same key as Ctrl++ without Shift.
+    (Context::Common, "ctrl++", Action::ZoomIn),
+    (Context::Common, "ctrl+=", Action::ZoomIn),
+    (Context::Common, "ctrl+-", Action::ZoomOut),
+    (Context::Common, "ctrl+0", Action::ZoomReset),
     (Context::Common, ":", Action::CommandBar),
     (Context::Common, "/", Action::FilterStart),
     // Movement, accept and back: the chat list, message selection, lists and help.
@@ -654,7 +667,7 @@ pub fn common_applies(action: Action, ctx: Context) -> bool {
     match action {
         Quit => true,
         NextNetwork | PrevNetwork | GotoNetwork1 | GotoNetwork2 | Help | Settings | Search
-        | CommandBar => matches!(
+        | CommandBar | ZoomIn | ZoomOut | ZoomReset => matches!(
             ctx,
             C::Panel | C::List | C::Filter | C::Composer | C::Select
         ),
@@ -701,7 +714,7 @@ pub fn default_keys(ctx: Context, action: Action) -> Vec<KeyChord> {
 pub fn actions_for(ctx: Context, user: &KeySettings) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
     let mut add = |a: Action| {
-        if a != Action::Unbound && !out.contains(&a) {
+        if a != Action::Unbound && !a.window_only() && !out.contains(&a) {
             out.push(a);
         }
     };
@@ -913,7 +926,11 @@ impl Keymap {
                 Some(e) => e.1.push(key),
                 None => entries.push((a, vec![key])),
             };
-            for (_, k, a) in self.single.iter().filter(|e| e.0 == ctx) {
+            for (_, k, a) in self
+                .single
+                .iter()
+                .filter(|e| e.0 == ctx && !e.2.window_only())
+            {
                 add(*a, k.display());
             }
             for (_, k1, k2, a) in self.seq.iter().filter(|e| e.0 == ctx) {
@@ -1453,6 +1470,53 @@ mod tests {
         for (ctx, key, want) in table {
             assert_eq!(map.lookup(*ctx, k(key)), Some(*want), "{ctx:?} {key}");
         }
+    }
+
+    /// The window app's zoom keys: Ctrl++ and Ctrl+= zoom in, Ctrl+- out, Ctrl+0 back to 100%.
+    /// They work where the tabs do, and no other binding in any context takes the same key.
+    #[test]
+    fn the_zoom_keys_are_bound_in_the_panes_and_clash_with_nothing() {
+        use Action::*;
+        let map = Keymap::default();
+        let zoom = [
+            ("ctrl++", ZoomIn),
+            ("ctrl+=", ZoomIn),
+            ("ctrl+-", ZoomOut),
+            ("ctrl+0", ZoomReset),
+        ];
+        for (key, want) in zoom {
+            for ctx in [
+                Context::Panel,
+                Context::List,
+                Context::Filter,
+                Context::Composer,
+                Context::Select,
+            ] {
+                assert_eq!(map.lookup(ctx, k(key)), Some(want), "{ctx:?} {key}");
+            }
+            for ctx in [Context::Popup, Context::Confirm, Context::Help] {
+                assert_eq!(map.lookup(ctx, k(key)), None, "{ctx:?} {key}");
+            }
+            let owners: Vec<_> = map.single.iter().filter(|(_, c, _)| *c == k(key)).collect();
+            assert_eq!(owners.len(), 1, "{key} is bound once: {owners:?}");
+        }
+        assert_eq!(
+            map.keys_for(Context::Common, ZoomIn),
+            vec!["Ctrl++".to_string(), "Ctrl+=".to_string()]
+        );
+        // The same words the settings file reads.
+        for a in [ZoomIn, ZoomOut, ZoomReset] {
+            assert_eq!(Action::from_name(a.name()), Some(a));
+        }
+        // The terminal's help and keys pages do not list what only the window runs.
+        let user = KeySettings::default();
+        for ctx in Context::ALL {
+            assert!(actions_for(ctx, &user).iter().all(|a| !a.window_only()));
+        }
+        assert!(map
+            .help_sections()
+            .iter()
+            .all(|(_, lines)| lines.iter().all(|(a, _)| !a.window_only())));
     }
 
     /// Keys the redesign took away: quit and help are in `common` only, Tab no longer accepts,
@@ -2076,12 +2140,12 @@ mod tests {
             ],
             "a context with no keys of its own (they are all in common) has no section"
         );
-        // Every built-in action is listed.
+        // Every built-in action is listed, except the ones only the window app runs.
         let listed: Vec<Action> = sections
             .iter()
             .flat_map(|s| s.1.iter().map(|e| e.0))
             .collect();
-        for (_, _, a) in &map.single {
+        for (_, _, a) in map.single.iter().filter(|e| !e.2.window_only()) {
             assert!(listed.contains(a), "{a:?} missing from help");
         }
     }

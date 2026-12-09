@@ -45,9 +45,10 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 11] = [
+const GUI_KEYS: [&str; 12] = [
     "theme",
     "radius",
+    "zoom",
     "motion",
     "message_layout",
     "networks",
@@ -132,6 +133,11 @@ pub const CHAT_LIST_MIN: u16 = 220;
 pub const CHAT_LIST_MAX: u16 = 480;
 /// Corner radius of the window app, in pixels.
 pub const GUI_RADIUS_MAX: u8 = 10;
+/// Zoom of the window app, in percent: `GUI_ZOOM_MIN..=GUI_ZOOM_MAX` in steps of `GUI_ZOOM_STEP`.
+pub const GUI_ZOOM_MIN: u16 = 80;
+pub const GUI_ZOOM_MAX: u16 = 200;
+pub const GUI_ZOOM_STEP: u16 = 10;
+pub const GUI_ZOOM_DEFAULT: u16 = 100;
 pub const IMAGE_PROTOCOLS: [(&str, ImageProtocol); 6] = [
     ("auto", ImageProtocol::Auto),
     ("sixel", ImageProtocol::Sixel),
@@ -457,6 +463,9 @@ pub struct GuiSettings {
     pub theme: GuiTheme,
     /// 0..=`GUI_RADIUS_MAX` pixels: every corner in the window.
     pub radius: u8,
+    /// Percent, a multiple of `GUI_ZOOM_STEP` from `GUI_ZOOM_MIN` to `GUI_ZOOM_MAX`: the size of
+    /// the text and of the spacing and controls that go with it.
+    pub zoom: u16,
     pub motion: GuiMotion,
     pub message_layout: MessageLayout,
     pub networks: NetworkColumn,
@@ -477,6 +486,7 @@ impl Default for GuiSettings {
         GuiSettings {
             theme: GuiTheme::default(),
             radius: 2,
+            zoom: GUI_ZOOM_DEFAULT,
             motion: GuiMotion::default(),
             message_layout: MessageLayout::default(),
             networks: NetworkColumn::default(),
@@ -955,6 +965,7 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             0,
             u64::from(GUI_RADIUS_MAX),
         )? as u8,
+        zoom: zoom(t, d.zoom)?,
         motion: choice(t, "motion", d.motion, &GUI_MOTIONS)?,
         message_layout: choice(t, "message_layout", d.message_layout, &MESSAGE_LAYOUTS)?,
         networks: choice(t, "networks", d.networks, &NETWORK_COLUMNS)?,
@@ -978,6 +989,24 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
         chat_pattern: choice(t, "chat_pattern", d.chat_pattern, &CHAT_PATTERNS)?,
     })
 }
+
+/// The zoom key: a multiple of the step from the least to the most.
+fn zoom(t: &Table, default: u16) -> Result<u16, Bad> {
+    let n = number(
+        t,
+        "zoom",
+        u64::from(default),
+        u64::from(GUI_ZOOM_MIN),
+        u64::from(GUI_ZOOM_MAX),
+    )? as u16;
+    if !n.is_multiple_of(GUI_ZOOM_STEP) {
+        return Err(bad("zoom", ZOOM_HINT));
+    }
+    Ok(n)
+}
+
+/// What a refused zoom says it wants.
+pub const ZOOM_HINT: &str = "use 80 to 200 in steps of 10";
 
 /// A colour key: absent or empty is "none chosen".
 fn fill(t: &Table, key: &str) -> Result<String, Bad> {
@@ -1630,6 +1659,67 @@ download_images = false
             );
         }
         assert_eq!(load("[gui]\nradius = 0\n").settings.gui.radius, 0);
+    }
+
+    #[test]
+    fn gui_zoom_defaults_to_100_and_takes_steps_of_ten_from_80_to_200() {
+        assert_eq!(Settings::default().gui.zoom, 100);
+        assert_eq!(
+            load(
+                "[gui]
+"
+            )
+            .settings
+            .gui
+            .zoom,
+            100
+        );
+        for z in (80..=200).step_by(10) {
+            let r = load(&format!(
+                "[gui]
+zoom = {z}
+"
+            ));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.settings.gui.zoom, z);
+        }
+    }
+
+    #[test]
+    fn a_bad_zoom_is_one_error_and_the_gui_defaults() {
+        for bad in [
+            "zoom = 70",
+            "zoom = 210",
+            "zoom = 105",
+            "zoom = 0",
+            "zoom = -100",
+            "zoom = \"120\"",
+            "zoom = 120.5",
+            "zoom = true",
+        ] {
+            let r = load(&format!(
+                "[gui]
+radius = 4
+{bad}
+"
+            ));
+            let e = errors(&r);
+            assert_eq!(e.len(), 1, "{bad}: {:?}", r.problems);
+            assert_eq!(e[0].section, "gui");
+            assert_eq!(r.settings.gui, GuiSettings::default(), "{bad}");
+        }
+        assert_eq!(
+            errors(&load("[gui]
+zoom = 105
+"))[0].text(),
+            "settings.toml line 2: [gui] zoom: use 80 to 200 in steps of 10. Using the defaults for [gui]."
+        );
+        assert_eq!(
+            errors(&load("[gui]
+zoom = 250
+"))[0].text(),
+            "settings.toml line 2: [gui] zoom: use a whole number from 80 to 200. Using the defaults for [gui]."
+        );
     }
 
     #[test]

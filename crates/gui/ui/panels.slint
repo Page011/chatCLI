@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, ColourField, Entrance } from "parts.slint";
+import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, ColourField, ZoomField, Entrance } from "parts.slint";
 import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow } from "data.slint";
 import { RelaySetup } from "relay.slint";
 import { AboutSlint, ListView } from "std-widgets.slint";
@@ -22,7 +22,7 @@ export component SignIn inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 420px;
+                width: 420px * Theme.zoom;
                 border-radius: Theme.radius;
                 background: Theme.raised;
                 border-width: 1px;
@@ -32,7 +32,7 @@ export component SignIn inherits Rectangle {
                     spacing: Theme.s4;
                     HorizontalLayout {
                         spacing: Theme.s3;
-                        Avatar { initials: root.net.initials; tint: root.net.tint; size: 32px; }
+                        Avatar { initials: root.net.initials; tint: root.net.tint; size: 32px * Theme.zoom; }
                         VerticalLayout {
                             alignment: center;
                             Text {
@@ -54,8 +54,8 @@ export component SignIn inherits Rectangle {
                     if root.mode == "qr": HorizontalLayout {
                         alignment: center;
                         Rectangle {
-                            width: 224px;
-                            height: 224px;
+                            width: 224px * Theme.zoom;
+                            height: 224px * Theme.zoom;
                             border-radius: Theme.radius;
                             background: #ffffff;
                             Image {
@@ -75,7 +75,7 @@ export component SignIn inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     if root.whatsapp && root.mode != "waiting": VerticalLayout {
-                        spacing: 6px;
+                        spacing: 6px * Theme.zoom;
                         Text { text: "1   Open WhatsApp on your phone"; color: Theme.text-dim; font-size: Theme.fs-md; }
                         Text { text: "2   Linked devices (Android: menu, iPhone: Settings)"; color: Theme.text-dim; font-size: Theme.fs-md; }
                         Text { text: "3   Link a device, scan this code"; color: Theme.text-dim; font-size: Theme.fs-md; }
@@ -113,14 +113,14 @@ export component SignIn inherits Rectangle {
 component SettingLine inherits Rectangle {
     in property <string> name;
     in property <string> note;
-    property <bool> stacked: self.width < 480px;
+    property <bool> stacked: self.width < 480px * Theme.zoom;
     height: self.stacked ? head.preferred-height + Theme.s2 + ctl.preferred-height : max(head.preferred-height, ctl.preferred-height);
     head := VerticalLayout {
         x: 0px;
         y: root.stacked ? 0px : (root.height - self.height) / 2;
         width: root.stacked ? root.width : root.width - ctl.preferred-width - Theme.s4;
         height: self.preferred-height;
-        spacing: 2px;
+        spacing: 2px * Theme.zoom;
         Text { text: root.name; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; wrap: word-wrap; }
         if root.note != "": Text { text: root.note; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
     }
@@ -138,7 +138,7 @@ component SettingLine inherits Rectangle {
 component PrefLine inherits VerticalLayout {
     in property <PrefRow> r;
     callback changed(string, string);
-    spacing: 6px;
+    spacing: 6px * Theme.zoom;
     SettingLine {
         name: r.name;
         note: r.note;
@@ -166,8 +166,8 @@ component PrefLine inherits VerticalLayout {
             for c[i] in r.swatches: VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 22px;
-                    height: 22px;
+                    width: 22px * Theme.zoom;
+                    height: 22px * Theme.zoom;
                     background: c;
                     border-radius: Theme.radius;
                     border-width: r.options[i] == r.value ? 2px : 1px;
@@ -194,6 +194,14 @@ component PrefLine inherits VerticalLayout {
             label: r.value;
             clicked => { root.changed(r.id, "press"); }
         }
+        if r.kind == "zoom": ZoomField {
+            label: r.name;
+            value: r.value;
+            least: r.options[0].to-float();
+            most: r.options[1].to-float();
+            invalid: r.error != "";
+            committed(v) => { root.changed(r.id, v); }
+        }
         if r.kind == "number": NumberField {
             label: r.name;
             value: r.value;
@@ -202,8 +210,8 @@ component PrefLine inherits VerticalLayout {
         }
     }
     if r.error != "": HorizontalLayout {
-        spacing: 6px;
-        Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
+        spacing: 6px * Theme.zoom;
+        Icon { kind: "alert"; width: 13px * Theme.zoom; height: 13px * Theme.zoom; y: 1px; tint: Theme.danger-text; }
         Text { text: r.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; horizontal-alignment: right; }
     }
 }
@@ -240,8 +248,8 @@ component ColourSample inherits VerticalLayout {
                     border-radius: Theme.radius;
                     HorizontalLayout {
                         padding: Theme.s3;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
+                        padding-top: 6px * Theme.zoom;
+                        padding-bottom: 6px * Theme.zoom;
                         spacing: Theme.s3;
                         Text { text: "Their message"; font-size: Theme.fs-body; color: Theme.bubble-other-ink.text; vertical-alignment: center; }
                         Text { text: "12:04"; font-size: Theme.fs-xs; color: Theme.bubble-other-ink.faint; vertical-alignment: center; }
@@ -257,8 +265,8 @@ component ColourSample inherits VerticalLayout {
                     border-radius: Theme.radius;
                     HorizontalLayout {
                         padding: Theme.s3;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
+                        padding-top: 6px * Theme.zoom;
+                        padding-bottom: 6px * Theme.zoom;
                         spacing: Theme.s3;
                         Text { text: "My message with a link"; font-size: Theme.fs-body; color: Theme.bubble-own-ink.link; vertical-alignment: center; }
                         Text { text: "12:05"; font-size: Theme.fs-xs; color: Theme.bubble-own-ink.faint; vertical-alignment: center; }
@@ -270,7 +278,7 @@ component ColourSample inherits VerticalLayout {
     HorizontalLayout {
         spacing: Theme.s2;
         alignment: start;
-        Icon { kind: "check"; width: 14px; height: 14px; y: 1px; tint: Theme.ok; }
+        Icon { kind: "check"; width: 14px * Theme.zoom; height: 14px * Theme.zoom; y: 1px; tint: Theme.ok; }
         Text { text: root.note; font-size: Theme.fs-sm; color: Theme.text-dim; vertical-alignment: center; }
     }
 }
@@ -331,12 +339,12 @@ export component Settings inherits Rectangle {
                 spacing: 1px;
                 alignment: start;
                 HorizontalLayout {
-                    height: 40px;
+                    height: 40px * Theme.zoom;
                     padding-left: Theme.s2;
                     Text { text: "Settings"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; vertical-alignment: center; }
                 }
                 for s in ["Appearance", "Layout", "Notifications", "Media", "Teams", "WhatsApp", "Keys", "About"]: Rectangle {
-                    height: 30px;
+                    height: 30px * Theme.zoom;
                     border-radius: Theme.radius;
                     background: s == root.page ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
                     border-width: 1px;
@@ -367,12 +375,12 @@ export component Settings inherits Rectangle {
                 y: 0px;
                 // Setting rows and boxes stay near their labels; the key list and the About lines
                 // are long and keep the wide page.
-                width: min(fl.width, root.page == "Keys" || root.page == "About" ? 800px : 560px);
+                width: min(fl.width, root.page == "Keys" || root.page == "About" ? 800px * Theme.zoom : 560px * Theme.zoom);
                 height: max(fl.height, self.preferred-height);
-                padding-left: 40px;
-                padding-right: 40px;
-                padding-top: 28px;
-                padding-bottom: 28px;
+                padding-left: 40px * Theme.zoom;
+                padding-right: 40px * Theme.zoom;
+                padding-top: 28px * Theme.zoom;
+                padding-bottom: 28px * Theme.zoom;
                 spacing: Theme.s6;
                 alignment: start;
                 PageHead {
@@ -451,30 +459,30 @@ export component Settings inherits Rectangle {
                     }
                 }
                 if root.page == "Keys": VerticalLayout {
-                    spacing: 6px;
+                    spacing: 6px * Theme.zoom;
                     for k in root.key-lines: HorizontalLayout {
                         spacing: Theme.s4;
-                        min-height: 24px;
+                        min-height: 24px * Theme.zoom;
                         padding-top: k.keys == "" ? Theme.s3 : 0px;
                         if k.keys == "": Text { text: k.what; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; vertical-alignment: center; }
                         // A long list of keys widens its column up to 240 px, then wraps inside
                         // its box: the words beside it always keep their room.
                         if k.keys != "": Rectangle {
-                            width: min(max(160px, kt.preferred-width + 10px), 240px);
+                            width: min(max(160px * Theme.zoom, kt.preferred-width + 10px * Theme.zoom), 240px * Theme.zoom);
                             HorizontalLayout {
                                 alignment: start;
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
-                                        width: min(kt.preferred-width + 10px, 240px);
-                                        height: max(18px, kt.preferred-height + 4px);
+                                        width: min(kt.preferred-width + 10px * Theme.zoom, 240px * Theme.zoom);
+                                        height: max(18px * Theme.zoom, kt.preferred-height + 4px * Theme.zoom);
                                         border-radius: Theme.radius;
                                         border-width: 1px;
                                         border-color: Theme.border;
                                         background: Theme.hover;
                                         kt := Text {
-                                            x: 5px;
-                                            width: parent.width - 10px;
+                                            x: 5px * Theme.zoom;
+                                            width: parent.width - 10px * Theme.zoom;
                                             text: k.keys;
                                             wrap: word-wrap;
                                             font-size: Theme.fs-xs;
@@ -495,7 +503,7 @@ export component Settings inherits Rectangle {
                         alignment: start;
                         Image {
                             source: Theme.dark ? @image-url("../../../assets/icon/logo.svg") : @image-url("../../../assets/icon/logo-dark-text.svg");
-                            height: 32px;
+                            height: 32px * Theme.zoom;
                             width: self.height * self.source.width / self.source.height;
                             accessible-role: image;
                             accessible-label: "chatcli";
@@ -503,7 +511,7 @@ export component Settings inherits Rectangle {
                     }
                     for l in root.about: HorizontalLayout {
                         spacing: Theme.s4;
-                        Text { text: l.label; width: 120px; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
+                        Text { text: l.label; width: 120px * Theme.zoom; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
                         Text { text: l.value; font-size: Theme.fs-md; color: Theme.text-dim; wrap: word-wrap; horizontal-stretch: 1; }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
@@ -532,23 +540,23 @@ export component Switcher inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px + (appear.shown ? 0px : 6px);
+        y: 64px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
-        width: min(560px, parent.width - 32px);
-        height: min(col.preferred-height, parent.height - 80px);
+        width: min(560px * Theme.zoom, parent.width - 32px * Theme.zoom);
+        height: min(col.preferred-height, parent.height - 80px * Theme.zoom);
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 20px;
+        drop-shadow-blur: 20px * Theme.zoom;
         drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-offset-y: 8px * Theme.zoom;
         accessible-role: groupbox;
         accessible-label: "Quick switcher";
         TouchArea {}
         col := VerticalLayout {
             HorizontalLayout {
-                height: 48px;
+                height: 48px * Theme.zoom;
                 padding-left: Theme.s4;
                 padding-right: Theme.s3;
                 spacing: Theme.s3;
@@ -586,7 +594,7 @@ export component Switcher inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             if root.rows.length == 0: Text {
-                height: 52px;
+                height: 52px * Theme.zoom;
                 text: "Nothing matches.";
                 font-size: Theme.fs-md;
                 color: Theme.text-faint;
@@ -594,11 +602,11 @@ export component Switcher inherits Rectangle {
                 vertical-alignment: center;
             }
             if root.rows.length > 0: ListView {
-                preferred-height: min(root.rows.length * 37px + 12px, 420px);
+                preferred-height: min(root.rows.length * 37px * Theme.zoom + 12px * Theme.zoom, 420px * Theme.zoom);
                 for r in root.rows: Rectangle {
-                    height: r.kind == "heading" ? 28px : 36px;
+                    height: r.kind == "heading" ? 28px * Theme.zoom : 36px * Theme.zoom;
                     if r.kind == "heading": Text {
-                        x: 16px;
+                        x: 16px * Theme.zoom;
                         text: r.title;
                         font-size: Theme.fs-sm;
                         font-weight: 500;
@@ -606,8 +614,8 @@ export component Switcher inherits Rectangle {
                         vertical-alignment: center;
                     }
                     if r.kind != "heading": Rectangle {
-                        x: 6px;
-                        width: parent.width - 12px;
+                        x: 6px * Theme.zoom;
+                        width: parent.width - 12px * Theme.zoom;
                         border-radius: Theme.radius;
                         background: r.selected ? Theme.selected : rt.has-hover ? Theme.hover : transparent;
                         border-width: 1px;
@@ -619,13 +627,13 @@ export component Switcher inherits Rectangle {
                         HorizontalLayout {
                             padding-left: Theme.s2;
                             padding-right: Theme.s2;
-                            spacing: 10px;
-                            if r.kind == "chat": Avatar { y: (parent.height - self.height) / 2; initials: r.initials; tint: r.tint; photo: r.photo; has-photo: r.has-photo; size: 24px; }
+                            spacing: 10px * Theme.zoom;
+                            if r.kind == "chat": Avatar { y: (parent.height - self.height) / 2; initials: r.initials; tint: r.tint; photo: r.photo; has-photo: r.has-photo; size: 24px * Theme.zoom; }
                             // A command is a ">" in a tile, as in a command palette.
                             if r.kind == "command": Rectangle {
                                 y: (parent.height - self.height) / 2;
-                                width: 24px;
-                                height: 24px;
+                                width: 24px * Theme.zoom;
+                                height: 24px * Theme.zoom;
                                 border-radius: Theme.radius;
                                 background: Theme.hover;
                                 border-width: 1px;
@@ -658,7 +666,7 @@ export component Switcher inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout {
-                height: 32px;
+                height: 32px * Theme.zoom;
                 padding-left: Theme.s4;
                 spacing: Theme.s5;
                 alignment: start;
@@ -682,7 +690,7 @@ export component EmojiPicker inherits Rectangle {
     callback chosen();
     callback pick(int);
     callback close();
-    property <length> cell: 38px;
+    property <length> cell: 38px * Theme.zoom;
     background: #00000080;
     appear := Entrance {}
     opacity: appear.shown ? 1 : 0;
@@ -690,23 +698,23 @@ export component EmojiPicker inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px + (appear.shown ? 0px : 6px);
+        y: 64px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
-        width: min(8 * root.cell + 2 * Theme.s3, parent.width - 32px);
-        height: min(col.preferred-height, parent.height - 80px);
+        width: min(8 * root.cell + 2 * Theme.s3, parent.width - 32px * Theme.zoom);
+        height: min(col.preferred-height, parent.height - 80px * Theme.zoom);
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 20px;
+        drop-shadow-blur: 20px * Theme.zoom;
         drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-offset-y: 8px * Theme.zoom;
         accessible-role: groupbox;
         accessible-label: "React with an emoji";
         TouchArea {}
         col := VerticalLayout {
             HorizontalLayout {
-                height: 44px;
+                height: 44px * Theme.zoom;
                 padding-left: Theme.s3;
                 padding-right: Theme.s3;
                 spacing: Theme.s2;
@@ -768,12 +776,12 @@ export component EmojiPicker inherits Rectangle {
                         animate background, border-color { duration: Theme.fast; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: e.name;
-                        Text { text: e.emoji; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: e.emoji; font-size: 20px * Theme.zoom; horizontal-alignment: center; vertical-alignment: center; }
                         et := TouchArea { clicked => { root.pick(e.index); } }
                     }
                 }
                 Text { text: root.rest-heading; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
-                if root.rest.length == 0: Text { text: "No emoji match."; font-size: Theme.fs-md; color: Theme.text-faint; height: 30px; }
+                if root.rest.length == 0: Text { text: "No emoji match."; font-size: Theme.fs-md; color: Theme.text-faint; height: 30px * Theme.zoom; }
                 if root.rest.length > 0: Rectangle {
                     height: ceil(root.rest.length / 8) * root.cell;
                     for e[i] in root.rest: Rectangle {
@@ -788,7 +796,7 @@ export component EmojiPicker inherits Rectangle {
                         animate background, border-color { duration: Theme.fast; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: e.name;
-                        Text { text: e.emoji; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: e.emoji; font-size: 20px * Theme.zoom; horizontal-alignment: center; vertical-alignment: center; }
                         et2 := TouchArea { clicked => { root.pick(e.index); } }
                     }
                 }
@@ -796,7 +804,7 @@ export component EmojiPicker inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout {
-                height: 32px;
+                height: 32px * Theme.zoom;
                 padding-left: Theme.s4;
                 spacing: Theme.s5;
                 alignment: start;
@@ -821,17 +829,17 @@ export component PromptDialog inherits Rectangle {
     TouchArea { clicked => { root.rejected(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 120px + (appear.shown ? 0px : 6px);
+        y: 120px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
-        width: min(440px, parent.width - 32px);
+        width: min(440px * Theme.zoom, parent.width - 32px * Theme.zoom);
         height: dl.preferred-height;
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 20px;
+        drop-shadow-blur: 20px * Theme.zoom;
         drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-offset-y: 8px * Theme.zoom;
         accessible-role: groupbox;
         accessible-label: root.title;
         TouchArea {}
@@ -879,18 +887,18 @@ export component ChatMenu inherits Rectangle {
         }
     }
     Rectangle {
-        x: max(8px, min(root.at-x, parent.width - self.width - 8px));
-        y: max(8px, min(root.at-y, parent.height - self.height - 8px)) + (appear.shown ? 0px : 4px);
+        x: max(8px * Theme.zoom, min(root.at-x, parent.width - self.width - 8px * Theme.zoom));
+        y: max(8px * Theme.zoom, min(root.at-y, parent.height - self.height - 8px * Theme.zoom)) + (appear.shown ? 0px : 4px * Theme.zoom);
         animate y { duration: Theme.fast; easing: ease-out; }
-        width: 180px;
+        width: 180px * Theme.zoom;
         height: ml.preferred-height;
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 14px;
+        drop-shadow-blur: 14px * Theme.zoom;
         drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 4px;
+        drop-shadow-offset-y: 4px * Theme.zoom;
         accessible-role: groupbox;
         accessible-label: root.label;
         TouchArea {}
@@ -904,10 +912,10 @@ export component ChatMenu inherits Rectangle {
                 reject
             }
             ml := VerticalLayout {
-                padding: 4px;
+                padding: 4px * Theme.zoom;
                 spacing: 1px;
                 for r[i] in root.rows: Rectangle {
-                    height: 30px;
+                    height: 30px * Theme.zoom;
                     border-radius: Theme.radius;
                     background: i == root.sel ? Theme.selected : mt.has-hover ? Theme.hover : transparent;
                     border-width: 1px;
@@ -932,7 +940,7 @@ export component MembersPanel inherits Rectangle {
     in property <[MemberRow]> rows;
     callback close();
     appear := Entrance {}
-    width: appear.shown ? 240px : 0px;
+    width: appear.shown ? 240px * Theme.zoom : 0px;
     animate width { duration: Theme.normal; easing: ease-out; }
     clip: true;
     background: Theme.sidebar;
@@ -942,16 +950,16 @@ export component MembersPanel inherits Rectangle {
     // The contents keep their own width while the panel opens, so nothing re-wraps on the way.
     VerticalLayout {
         x: 0px;
-        width: 240px;
+        width: 240px * Theme.zoom;
         Rectangle {
-            height: 48px;
+            height: 48px * Theme.zoom;
             HorizontalLayout {
                 padding-left: Theme.s4;
                 padding-right: Theme.s2;
                 spacing: Theme.s2;
                 Text { text: "Members"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text; vertical-alignment: center; }
                 Text { text: root.state == "ready" ? root.count : ""; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close members"; size: 28px; clicked => { root.close(); } } }
+                VerticalLayout { alignment: center; IconButton { icon: "close"; label: "Close members"; size: 28px * Theme.zoom; clicked => { root.close(); } } }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
         }
@@ -970,14 +978,14 @@ export component MembersPanel inherits Rectangle {
         if root.state == "ready": ListView {
             vertical-stretch: 1;
             for m in root.rows: Rectangle {
-                height: 36px;
+                height: 36px * Theme.zoom;
                 accessible-role: list-item;
                 accessible-label: m.name + (m.you ? ", you" : "");
                 HorizontalLayout {
                     padding-left: Theme.s4;
                     padding-right: Theme.s3;
-                    spacing: 10px;
-                    Avatar { y: (parent.height - self.height) / 2; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 26px; }
+                    spacing: 10px * Theme.zoom;
+                    Avatar { y: (parent.height - self.height) / 2; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 26px * Theme.zoom; }
                     Text { text: m.name; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     if m.you: Text { text: "You"; font-size: Theme.fs-xs; font-weight: 600; color: Theme.text-dim; vertical-alignment: center; }
                 }
@@ -1005,23 +1013,23 @@ export component FindPanel inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px + (appear.shown ? 0px : 6px);
+        y: 64px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
-        width: min(640px, parent.width - 32px);
-        height: min(col.preferred-height, parent.height - 80px);
+        width: min(640px * Theme.zoom, parent.width - 32px * Theme.zoom);
+        height: min(col.preferred-height, parent.height - 80px * Theme.zoom);
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 20px;
+        drop-shadow-blur: 20px * Theme.zoom;
         drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-offset-y: 8px * Theme.zoom;
         accessible-role: groupbox;
         accessible-label: "Search messages";
         TouchArea {}
         col := VerticalLayout {
             HorizontalLayout {
-                height: 48px;
+                height: 48px * Theme.zoom;
                 padding-left: Theme.s4;
                 padding-right: Theme.s3;
                 spacing: Theme.s3;
@@ -1059,13 +1067,13 @@ export component FindPanel inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout {
-                height: 36px;
+                height: 36px * Theme.zoom;
                 padding-left: Theme.s4;
                 padding-right: Theme.s4;
                 spacing: Theme.s2;
                 accessible-role: text;
                 accessible-label: root.note;
-                if root.state == "error": Icon { kind: "alert"; width: 14px; height: 14px; y: 11px; tint: Theme.danger-text; }
+                if root.state == "error": Icon { kind: "alert"; width: 14px * Theme.zoom; height: 14px * Theme.zoom; y: 11px * Theme.zoom; tint: Theme.danger-text; }
                 Text {
                     min-width: 0px;
                     horizontal-stretch: 1;
@@ -1078,12 +1086,12 @@ export component FindPanel inherits Rectangle {
                 }
             }
             if root.rows.length > 0: ListView {
-                preferred-height: min(root.rows.length * 58px, 406px);
+                preferred-height: min(root.rows.length * 58px * Theme.zoom, 406px * Theme.zoom);
                 for r in root.rows: Rectangle {
-                    height: 58px;
+                    height: 58px * Theme.zoom;
                     Rectangle {
-                        x: 6px;
-                        width: parent.width - 12px;
+                        x: 6px * Theme.zoom;
+                        width: parent.width - 12px * Theme.zoom;
                         border-radius: Theme.radius;
                         background: r.selected ? Theme.selected : ft.has-hover ? Theme.hover : transparent;
                         border-width: 1px;
@@ -1096,9 +1104,9 @@ export component FindPanel inherits Rectangle {
                         VerticalLayout {
                             padding-left: Theme.s3;
                             padding-right: Theme.s3;
-                            padding-top: 7px;
-                            padding-bottom: 5px;
-                            spacing: 3px;
+                            padding-top: 7px * Theme.zoom;
+                            padding-bottom: 5px * Theme.zoom;
+                            spacing: 3px * Theme.zoom;
                             HorizontalLayout {
                                 spacing: Theme.s2;
                                 Text { text: r.chat; font-size: Theme.fs-md; font-weight: 600; color: Theme.text; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
@@ -1107,7 +1115,7 @@ export component FindPanel inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: Theme.s2;
-                                Text { text: r.sender + ":"; font-size: Theme.fs-md; font-weight: 500; color: Theme.text-dim; vertical-alignment: top; overflow: elide; max-width: 200px; min-width: 0px; }
+                                Text { text: r.sender + ":"; font-size: Theme.fs-md; font-weight: 500; color: Theme.text-dim; vertical-alignment: top; overflow: elide; max-width: 200px * Theme.zoom; min-width: 0px; }
                                 Rectangle {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
@@ -1128,7 +1136,7 @@ export component FindPanel inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout {
-                height: 32px;
+                height: 32px * Theme.zoom;
                 padding-left: Theme.s4;
                 spacing: Theme.s5;
                 alignment: start;

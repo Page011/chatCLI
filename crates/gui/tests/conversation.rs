@@ -969,6 +969,118 @@ fn a_jump_to_the_newest_message_shows_it() {
     jump_shows(299);
 }
 
+// ---- the zoom ----
+
+/// The top and bottom of the message list on screen (the biggest scrolling area: the message
+/// box has a small one of its own).
+fn list_span(h: &Harness) -> (f32, f32) {
+    let area = ElementQuery::from_root(h)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.type_name().is_some_and(|t| t == "Flickable"))
+        .max_by(|a, b| {
+            let (a, b) = (a.size(), b.size());
+            (a.width * a.height).total_cmp(&(b.width * b.height))
+        })
+        .expect("the message list");
+    let (p, z) = (area.absolute_position(), area.size());
+    (p.y, p.y + z.height)
+}
+
+/// The top and bottom of the row of `name` on screen; None when it is not drawn.
+fn row_span(h: &Harness, name: &str) -> Option<(f32, f32)> {
+    let label = format!("{name}, 10:00");
+    ElementQuery::from_root(h)
+        .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+        .find_all()
+        .into_iter()
+        .find(|e| {
+            e.accessible_label()
+                .is_some_and(|l| l == label || l.starts_with(&format!("{label},")))
+        })
+        .map(|e| {
+            (
+                e.absolute_position().y,
+                e.absolute_position().y + e.size().height,
+            )
+        })
+}
+
+/// A message in the middle of the view is selected, then the zoom goes through `zooms` one after
+/// the other: after each the row is wholly inside the list.
+fn zoom_keeps_the_selected_row_in_view(zooms: &[f32]) {
+    let model = Rc::new(VecModel::from(rows(0..120)));
+    let h = start(model.clone());
+    h.set_pin_token(1);
+    settle(&h);
+    for _ in 0..8 {
+        scroll(&h, 200.0);
+    }
+    let (top, bottom) = list_span(&h);
+    let middle = (top + bottom) / 2.0;
+    let want = (0..120)
+        .filter_map(|i| row_span(&h, &format!("m{i:03}")).map(|s| (i, s)))
+        .min_by(|a, b| {
+            let (da, db) = (
+                (a.1 .0 + a.1 .1) / 2.0 - middle,
+                (b.1 .0 + b.1 .1) / 2.0 - middle,
+            );
+            da.abs().total_cmp(&db.abs())
+        })
+        .map(|(i, _)| i)
+        .expect("a row in view");
+    let mut r = model.row_data(want).unwrap();
+    r.selected = true;
+    model.set_row_data(want, r);
+    h.set_select_rows(120);
+    h.set_select_row(i32::try_from(want).unwrap());
+    h.set_select_dir(1);
+    h.set_selected(format!("m{want:03}").into());
+    settle(&h);
+    let name = format!("m{want:03}");
+    for z in zooms {
+        h.global::<Theme>().set_zoom(*z);
+        for _ in 0..20 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            settle(&h);
+        }
+        let (top, bottom) = list_span(&h);
+        let (y0, y1) = row_span(&h, &name).unwrap_or((-1.0, -1.0));
+        assert!(
+            y0 >= top - 0.5 && y1 <= bottom + 0.5,
+            "zoom {z}: {name} is at {y0}..{y1}, the list shows {top}..{bottom}"
+        );
+    }
+}
+
+#[test]
+fn a_zoom_change_keeps_the_selected_message_in_view() {
+    zoom_keeps_the_selected_row_in_view(&[2.0, 0.8, 1.5, 1.0]);
+}
+
+#[test]
+fn a_zoom_change_keeps_the_selected_bubble_in_view() {
+    bubbles();
+    zoom_keeps_the_selected_row_in_view(&[2.0, 0.8, 1.5, 1.0]);
+}
+
+#[test]
+fn a_zoom_change_keeps_following_the_newest_message() {
+    let model = Rc::new(VecModel::from(rows(0..60)));
+    let h = start(model);
+    h.set_pin_token(1);
+    settle(&h);
+    assert!(h.get_at_bottom());
+    for z in [2.0, 0.8, 1.0] {
+        h.global::<Theme>().set_zoom(z);
+        motion(&h);
+        assert!(
+            h.get_at_bottom(),
+            "zoom {z}: the newest message is not at the bottom"
+        );
+    }
+}
+
 // ---- the same pane in the bubble layout ----
 
 /// The same checks as above, with the pane in the bubble layout.

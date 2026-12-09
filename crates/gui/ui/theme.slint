@@ -30,6 +30,11 @@ export global Theme {
     // The message layout: false is the list, true is the bubbles (the setting [gui]
     // message_layout; Rust sets it).
     in-out property <bool> bubbles: false;
+    // The zoom as a factor (the setting [gui] zoom, 80 to 200 percent, over 100; Rust sets it).
+    // Every size that carries or sits beside text multiplies by it: the type scale, the spacing
+    // scale, controls, rows, avatars, icons and widths. Not the 1 px borders, not the corner
+    // radius, and not pictures, which keep their own size.
+    in-out property <float> zoom: 1;
 
     // Surfaces, back to front.
     out property <color> app: dark ? #08090a : #efeff1;
@@ -138,19 +143,19 @@ export global Theme {
     out property <duration> fast: motion-on ? 100ms : 0ms;
     out property <duration> normal: motion-on ? 150ms : 0ms;
 
-    // Type scale.
-    out property <length> fs-xs: 11px;
-    out property <length> fs-sm: 12px;
-    out property <length> fs-md: 13px;
-    out property <length> fs-body: 14px;
-    out property <length> fs-xl: 18px;
+    // Type scale, times the zoom.
+    out property <length> fs-xs: 11px * zoom;
+    out property <length> fs-sm: 12px * zoom;
+    out property <length> fs-md: 13px * zoom;
+    out property <length> fs-body: 14px * zoom;
+    out property <length> fs-xl: 18px * zoom;
 
-    // Spacing (4 px grid), fixed widths.
-    out property <length> s1: 4px;
-    out property <length> s2: 8px;
-    out property <length> s3: 12px;
-    out property <length> s4: 16px;
-    out property <length> s5: 20px;
-    out property <length> s6: 24px;
-    out property <length> sidebar-width: 280px;
+    // Spacing (4 px grid) and fixed widths, times the zoom.
+    out property <length> s1: 4px * zoom;
+    out property <length> s2: 8px * zoom;
+    out property <length> s3: 12px * zoom;
+    out property <length> s4: 16px * zoom;
+    out property <length> s5: 20px * zoom;
+    out property <length> s6: 24px * zoom;
+    out property <length> sidebar-width: 280px * zoom;
 }

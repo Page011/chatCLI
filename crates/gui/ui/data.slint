@@ -123,9 +123,9 @@ export struct PrefRow {
     id: string,         // "layout.time_format": what is sent back when it changes
     name: string,
     note: string,
-    kind: string,       // "toggle", "choice", "number", "slider", "colour", "action"
+    kind: string,       // "toggle", "choice", "number", "slider", "colour", "action", "zoom"
     value: string,      // "on" / "off", the chosen label, or the number
-    options: [string],  // the labels of a choice, the names of a colour's presets
+    options: [string],  // the labels of a choice, the names of a colour's presets, the ends of the zoom
     swatches: [color],  // the colours of a colour's presets
     error: string,      // why the last value was refused, empty when fine
 }

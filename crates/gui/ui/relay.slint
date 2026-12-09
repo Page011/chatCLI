@@ -7,8 +7,8 @@ component CopyButton inherits Rectangle {
     in property <string> what;
     in property <bool> done;
     callback clicked();
-    width: 64px;
-    height: 24px;
+    width: 64px * Theme.zoom;
+    height: 24px * Theme.zoom;
     border-radius: Theme.radius;
     background: ta.has-hover ? Theme.selected : Theme.hover;
     border-width: 1px;
@@ -19,8 +19,8 @@ component CopyButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     HorizontalLayout {
         alignment: center;
-        spacing: 4px;
-        if root.done: Icon { kind: "check"; width: 12px; height: 12px; y: 6px; tint: Theme.ok; }
+        spacing: 4px * Theme.zoom;
+        if root.done: Icon { kind: "check"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; y: 6px * Theme.zoom; tint: Theme.ok; }
         Text {
             text: root.done ? "Copied" : "Copy";
             font-size: Theme.fs-sm;
@@ -38,14 +38,14 @@ component CommandRow inherits Rectangle {
     in property <string> text;
     in property <string> copied;
     callback copy(string);
-    height: 32px;
+    height: 32px * Theme.zoom;
     border-radius: Theme.radius;
     background: Theme.field;
     border-width: 1px;
     border-color: Theme.border;
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 4px;
+        padding-left: 10px * Theme.zoom;
+        padding-right: 4px * Theme.zoom;
         spacing: Theme.s2;
         Text {
             text: root.text;
@@ -67,8 +67,8 @@ component Step inherits VerticalLayout {
     HorizontalLayout {
         spacing: Theme.s2;
         Rectangle {
-            width: 20px;
-            height: 20px;
+            width: 20px * Theme.zoom;
+            height: 20px * Theme.zoom;
             border-radius: Theme.radius;
             background: Theme.hover;
             border-width: 1px;
@@ -111,7 +111,7 @@ export component RelaySetup inherits VerticalLayout {
         accessible-label: "Live updates: " + root.info.status;
         Icon {
             kind: root.info.tone == "ok" ? "check" : root.info.tone == "neutral" ? "clock" : "alert";
-            y: 2px;
+            y: 2px * Theme.zoom;
             tint: root.info.tone == "ok" ? Theme.ok : root.info.tone == "warn" ? Theme.warn : root.info.tone == "danger" ? Theme.danger-text : Theme.text-dim;
         }
         Text {
@@ -176,10 +176,10 @@ export component RelaySetup inherits VerticalLayout {
             color: Theme.text-faint;
         }
         if root.info.note != "": HorizontalLayout {
-            spacing: 6px;
+            spacing: 6px * Theme.zoom;
             accessible-role: text;
             accessible-label: root.info.note;
-            if root.info.note-error: Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
+            if root.info.note-error: Icon { kind: "alert"; width: 13px * Theme.zoom; height: 13px * Theme.zoom; y: 1px; tint: Theme.danger-text; }
             Text {
                 text: root.info.note;
                 font-size: Theme.fs-sm;
@@ -200,8 +200,8 @@ export component RelaySetup inherits VerticalLayout {
                 padding: Theme.s3;
                 spacing: Theme.s2;
                 HorizontalLayout {
-                    spacing: 6px;
-                    Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.warn; }
+                    spacing: 6px * Theme.zoom;
+                    Icon { kind: "alert"; width: 13px * Theme.zoom; height: 13px * Theme.zoom; y: 1px; tint: Theme.warn; }
                     Text {
                         text: "SHOWN ONCE. Paste only into wrangler. Clipboard history keeps copies: clear it after.";
                         font-size: Theme.fs-sm;
@@ -213,14 +213,14 @@ export component RelaySetup inherits VerticalLayout {
                 }
                 Text { text: "RELAY_TOKEN"; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; }
                 Rectangle {
-                    height: 32px;
+                    height: 32px * Theme.zoom;
                     border-radius: Theme.radius;
                     background: Theme.field;
                     border-width: 1px;
                     border-color: Theme.border;
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 4px;
+                        padding-left: 10px * Theme.zoom;
+                        padding-right: 4px * Theme.zoom;
                         spacing: Theme.s2;
                         Text { text: root.info.token; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-label: "RELAY_TOKEN value"; }
                         VerticalLayout { alignment: center; CopyButton { what: "RELAY_TOKEN value"; done: root.info.copied == "token"; clicked => { root.copy("token"); } } }
@@ -229,14 +229,14 @@ export component RelaySetup inherits VerticalLayout {
                 CommandRow { key: "put-token"; text: "bunx wrangler secret put RELAY_TOKEN"; copied: root.info.copied; copy(k) => { root.copy(k); } }
                 Text { text: "CLIENT_STATE"; font-size: Theme.fs-sm; font-weight: 600; color: Theme.text-dim; }
                 Rectangle {
-                    height: 32px;
+                    height: 32px * Theme.zoom;
                     border-radius: Theme.radius;
                     background: Theme.field;
                     border-width: 1px;
                     border-color: Theme.border;
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 4px;
+                        padding-left: 10px * Theme.zoom;
+                        padding-right: 4px * Theme.zoom;
                         spacing: Theme.s2;
                         Text { text: root.info.client-state; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-label: "CLIENT_STATE value"; }
                         VerticalLayout { alignment: center; CopyButton { what: "CLIENT_STATE value"; done: root.info.copied == "state"; clicked => { root.copy("state"); } } }
@@ -256,13 +256,13 @@ export component RelaySetup inherits VerticalLayout {
             SecondaryButton { label: root.info.checking ? "Checking..." : "Check"; enabled: !root.info.checking; clicked => { root.check(); } }
         }
         for l in root.lines: HorizontalLayout {
-            spacing: 6px;
+            spacing: 6px * Theme.zoom;
             accessible-role: text;
             accessible-label: l.text;
             Icon {
                 kind: l.tone == "ok" ? "check" : "alert";
-                width: 13px;
-                height: 13px;
+                width: 13px * Theme.zoom;
+                height: 13px * Theme.zoom;
                 y: 1px;
                 tint: l.tone == "ok" ? Theme.ok : l.tone == "warn" ? Theme.warn : Theme.danger-text;
             }

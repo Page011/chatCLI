@@ -22,8 +22,8 @@ export component Entrance inherits Rectangle {
 export component Icon inherits Path {
     in property <string> kind;
     in property <color> tint: Theme.text-dim;
-    width: 16px;
-    height: 16px;
+    width: 16px * Theme.zoom;
+    height: 16px * Theme.zoom;
     viewbox-width: 24;
     viewbox-height: 24;
     stroke: tint;
@@ -62,7 +62,7 @@ export component Icon inherits Path {
 export component Avatar inherits Rectangle {
     in property <string> initials;
     in property <color> tint: Theme.accent-solid;
-    in property <length> size: 32px;
+    in property <length> size: 32px * Theme.zoom;
     in property <image> photo;
     in property <bool> has-photo;
     width: size;
@@ -91,8 +91,8 @@ export component CountBadge inherits Rectangle {
     in property <int> count;
     in property <bool> quiet;
     visible: count > 0;
-    height: 16px;
-    width: max(16px, label.preferred-width + 8px);
+    height: 16px * Theme.zoom;
+    width: max(16px * Theme.zoom, label.preferred-width + 8px * Theme.zoom);
     border-radius: min(Theme.radius, 8px);
     background: quiet ? transparent : Theme.badge-fill;
     border-width: quiet ? 1px : 0px;
@@ -107,8 +107,8 @@ export component CountBadge inherits Rectangle {
 
 // You were mentioned: an @ on amber.
 export component MentionBadge inherits Rectangle {
-    width: 16px;
-    height: 16px;
+    width: 16px * Theme.zoom;
+    height: 16px * Theme.zoom;
     border-radius: min(Theme.radius, 8px);
     background: Theme.mention-fill;
     accessible-role: text;
@@ -122,8 +122,8 @@ export component Chip inherits Rectangle {
     in property <string> label;
     in property <string> tone: "neutral"; // neutral, ok, warn, danger
     property <color> mark: tone == "ok" ? Theme.ok : tone == "warn" ? Theme.warn : tone == "danger" ? Theme.danger : Theme.text-faint;
-    height: 20px;
-    width: row.preferred-width + 14px;
+    height: 20px * Theme.zoom;
+    width: row.preferred-width + 14px * Theme.zoom;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;
@@ -131,10 +131,10 @@ export component Chip inherits Rectangle {
     accessible-label: label;
     row := HorizontalLayout {
         alignment: center;
-        spacing: 6px;
+        spacing: 6px * Theme.zoom;
         Rectangle {
-            width: 6px;
-            height: 6px;
+            width: 6px * Theme.zoom;
+            height: 6px * Theme.zoom;
             y: (parent.height - self.height) / 2;
             border-radius: min(Theme.radius, 3px);
             background: root.mark;
@@ -154,12 +154,12 @@ export component Chip inherits Rectangle {
 export component Tooltip inherits Rectangle {
     in property <string> label;
     in property <string> keys;
-    height: 24px;
-    width: tr.preferred-width + 16px;
+    height: 24px * Theme.zoom;
+    width: tr.preferred-width + 16px * Theme.zoom;
     border-radius: Theme.radius;
     background: Theme.tooltip-bg;
     tr := HorizontalLayout {
-        spacing: 8px;
+        spacing: 8px * Theme.zoom;
         alignment: center;
         Text { text: root.label; font-size: Theme.fs-sm; font-weight: 500; color: Theme.tooltip-text; vertical-alignment: center; }
         if root.keys != "": Text { text: root.keys; font-size: Theme.fs-sm; color: Theme.tooltip-keys; vertical-alignment: center; }
@@ -169,7 +169,7 @@ export component Tooltip inherits Rectangle {
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> label;
-    in property <length> size: 28px;
+    in property <length> size: 28px * Theme.zoom;
     in property <bool> forced-hover;
     out property <bool> hovered: ta.has-hover;
     callback clicked();
@@ -193,8 +193,8 @@ export component IconButton inherits Rectangle {
 export component Kbd inherits Rectangle {
     in property <string> keys;
     in property <bool> dim;
-    height: 18px;
-    width: k.preferred-width + 10px;
+    height: 18px * Theme.zoom;
+    width: k.preferred-width + 10px * Theme.zoom;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;
@@ -210,8 +210,8 @@ export component Kbd inherits Rectangle {
 // Keyboard focus: a 2 px ring just outside whatever it is placed in. The caller sets the size
 // to the parent's plus 6 px.
 export component FocusRing inherits Rectangle {
-    x: -3px;
-    y: -3px;
+    x: -3px * Theme.zoom;
+    y: -3px * Theme.zoom;
     border-radius: Theme.radius == 0 ? 0 : Theme.radius + 3px;
     border-width: 2px;
     border-color: Theme.focus;
@@ -223,8 +223,8 @@ export component PrimaryButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> focused;
     callback clicked();
-    height: 32px;
-    width: t.preferred-width + 28px;
+    height: 32px * Theme.zoom;
+    width: t.preferred-width + 28px * Theme.zoom;
     border-radius: Theme.radius;
     background: !enabled ? Theme.hover
         : ta.pressed ? Theme.accent-solid.darker(0.15)
@@ -238,20 +238,20 @@ export component PrimaryButton inherits Rectangle {
     accessible-enabled: enabled;
     t := HorizontalLayout {
         alignment: center;
-        spacing: 8px;
+        spacing: 8px * Theme.zoom;
         Text { text: root.label; color: root.enabled ? Theme.on-accent : Theme.text-faint; font-size: Theme.fs-md; font-weight: 500; vertical-alignment: center; }
         if root.keys != "": Text { text: root.keys; color: Theme.on-accent.with-alpha(0.95); font-size: Theme.fs-sm; vertical-alignment: center; }
     }
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
-    if focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
+    if focused: FocusRing { width: parent.width + 6px * Theme.zoom; height: parent.height + 6px * Theme.zoom; }
 }
 
 export component SecondaryButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback clicked();
-    height: 32px;
-    width: t.preferred-width + 24px;
+    height: 32px * Theme.zoom;
+    width: t.preferred-width + 24px * Theme.zoom;
     border-radius: Theme.radius;
     background: root.enabled && ta.has-hover ? Theme.hover : Theme.raised;
     border-width: 1px;
@@ -274,18 +274,18 @@ export component TextField inherits VerticalLayout {
     in property <bool> focused;
     callback edited(string);
     callback accepted();
-    spacing: 6px;
+    spacing: 6px * Theme.zoom;
     Text { text: root.label; font-size: Theme.fs-md; font-weight: 500; color: Theme.text; }
     Rectangle {
-        height: 32px;
+        height: 32px * Theme.zoom;
         border-radius: Theme.radius;
         background: Theme.field;
         border-width: 1px;
         border-color: root.error != "" ? Theme.danger : root.focused ? Theme.focus : Theme.border-strong;
         animate border-color { duration: Theme.fast; easing: ease-out; }
         HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
+            padding-left: 10px * Theme.zoom;
+            padding-right: 10px * Theme.zoom;
             TextInput {
                 text <=> root.value;
                 font-size: Theme.fs-md;
@@ -299,18 +299,18 @@ export component TextField inherits VerticalLayout {
             }
         }
         if root.value == "": Text {
-            x: 10px;
-            width: parent.width - 20px;
+            x: 10px * Theme.zoom;
+            width: parent.width - 20px * Theme.zoom;
             text: root.placeholder;
             font-size: Theme.fs-md;
             color: Theme.text-faint;
             overflow: elide;
         }
-        if root.focused && root.error == "": FocusRing { width: parent.width + 6px; height: parent.height + 6px; border-color: Theme.focus.with-alpha(0.45); }
+        if root.focused && root.error == "": FocusRing { width: parent.width + 6px * Theme.zoom; height: parent.height + 6px * Theme.zoom; border-color: Theme.focus.with-alpha(0.45); }
     }
     if root.error != "": HorizontalLayout {
-        spacing: 6px;
-        Icon { kind: "alert"; width: 13px; height: 13px; y: 1px; tint: Theme.danger-text; }
+        spacing: 6px * Theme.zoom;
+        Icon { kind: "alert"; width: 13px * Theme.zoom; height: 13px * Theme.zoom; y: 1px; tint: Theme.danger-text; }
         Text { text: root.error; font-size: Theme.fs-sm; font-weight: 500; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; }
     }
     if root.error == "" && root.help != "": Text { text: root.help; font-size: Theme.fs-sm; color: Theme.text-faint; wrap: word-wrap; }
@@ -327,12 +327,12 @@ export component Toggle inherits HorizontalLayout {
         font-size: Theme.fs-sm;
         color: Theme.text-dim;
         vertical-alignment: center;
-        width: 24px;
+        width: 24px * Theme.zoom;
         horizontal-alignment: right;
     }
     Rectangle {
-        width: 32px;
-        height: 18px;
+        width: 32px * Theme.zoom;
+        height: 18px * Theme.zoom;
         border-radius: min(Theme.radius, 9px);
         background: root.on ? Theme.accent-solid : Theme.field;
         border-width: root.on ? 0px : 1px;
@@ -342,10 +342,10 @@ export component Toggle inherits HorizontalLayout {
         accessible-label: root.label;
         accessible-checked: root.on;
         Rectangle {
-            x: root.on ? parent.width - 16px : 2px;
-            y: 2px;
-            width: 14px;
-            height: 14px;
+            x: root.on ? parent.width - 16px * Theme.zoom : 2px * Theme.zoom;
+            y: 2px * Theme.zoom;
+            width: 14px * Theme.zoom;
+            height: 14px * Theme.zoom;
             border-radius: min(max(Theme.radius - 1px, 0px), 7px);
             background: root.on ? Theme.on-accent : Theme.text-dim;
             animate x, background { duration: Theme.fast; easing: ease-out; }
@@ -365,8 +365,8 @@ export component Slider inherits HorizontalLayout {
     callback edited(float);
     spacing: Theme.s3;
     track := Rectangle {
-        height: 20px;
-        width: 200px;
+        height: 20px * Theme.zoom;
+        width: 200px * Theme.zoom;
         accessible-role: slider;
         accessible-label: root.label;
         accessible-value: root.value + root.unit;
@@ -375,21 +375,21 @@ export component Slider inherits HorizontalLayout {
         accessible-value-step: 1;
         property <float> frac: (root.value - root.minimum) / (root.maximum - root.minimum);
         // Rail, then the filled part up to the thumb.
-        Rectangle { y: 9px; height: 2px; background: Theme.border-strong; }
-        Rectangle { x: 0; y: 9px; height: 2px; width: parent.frac * (parent.width - 14px) + 7px; background: Theme.accent; }
+        Rectangle { y: 9px * Theme.zoom; height: 2px * Theme.zoom; background: Theme.border-strong; }
+        Rectangle { x: 0; y: 9px * Theme.zoom; height: 2px * Theme.zoom; width: parent.frac * (parent.width - 14px * Theme.zoom) + 7px * Theme.zoom; background: Theme.accent; }
         thumb := Rectangle {
             x: parent.frac * (parent.width - self.width);
-            y: 3px;
-            width: 14px;
-            height: 14px;
+            y: 3px * Theme.zoom;
+            width: 14px * Theme.zoom;
+            height: 14px * Theme.zoom;
             border-radius: min(Theme.radius, 7px);
             background: Theme.text;
             border-width: 1px;
             border-color: Theme.main;
-            if root.focused: FocusRing { width: parent.width + 6px; height: parent.height + 6px; }
+            if root.focused: FocusRing { width: parent.width + 6px * Theme.zoom; height: parent.height + 6px * Theme.zoom; }
         }
         function set-from(x: length) {
-            root.value = round(clamp((x - 7px) / (self.width - 14px), 0, 1) * (root.maximum - root.minimum) + root.minimum);
+            root.value = round(clamp((x - 7px * Theme.zoom) / (self.width - 14px * Theme.zoom), 0, 1) * (root.maximum - root.minimum) + root.minimum);
             root.edited(root.value);
         }
         TouchArea {
@@ -413,7 +413,7 @@ export component Slider inherits HorizontalLayout {
         font-weight: 500;
         color: Theme.text;
         vertical-alignment: center;
-        width: 40px;
+        width: 40px * Theme.zoom;
     }
 }
 
@@ -425,10 +425,10 @@ export component Segmented inherits Rectangle {
     in property <string> label;
     callback picked(string);
     // Where the chosen option is, in the row of options.
-    property <length> mark-x: 2px;
+    property <length> mark-x: 2px * Theme.zoom;
     property <length> mark-w: 0px;
-    height: 30px;
-    width: max(row.preferred-width, options.length * 60px);
+    height: 30px * Theme.zoom;
+    width: max(row.preferred-width, options.length * 60px * Theme.zoom);
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border-strong;
@@ -438,9 +438,9 @@ export component Segmented inherits Rectangle {
     if root.mark-w > 0px: Rectangle {
         // A border is drawn inside the box, it moves nothing.
         x: root.mark-x;
-        y: 2px;
+        y: 2px * Theme.zoom;
         width: root.mark-w;
-        height: root.height - 4px;
+        height: root.height - 4px * Theme.zoom;
         border-radius: max(Theme.radius - 1px, 0px);
         background: Theme.selected;
         border-width: 1px;
@@ -448,11 +448,11 @@ export component Segmented inherits Rectangle {
         animate x, width { duration: Theme.normal; easing: ease-out; }
     }
     row := HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
+        padding: 2px * Theme.zoom;
+        spacing: 2px * Theme.zoom;
         for o in root.options: Rectangle {
-            min-width: label-text.preferred-width + 24px;
-            preferred-width: label-text.preferred-width + 24px;
+            min-width: label-text.preferred-width + 24px * Theme.zoom;
+            preferred-width: label-text.preferred-width + 24px * Theme.zoom;
             border-radius: max(Theme.radius - 1px, 0px);
             accessible-role: tab;
             accessible-label: o;
@@ -482,8 +482,8 @@ export component ColourField inherits Rectangle {
     in property <string> label;
     in property <bool> invalid;
     callback committed(string);
-    width: 100px;
-    height: 32px;
+    width: 100px * Theme.zoom;
+    height: 32px * Theme.zoom;
     border-radius: Theme.radius;
     background: Theme.field;
     border-width: 1px;
@@ -494,8 +494,8 @@ export component ColourField inherits Rectangle {
     // A pick that leaves the value as it was (the same preset again) puts it back in too.
     public function show-value() { input.text = root.value; }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 10px * Theme.zoom;
+        padding-right: 10px * Theme.zoom;
         input := TextInput {
             text: root.value;
             font-size: Theme.fs-md;
@@ -513,8 +513,8 @@ export component NumberField inherits Rectangle {
     in property <string> label;
     in property <bool> invalid;
     callback committed(string);
-    width: 120px;
-    height: 32px;
+    width: 120px * Theme.zoom;
+    height: 32px * Theme.zoom;
     border-radius: Theme.radius;
     background: Theme.field;
     border-width: 1px;
@@ -522,8 +522,8 @@ export component NumberField inherits Rectangle {
     animate border-color { duration: Theme.fast; easing: ease-out; }
     function commit() { root.committed(input.text); }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 10px * Theme.zoom;
+        padding-right: 10px * Theme.zoom;
         input := TextInput {
             text <=> root.value;
             font-size: Theme.fs-md;
@@ -535,5 +535,105 @@ export component NumberField inherits Rectangle {
             accepted => { root.commit(); }
             changed has-focus => { if (!self.has-focus) { root.commit(); } }
         }
+    }
+}
+
+// A square button with a word on it ("-" and "+" beside the zoom).
+component StepButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 32px * Theme.zoom;
+    height: 32px * Theme.zoom;
+    border-radius: Theme.radius;
+    background: root.enabled && ta.has-hover ? Theme.hover : Theme.raised;
+    border-width: 1px;
+    border-color: root.enabled ? Theme.border-strong : Theme.border;
+    animate background, border-color { duration: Theme.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Text {
+        text: root.text;
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        color: root.enabled ? Theme.text : Theme.text-faint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// The zoom: "-", the percent and "+". Pressing the percent turns it into a box to type a number
+// in: Enter (or leaving the box) applies it, Esc puts it away. `least` and `most` are the ends:
+// the button that would go past one is dimmed. What is sent is "-", "+" or the number as typed.
+export component ZoomField inherits HorizontalLayout {
+    in property <string> value;
+    in property <string> label;
+    in property <float> least: 80;
+    in property <float> most: 200;
+    in property <bool> invalid;
+    callback committed(string);
+    property <bool> typing: false;
+    spacing: Theme.s1;
+    StepButton {
+        text: "-";
+        label: "Zoom out";
+        enabled: root.value.to-float() > root.least;
+        clicked => { root.committed("-"); }
+    }
+    pct := Rectangle {
+        width: 72px * Theme.zoom;
+        height: 32px * Theme.zoom;
+        border-radius: Theme.radius;
+        background: Theme.field;
+        border-width: 1px;
+        border-color: root.invalid ? Theme.danger : root.typing ? Theme.focus : Theme.border-strong;
+        animate border-color { duration: Theme.fast; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: root.label + " " + root.value + " percent, press to type a number";
+        accessible-action-default => { root.start(); }
+        if !root.typing: Text {
+            text: root.value + "%";
+            font-size: Theme.fs-md;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !root.typing: TouchArea { mouse-cursor: text; clicked => { root.start(); } }
+        if root.typing: HorizontalLayout {
+            padding-left: Theme.s2;
+            padding-right: Theme.s2;
+            input := TextInput {
+                text: root.value;
+                font-size: Theme.fs-md;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                input-type: number;
+                accessible-label: root.label;
+                init => { self.focus(); self.select-all(); }
+                accepted => { root.finish(self.text); }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) { root.typing = false; return accept; }
+                    reject
+                }
+                changed has-focus => { if (!self.has-focus && root.typing) { root.finish(self.text); } }
+            }
+        }
+    }
+    StepButton {
+        text: "+";
+        label: "Zoom in";
+        enabled: root.value.to-float() < root.most;
+        clicked => { root.committed("+"); }
+    }
+    function start() { root.typing = true; }
+    function finish(text: string) {
+        root.typing = false;
+        root.committed(text);
     }
 }
