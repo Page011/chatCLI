@@ -509,6 +509,26 @@ mark_read = "✔"
 
 `NO_COLOR` set to any non-empty value removes all colour (bold, dim and reverse stay). Two exceptions: the WhatsApp sign-in QR stays black on white so a phone can scan it, and thumbnails are switched off (the attachment chips stay).
 
+### Window app colours
+
+The window app (`chatcli-gui`) is coloured in **Settings > Appearance**. The terminal app ignores all of it; its colours are `[theme]` above. Every change applies at once, in light and dark, and a settings file without these keys looks exactly as before.
+
+- **Accent:** one of nine presets (indigo, blue, teal, green, olive, bronze, plum, purple, graphite) or any `#rrggbb` typed in the box. It colours outlines, buttons, links and the focus ring.
+- **My messages** and **Other messages:** a `#rrggbb` fill for each. In the bubble layout it is the bubble; in the list layout it tints the row behind the text. Empty means the colour the window works out (yours a wash of the accent, theirs the usual grey). **Default** clears a box.
+- **Chat background** and **Pattern:** a `#rrggbb` behind the messages, and `plain`, `dots` or `grid` drawn faintly over it.
+- **Reset colours** clears all five. The sample above the rows shows one message of each kind and the lowest text contrast.
+
+You never pick a text colour. For each fill chatcli uses light or dark text, whichever reads better, so your colour stays as you picked it in light and dark. In the rare case neither reaches a contrast of 4.5:1, it moves the fill a little darker or lighter until one does. A value that is not `#rrggbb` is refused with `INVALID - use a colour like #4a53d0` and the old colour stays.
+
+```toml
+[gui]
+accent = "teal"             # a preset name, or "#rrggbb". Default "indigo"
+bubble_own = "#1e3a5f"      # "#rrggbb"; leave out for the default
+bubble_other = "#ece6d4"
+chat_background = "#dfe9e0"
+chat_pattern = "dots"       # "plain" (default), "dots" or "grid"
+```
+
 ### Media
 
 Nothing downloads until you press `o` or `v` on a message, except WhatsApp pictures: those from others in the 20 newest messages of the open chat download by themselves (`[whatsapp] download_images`, see WhatsApp above). `o` fetches the attachment into the media cache and opens it in the default app. `v` shows a thumbnail under the message.

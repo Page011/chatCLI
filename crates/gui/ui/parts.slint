@@ -475,6 +475,37 @@ export component Segmented inherits Rectangle {
 }
 
 // A whole number typed in a small box: Enter, or leaving the box, applies it.
+// A colour typed as #rrggbb, applied with Enter or when the box loses the focus. A preset
+// name is accepted too, where the row has presets.
+export component ColourField inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <bool> invalid;
+    callback committed(string);
+    width: 100px;
+    height: 32px;
+    border-radius: Theme.radius;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger : input.has-focus ? Theme.focus : Theme.border-strong;
+    animate border-color { duration: Theme.fast; easing: ease-out; }
+    // Typing replaces the box's own text: a value that arrives later (Reset) is put back in.
+    changed value => { input.text = root.value; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        input := TextInput {
+            text: root.value;
+            font-size: Theme.fs-md;
+            color: Theme.text;
+            vertical-alignment: center;
+            accessible-label: root.label;
+            accepted => { root.committed(self.text); }
+            changed has-focus => { if (!self.has-focus && self.text != root.value) { root.committed(self.text); } }
+        }
+    }
+}
+
 export component NumberField inherits Rectangle {
     in-out property <string> value;
     in property <string> label;

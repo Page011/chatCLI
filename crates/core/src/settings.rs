@@ -45,13 +45,18 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 6] = [
+const GUI_KEYS: [&str; 11] = [
     "theme",
     "radius",
     "motion",
     "message_layout",
     "networks",
     "chat_list_width",
+    "accent",
+    "bubble_own",
+    "bubble_other",
+    "chat_background",
+    "chat_pattern",
 ];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
@@ -94,6 +99,29 @@ pub const MESSAGE_LAYOUTS: [(&str, MessageLayout); 2] = [
     ("list", MessageLayout::List),
     ("bubbles", MessageLayout::Bubbles),
 ];
+pub const CHAT_PATTERNS: [(&str, ChatPattern); 3] = [
+    ("plain", ChatPattern::Plain),
+    ("dots", ChatPattern::Dots),
+    ("grid", ChatPattern::Grid),
+];
+/// The named accents of the window app, and the colour each one is picked from. The first is
+/// the accent a new install has.
+pub const GUI_ACCENTS: [(&str, &str); 9] = [
+    ("indigo", "#4a53d0"),
+    ("blue", "#3a6fb0"),
+    ("teal", "#0f7b8a"),
+    ("green", "#1a7f4b"),
+    ("olive", "#6e7a14"),
+    ("bronze", "#7a5c1e"),
+    ("plum", "#a14a7a"),
+    ("purple", "#8a4fa8"),
+    ("graphite", "#4b5563"),
+];
+/// The accent a new install has.
+pub const GUI_ACCENT_DEFAULT: &str = "indigo";
+/// What a refused colour says, in the settings file and in the window.
+pub const COLOUR_HINT: &str = "use a colour like #4a53d0";
+const ACCENT_HINT: &str = "use a preset name or a colour like #4a53d0";
 pub const NETWORK_COLUMNS: [(&str, NetworkColumn); 2] =
     [("full", NetworkColumn::Full), ("thin", NetworkColumn::Thin)];
 /// Widths of the chat list in the window app, in pixels. 0 is hidden, `CHAT_LIST_AVATARS` shows
@@ -357,6 +385,53 @@ pub enum MessageLayout {
     Bubbles,
 }
 
+/// The quiet pattern drawn on the chat background of the window app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatPattern {
+    #[default]
+    Plain,
+    Dots,
+    Grid,
+}
+
+/// `#rrggbb` (any case) as its three bytes.
+pub fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
+    let h = text.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// An accent as written: a preset name or `#rrggbb`. Returns the form that is saved (the
+/// preset's lower-case name, or the hex in lower case).
+pub fn accent_spelling(text: &str) -> Option<String> {
+    let t = text.trim();
+    if let Some((name, _)) = GUI_ACCENTS.iter().find(|(n, _)| n.eq_ignore_ascii_case(t)) {
+        return Some((*name).to_string());
+    }
+    parse_hex(t).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// A fill as written: empty (nothing chosen) or `#rrggbb`. Returns the form that is saved.
+pub fn fill_spelling(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some(String::new());
+    }
+    parse_hex(t).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// The colour an accent setting stands for.
+pub fn accent_rgb(spelling: &str) -> Option<(u8, u8, u8)> {
+    GUI_ACCENTS
+        .iter()
+        .find(|(n, _)| *n == spelling)
+        .and_then(|(_, hex)| parse_hex(hex))
+        .or_else(|| parse_hex(spelling))
+}
+
 /// How wide the window app's column of networks is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkColumn {
@@ -387,6 +462,14 @@ pub struct GuiSettings {
     pub networks: NetworkColumn,
     /// Pixels, always one of the widths `clamp_chat_list_width` gives.
     pub chat_list_width: u16,
+    /// A preset name from `GUI_ACCENTS` or `#rrggbb`.
+    pub accent: String,
+    /// `#rrggbb`, or empty for the colour the window derives.
+    pub bubble_own: String,
+    pub bubble_other: String,
+    /// `#rrggbb`, or empty for the pane's own colour.
+    pub chat_background: String,
+    pub chat_pattern: ChatPattern,
 }
 
 impl Default for GuiSettings {
@@ -398,6 +481,11 @@ impl Default for GuiSettings {
             message_layout: MessageLayout::default(),
             networks: NetworkColumn::default(),
             chat_list_width: CHAT_LIST_DEFAULT,
+            accent: GUI_ACCENT_DEFAULT.to_string(),
+            bubble_own: String::new(),
+            bubble_other: String::new(),
+            chat_background: String::new(),
+            chat_pattern: ChatPattern::default(),
         }
     }
 }
@@ -877,7 +965,27 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             0,
             u64::from(u16::MAX),
         )? as u16),
+        accent: match t.get("accent") {
+            None => d.accent,
+            Some(Value::String(s)) => {
+                accent_spelling(s).ok_or_else(|| bad("accent", ACCENT_HINT))?
+            }
+            Some(_) => return Err(bad("accent", ACCENT_HINT)),
+        },
+        bubble_own: fill(t, "bubble_own")?,
+        bubble_other: fill(t, "bubble_other")?,
+        chat_background: fill(t, "chat_background")?,
+        chat_pattern: choice(t, "chat_pattern", d.chat_pattern, &CHAT_PATTERNS)?,
     })
+}
+
+/// A colour key: absent or empty is "none chosen".
+fn fill(t: &Table, key: &str) -> Result<String, Bad> {
+    match t.get(key) {
+        None => Ok(String::new()),
+        Some(Value::String(s)) => fill_spelling(s).ok_or_else(|| bad(key, COLOUR_HINT)),
+        Some(_) => Err(bad(key, COLOUR_HINT)),
+    }
 }
 
 fn flag(t: &Table, key: &str, default: bool) -> Result<bool, Bad> {
@@ -1108,6 +1216,12 @@ impl GuiMotion {
 impl MessageLayout {
     pub fn to_setting(self) -> SettingValue {
         SettingValue::str(spelling(&MESSAGE_LAYOUTS, self))
+    }
+}
+
+impl ChatPattern {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&CHAT_PATTERNS, self))
     }
 }
 
@@ -1637,6 +1751,101 @@ download_images = false
             errors(&r)[0].text(),
             "settings.toml line 2: [gui] radius: use a whole number from 0 to 10. Using the defaults for [gui]."
         );
+    }
+
+    #[test]
+    fn the_colour_keys_default_to_nothing_chosen() {
+        let g = load(
+            "[gui]
+",
+        )
+        .settings
+        .gui;
+        assert_eq!(g, GuiSettings::default());
+        assert_eq!(g.accent, "indigo");
+        assert_eq!(
+            (
+                g.bubble_own.as_str(),
+                g.bubble_other.as_str(),
+                g.chat_background.as_str()
+            ),
+            ("", "", "")
+        );
+        assert_eq!(g.chat_pattern, ChatPattern::Plain);
+    }
+
+    #[test]
+    fn colours_take_good_hex_presets_and_patterns() {
+        let r = load(
+            "[gui]
+accent = \"#4A53D0\"
+bubble_own = \"#Ffeedd\"
+bubble_other = \"\"
+chat_background = \"#102030\"
+chat_pattern = \"grid\"
+",
+        );
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let g = r.settings.gui;
+        assert_eq!(g.accent, "#4a53d0");
+        assert_eq!(g.bubble_own, "#ffeedd");
+        assert_eq!(g.bubble_other, "");
+        assert_eq!(g.chat_background, "#102030");
+        assert_eq!(g.chat_pattern, ChatPattern::Grid);
+        for (name, _) in GUI_ACCENTS {
+            let r = load(&format!(
+                "[gui]
+accent = \"{name}\"
+"
+            ));
+            assert_eq!(r.settings.gui.accent, name);
+        }
+        assert_eq!(
+            load(
+                "[gui]
+accent = \"Teal\"
+"
+            )
+            .settings
+            .gui
+            .accent,
+            "teal"
+        );
+    }
+
+    #[test]
+    fn a_bad_colour_is_refused_with_the_hint() {
+        for bad in [
+            "accent = \"#12345\"",
+            "accent = \"mauve\"",
+            "accent = 5",
+            "bubble_own = \"red\"",
+            "bubble_other = \"#gggggg\"",
+            "chat_background = \"123456\"",
+            "chat_pattern = \"stripes\"",
+        ] {
+            let r = load(&format!(
+                "[gui]
+{bad}
+"
+            ));
+            assert_eq!(r.problems.len(), 1, "{bad}");
+            assert_eq!(r.settings.gui, GuiSettings::default(), "{bad}");
+        }
+        let r = load(
+            "[gui]
+accent = \"mauve\"
+",
+        );
+        assert!(r.problems[0]
+            .message
+            .contains("use a preset name or a colour like #4a53d0"));
+        let r = load(
+            "[gui]
+bubble_own = \"nope\"
+",
+        );
+        assert!(r.problems[0].message.contains("use a colour like #4a53d0"));
     }
 
     #[test]

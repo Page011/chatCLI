@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, Look } from "theme.slint";
 import { Icon, Avatar, IconButton, Entrance } from "parts.slint";
 import { MsgRow, Reaction, Attachment, FileCard, PopupRow } from "data.slint";
 import { ListView } from "std-widgets.slint";
@@ -8,13 +8,15 @@ component ReactionChip inherits Rectangle {
     // A click adds your reaction, or takes it back when it is yours. Only where the network
     // has reactions.
     in property <bool> clickable;
+    // The text colours of what the chip sits on.
+    in property <Look> ink: Theme.plain;
     callback clicked();
     height: 22px;
     width: rw.preferred-width + 12px;
     border-radius: Theme.radius;
-    background: r.mine ? Theme.accent-soft : ta.has-hover && root.clickable ? Theme.hover : transparent;
+    background: r.mine ? Theme.accent-soft : ta.has-hover && root.clickable ? root.ink.hover : transparent;
     border-width: 1px;
-    border-color: r.mine ? Theme.accent : Theme.border;
+    border-color: r.mine ? root.ink.mark : Theme.border;
     animate background, border-color { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-enabled: root.clickable;
@@ -27,7 +29,7 @@ component ReactionChip inherits Rectangle {
             text: r.count;
             font-size: Theme.fs-sm;
             font-weight: 500;
-            color: r.mine ? Theme.accent : Theme.text-dim;
+            color: r.mine ? root.ink.mark : root.ink.dim;
             vertical-alignment: center;
         }
     }
@@ -223,6 +225,10 @@ component MessageItem inherits VerticalLayout {
     // The words for the send state: the bubbles show a check, a screen reader hears these.
     property <string> state-word: m.state == "pending" ? "Sending" : m.state == "sent" ? "Sent"
         : m.state == "delivered" ? "Delivered" : m.state == "read" ? "Read" : "";
+    // The text colours of this message: its bubble's, or its row's.
+    property <Look> ink: m.mine ? Theme.own-ink : Theme.other-ink;
+    // The list layout tints the row (a colour for these messages was typed).
+    property <bool> tinted: !Theme.bubbles && (m.mine ? Theme.own-explicit : Theme.other-explicit);
     property <bool> revealed: false;
     function check-reveal() {
         if (!m.selected) { root.revealed = false; }
@@ -240,7 +246,7 @@ component MessageItem inherits VerticalLayout {
         padding-right: Theme.s4;
         spacing: Theme.s3;
         Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
-        Text { text: m.label; font-size: Theme.fs-xs; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
+        Text { text: m.label; font-size: Theme.fs-xs; font-weight: 500; color: Theme.back.faint; vertical-alignment: center; }
         Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
     }
     // First unread: an accent rule with NEW on the right.
@@ -253,14 +259,14 @@ component MessageItem inherits VerticalLayout {
             y: 11px;
             width: parent.width - 2 * Theme.s4 - nc.width - Theme.s2;
             height: 1px;
-            background: Theme.accent;
+            background: Theme.back.mark;
         }
         nc := Rectangle {
             x: parent.width - Theme.s4 - self.width;
             y: 4px;
             height: 16px;
             width: nt.preferred-width;
-            nt := Text { text: "NEW"; color: Theme.accent; font-size: Theme.fs-xs; font-weight: 600; letter-spacing: 0.5px; }
+            nt := Text { text: "NEW"; color: Theme.back.mark; font-size: Theme.fs-xs; font-weight: 600; letter-spacing: 0.5px; }
         }
     }
     // Top of the list: older messages can be asked for, are coming, or there are none.
@@ -272,7 +278,7 @@ component MessageItem inherits VerticalLayout {
             text: m.label;
             font-size: Theme.fs-sm;
             font-weight: 500;
-            color: ta.has-hover ? Theme.text : Theme.link;
+            color: ta.has-hover ? Theme.back.text : Theme.back.link;
             animate color { duration: Theme.fast; easing: ease-out; }
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -289,7 +295,7 @@ component MessageItem inherits VerticalLayout {
             text: m.label;
             font-size: Theme.fs-sm;
             font-weight: 500;
-            color: gta.has-hover ? Theme.text : Theme.link;
+            color: gta.has-hover ? Theme.back.text : Theme.back.link;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -302,7 +308,7 @@ component MessageItem inherits VerticalLayout {
         height: 36px;
         text: m.label;
         font-size: Theme.fs-sm;
-        color: Theme.text-faint;
+        color: Theme.back.faint;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -321,12 +327,12 @@ component MessageItem inherits VerticalLayout {
             y: m.head ? 6px : 0px;
             width: parent.width - 2 * Theme.s2;
             height: parent.height - self.y;
-            background: m.selected ? Theme.selected : row-ta.has-hover || mrow.bar-over ? Theme.hover : transparent;
+            background: m.selected ? root.ink.selected : row-ta.has-hover || mrow.bar-over ? root.ink.hover : root.tinted ? root.ink.fill : transparent;
             border-radius: Theme.radius;
             // A fixed 1 px edge that is clear when not selected, so the highlight fades and
             // nothing jumps.
             border-width: 1px;
-            border-color: m.selected ? Theme.border-strong : transparent;
+            border-color: m.selected ? root.ink.edge : transparent;
             animate background, border-color { duration: Theme.fast; easing: ease-out; }
         }
         // Only a message that just arrived fades in: a history load never does.
@@ -358,7 +364,7 @@ component MessageItem inherits VerticalLayout {
                         width: 44px;
                         text: m.time;
                         font-size: Theme.fs-xs;
-                        color: Theme.text-faint;
+                        color: root.ink.faint;
                         horizontal-alignment: center;
                     }
                 }
@@ -372,9 +378,9 @@ component MessageItem inherits VerticalLayout {
                             text: m.mine ? "You" : m.sender;
                             font-weight: 600;
                             font-size: Theme.fs-body;
-                            color: Theme.text;
+                            color: root.ink.text;
                         }
-                        Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                        Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                     }
                     // Reply quote: who and the first line, above the text.
                     if m.reply-sender != "": HorizontalLayout {
@@ -387,18 +393,18 @@ component MessageItem inherits VerticalLayout {
                             Path {
                                 viewbox-width: 18; viewbox-height: 10;
                                 commands: "M 1 10 L 1 1 L 18 1";
-                                stroke: Theme.border-strong;
+                                stroke: root.ink.edge;
                                 stroke-width: 1.5px;
                             }
                         }
-                        Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-dim; overflow: elide; max-width: 160px; min-width: 0px; }
-                        Text { text: m.reply-text; font-size: Theme.fs-sm; color: Theme.text-faint; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                        Text { text: m.reply-sender; font-size: Theme.fs-sm; font-weight: 500; color: root.ink.dim; overflow: elide; max-width: 160px; min-width: 0px; }
+                        Text { text: m.reply-text; font-size: Theme.fs-sm; color: root.ink.faint; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
                     }
                     if m.has-text: StyledText {
                         text: m.body;
-                        default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
+                        default-color: m.state == "pending" ? root.ink.dim : root.ink.text;
                         default-font-size: Theme.fs-body;
-                        link-color: Theme.link;
+                        link-color: root.ink.link;
                         selectable: true;
                         link-clicked(u) => { root.link(u); }
                     }
@@ -421,32 +427,33 @@ component MessageItem inherits VerticalLayout {
                             alignment: start;
                             for r in m.reactions: ReactionChip {
                                 r: r;
+                                ink: root.ink;
                                 clickable: m.can-react;
                                 clicked => { root.react(m.id, r.emoji); }
                             }
-                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                             if m.state == "pending": HorizontalLayout {
                                 spacing: 4px;
-                                Icon { kind: "clock"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
-                                Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                Icon { kind: "clock"; width: 12px; height: 12px; y: 5px; tint: root.ink.faint; }
+                                Text { text: m.progress != "" ? m.progress : "Sending"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                             }
-                            if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                            if m.state == "sent": Text { text: "Sent"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                             if m.state == "delivered": HorizontalLayout {
                                 spacing: 4px;
-                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.text-faint; }
-                                Text { text: "Delivered"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: root.ink.faint; }
+                                Text { text: "Delivered"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                             }
                             if m.state == "read": HorizontalLayout {
                                 spacing: 4px;
-                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: Theme.accent; }
-                                Text { text: "Read"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                Icon { kind: "check"; width: 12px; height: 12px; y: 5px; tint: root.ink.mark; }
+                                Text { text: "Read"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                             }
                         }
                     }
                     if m.state == "failed": HorizontalLayout {
                         spacing: 4px;
                         Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
-                        Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                        Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: root.ink.set ? root.ink.text : Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                     }
                 }
             }
@@ -475,7 +482,7 @@ component MessageItem inherits VerticalLayout {
                         text: m.sender;
                         font-size: Theme.fs-sm;
                         font-weight: 600;
-                        color: Theme.text-dim;
+                        color: Theme.back.dim;
                         overflow: elide;
                         min-width: 0px;
                     }
@@ -486,7 +493,7 @@ component MessageItem inherits VerticalLayout {
                             border-width: 1px;
                             // Selected: the focus colour on its edge (the list layout tints the
                             // row instead).
-                            border-color: m.state == "failed" ? Theme.danger : m.selected ? Theme.focus : Theme.border;
+                            border-color: m.state == "failed" ? Theme.danger : m.selected ? (root.ink.set ? root.ink.text : Theme.focus) : Theme.border;
                             animate border-color { duration: Theme.fast; easing: ease-out; }
                             border-radius: Theme.radius;
                             // Inside a run the corners that touch the next bubble are square.
@@ -541,9 +548,9 @@ component MessageItem inherits VerticalLayout {
                                     spacing: Theme.s2;
                                     if m.has-text: StyledText {
                                         text: m.body;
-                                        default-color: m.state == "pending" ? Theme.text-dim : Theme.text;
+                                        default-color: m.state == "pending" ? root.ink.dim : root.ink.text;
                                         default-font-size: Theme.fs-body;
-                                        link-color: Theme.link;
+                                        link-color: root.ink.link;
                                         selectable: true;
                                         horizontal-stretch: 1;
                                         min-width: 0px;
@@ -555,25 +562,25 @@ component MessageItem inherits VerticalLayout {
                                         horizontal-stretch: 0;
                                         HorizontalLayout {
                                             spacing: 4px;
-                                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
-                                            Text { text: m.time; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
+                                            Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                                             if m.state == "pending": Rectangle {
                                                 width: 12px;
                                                 height: 14px;
-                                                Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                                                Icon { kind: "clock"; width: 12px; height: 12px; y: 1px; tint: root.ink.faint; }
                                             }
-                                            if m.state == "pending" && m.progress == "": Text { text: "Sending"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                                            if m.state == "pending" && m.progress == "": Text { text: "Sending"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                                             // Sent is one check, delivered two, read two in the accent.
                                             if m.state == "sent": Rectangle {
                                                 width: 12px;
                                                 height: 14px;
-                                                Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: Theme.text-faint; }
+                                                Icon { kind: "check"; width: 12px; height: 12px; y: 1px; tint: root.ink.faint; }
                                             }
                                             if m.state == "delivered" || m.state == "read": Rectangle {
                                                 width: 18px;
                                                 height: 14px;
-                                                Icon { kind: "check"; x: 0px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? Theme.accent : Theme.text-faint; }
-                                                Icon { kind: "check"; x: 6px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? Theme.accent : Theme.text-faint; }
+                                                Icon { kind: "check"; x: 0px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? root.ink.mark : root.ink.faint; }
+                                                Icon { kind: "check"; x: 6px; y: 1px; width: 12px; height: 12px; tint: m.state == "read" ? root.ink.mark : root.ink.faint; }
                                             }
                                         }
                                     }
@@ -582,7 +589,7 @@ component MessageItem inherits VerticalLayout {
                                     padding-left: Theme.s3;
                                     padding-right: Theme.s3;
                                     padding-bottom: 6px;
-                                    Text { text: m.progress; font-size: Theme.fs-xs; color: Theme.text-faint; overflow: elide; min-width: 0px; }
+                                    Text { text: m.progress; font-size: Theme.fs-xs; color: root.ink.faint; overflow: elide; min-width: 0px; }
                                 }
                                 if m.state == "failed": HorizontalLayout {
                                     padding-left: Theme.s3;
@@ -590,7 +597,7 @@ component MessageItem inherits VerticalLayout {
                                     padding-bottom: 6px;
                                     spacing: 4px;
                                     Icon { kind: "alert"; width: 12px; height: 12px; y: 1px; tint: Theme.danger-text; }
-                                    Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                                    Text { text: "NOT SENT - " + m.fail-reason; font-size: Theme.fs-xs; font-weight: 600; color: root.ink.set ? root.ink.text : Theme.danger-text; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                                 }
                             }
                             // The actions hang off the bubble's top outer corner, kept inside the
@@ -622,6 +629,7 @@ component MessageItem inherits VerticalLayout {
                             alignment: m.mine ? end : start;
                             for r in m.reactions: ReactionChip {
                                 r: r;
+                                ink: Theme.back;
                                 clickable: m.can-react;
                                 clicked => { root.react(m.id, r.emoji); }
                             }
@@ -1109,6 +1117,16 @@ export component Conversation inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1;
+            // The chat background (the pane colour unless one was chosen) and its quiet pattern.
+            background: Theme.back.fill;
+            Image {
+                source: Theme.pattern;
+                horizontal-tiling: repeat;
+                vertical-tiling: repeat;
+                width: parent.width;
+                height: parent.height;
+                accessible-role: none;
+            }
             list := ListView {
                 for m in root.messages: MessageItem {
                     m: m;

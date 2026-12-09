@@ -715,6 +715,31 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if (theme.get_fast(), theme.get_normal()) != (100, 150) {
                         return fail("motion on did not bring the durations back".into());
                     }
+                    // Colours: nothing chosen draws what the window always had, a new accent
+                    // applies at once without a restart, and the old one comes back.
+                    let was = if theme.get_dark() {
+                        0x8b93ff
+                    } else {
+                        0x4c56d4_u32
+                    };
+                    let was =
+                        slint::Color::from_rgb_u8((was >> 16) as u8, (was >> 8) as u8, was as u8);
+                    if theme.get_accent() != was || theme.get_back().set || theme.get_own_ink().set
+                    {
+                        return fail("the default colours are not the old ones".into());
+                    }
+                    win.invoke_pref_changed("gui.accent".into(), "teal".into());
+                    if theme.get_accent() == was || win.get_colour_note().is_empty() {
+                        return fail("a new accent did not apply at once".into());
+                    }
+                    win.invoke_pref_changed("gui.accent".into(), "#12".into());
+                    if theme.get_accent() == was || shell.app().settings().gui.accent != "teal" {
+                        return fail("a bad colour changed the accent".into());
+                    }
+                    win.invoke_pref_changed("gui.reset_colours".into(), "press".into());
+                    if theme.get_accent() != was {
+                        return fail("Reset colours did not bring the old accent back".into());
+                    }
                     // A plain k types into the message box and opens nothing.
                     type_text(&win, "k");
                     go(Phase::SwitcherOpen);

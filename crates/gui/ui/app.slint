@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, Look } from "theme.slint";
 import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay } from "conversation.slint";
@@ -6,7 +6,7 @@ import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, Member
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow }
+export { Theme, Look, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -103,6 +103,7 @@ export component MainWindow inherits Window {
     in property <bool> settings-open;
     in property <string> settings-page: "Appearance";
     in property <[PrefRow]> pref-rows;
+    in property <string> colour-note;
     in property <TeamsForm> teams;
     in property <string> teams-status;
     in property <string> teams-tone: "neutral";
@@ -312,6 +313,7 @@ export component MainWindow inherits Window {
             if root.settings-open: Settings {
                 page: root.settings-page;
                 rows: root.pref-rows;
+                colour-note: root.colour-note;
                 teams: root.teams;
                 teams-status: root.teams-status;
                 teams-tone: root.teams-tone;

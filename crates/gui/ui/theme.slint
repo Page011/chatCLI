@@ -4,6 +4,22 @@
 
 import { Palette } from "std-widgets.slint";
 
+// The colours of one surface the text sits on, chosen in Rust (`colours.rs`): the fill, the
+// text that reads on it and the shades of it. `set` is false when the user changed nothing for
+// it, and the plain theme colours are used.
+export struct Look {
+    set: bool,
+    fill: color,
+    text: color,
+    dim: color,
+    faint: color,
+    link: color,
+    mark: color,
+    hover: color,
+    selected: color,
+    edge: color,
+}
+
 export global Theme {
     // "dark", "light" or "system" (the setting [gui] theme). System follows the operating
     // system's colour scheme, and dark where it cannot tell.
@@ -34,13 +50,58 @@ export global Theme {
     out property <color> text-dim: dark ? #b1b5bc : #3f434a;
     out property <color> text-faint: dark ? #858a93 : #5f636b;
 
-    // Accent: `accent` for outlines and marks, `accent-solid` behind white text.
-    out property <color> accent: dark ? #8b93ff : #4c56d4;
-    out property <color> accent-solid: dark ? #5862e0 : #4a53d0;
-    out property <color> accent-soft: dark ? #8b93ff1f : #4c56d414;
+    // Accent: `accent` for outlines and marks, `accent-solid` behind white text. Rust derives
+    // both modes from the one colour in [gui] accent and sets these; the defaults are the
+    // colours the window has always had.
+    in property <color> accent-light: #4c56d4;
+    in property <color> accent-dark: #8b93ff;
+    in property <color> accent-solid-light: #4a53d0;
+    in property <color> accent-solid-dark: #5862e0;
+    in property <color> accent-soft-light: #4c56d414;
+    in property <color> accent-soft-dark: #8b93ff1f;
+    in property <color> link-light: #3f49c9;
+    in property <color> link-dark: #9aa2ff;
+    in property <color> focus-light: #4c56d4;
+    in property <color> focus-dark: #8b93ff;
+    out property <color> accent: dark ? accent-dark : accent-light;
+    out property <color> accent-solid: dark ? accent-solid-dark : accent-solid-light;
+    out property <color> accent-soft: dark ? accent-soft-dark : accent-soft-light;
     out property <color> on-accent: #ffffff;
-    out property <color> link: dark ? #9aa2ff : #3f49c9;
-    out property <color> focus: dark ? #8b93ff : #4c56d4;
+    out property <color> link: dark ? link-dark : link-light;
+    out property <color> focus: dark ? focus-dark : focus-light;
+
+    // The user's message colours and chat background, per mode (Rust sets both). A Look whose
+    // `set` is false means nothing was chosen. `own-explicit`: the own-message colour was typed,
+    // so the list layout tints the rows; otherwise a changed accent only recolours the bubbles.
+    in property <Look> own-light;
+    in property <Look> own-dark;
+    in property <Look> other-light;
+    in property <Look> other-dark;
+    in property <Look> back-light;
+    in property <Look> back-dark;
+    in property <bool> own-explicit: false;
+    // The pattern tile of the chat background for each mode: empty for plain.
+    in property <image> pattern-light;
+    in property <image> pattern-dark;
+    out property <image> pattern: dark ? pattern-dark : pattern-light;
+    // The plain colours, as a Look: what text on a surface uses when nothing was chosen.
+    out property <Look> plain: {
+        set: false, fill: main, text: text, dim: text-dim, faint: text-faint, link: link,
+        mark: accent, hover: hover, selected: selected, edge: border-strong,
+    };
+    property <Look> own-look: dark ? own-dark : own-light;
+    property <Look> other-look: dark ? other-dark : other-light;
+    property <Look> back-look: dark ? back-dark : back-light;
+    // The chat background and the text on it.
+    out property <Look> back: back-look.set ? back-look : plain;
+    // The text on a bubble, in the bubble layout.
+    out property <Look> bubble-own-ink: own-look.set ? own-look : plain;
+    out property <Look> bubble-other-ink: other-look.set ? other-look : plain;
+    out property <bool> other-explicit: other-look.set;
+    // The text on a message in either layout: the bubble's, or in the list the row's tint (when
+    // one was typed) or the background's.
+    out property <Look> own-ink: bubbles ? bubble-own-ink : own-explicit ? own-look : back;
+    out property <Look> other-ink: bubbles ? bubble-other-ink : other-look.set ? other-look : back;
 
     // Red means an error and nothing else.
     out property <color> danger: dark ? #ff6b6b : #b42328;
@@ -50,8 +111,8 @@ export global Theme {
     // The @ badge: dark text on amber in dark, white on deep amber in light.
     // Message bubbles: yours a tint of the accent over the pane, the others' the raised surface.
     // Opaque, so the text on them keeps its contrast whatever is behind the row.
-    out property <color> bubble-own: accent.mix(main, 0.12);
-    out property <color> bubble-other: raised;
+    out property <color> bubble-own: own-look.set ? own-look.fill : accent.mix(main, 0.12);
+    out property <color> bubble-other: other-look.set ? other-look.fill : raised;
     out property <color> mention-fill: dark ? #e8a23c : #8f5600;
     out property <color> mention-text: dark ? #1a1205 : #ffffff;
     // Text on a warn or error fill (the rail "!").

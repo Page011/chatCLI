@@ -13,9 +13,11 @@ use std::time::Duration;
 use chatcli_core::log;
 use chatcli_core::model::{now_ms, CommandTx, Event, EventRx, Network, Status};
 use chatcli_core::runtime::UiCtx;
-use chatcli_core::settings::{GuiTheme, MessageLayout, NetworkColumn};
+use chatcli_core::settings::{ChatPattern, GuiSettings, GuiTheme, MessageLayout, NetworkColumn};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
+};
 use tokio::time::{timeout_at, Instant};
 
 use crate::app::{
@@ -25,6 +27,7 @@ use crate::away;
 use crate::bind::{self, PrefItem};
 use crate::clip::{self, Clipboard};
 use crate::clock::Fmt;
+use crate::colours::{self, Rgb};
 use crate::dialog;
 use crate::find;
 use crate::motion;
@@ -33,8 +36,8 @@ use crate::prefs::{self, Page};
 use crate::qr;
 use crate::relay::{self, Line};
 use crate::ui::{
-    AboutLine, Attachment, ChatRow, EmojiRow, FindRow, MainWindow, MemberRow, MenuRow, MsgRow,
-    NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
+    AboutLine, Attachment, ChatRow, EmojiRow, FindRow, Look as UiLook, MainWindow, MemberRow,
+    MenuRow, MsgRow, NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
 };
 use crate::view::{
     self, BodyCache, ChatItem, EmojiItem, FindItem, Kind, Look, MemberItem, MsgItem, PopupLine,
@@ -97,6 +100,68 @@ struct MsgSig {
 }
 
 /// What the models show now, as plain rows, so the next refresh changes only what differs.
+fn colour(c: Rgb) -> slint::Color {
+    slint::Color::from_rgb_u8(c.0, c.1, c.2)
+}
+
+fn ui_look(l: &colours::Look) -> UiLook {
+    UiLook {
+        set: l.set,
+        fill: colour(l.fill),
+        text: colour(l.text),
+        dim: colour(l.dim),
+        faint: colour(l.faint),
+        link: colour(l.link),
+        mark: colour(l.mark),
+        hover: colour(l.hover),
+        selected: colour(l.selected),
+        edge: colour(l.edge),
+    }
+}
+
+/// The pattern's tile as an image, empty for the plain pattern.
+fn tile_image(pattern: ChatPattern, ink: Option<colours::Ink>) -> Image {
+    let Some((w, h, px)) = ink.and_then(|i| colours::tile(pattern, i)) else {
+        return Image::default();
+    };
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    buf.make_mut_bytes().copy_from_slice(&px);
+    Image::from_rgba8(buf)
+}
+
+/// Gives `Theme` the colours of the settings in both modes (Theme picks by its own `dark`), and
+/// returns the line for the sample: the lowest text ratio.
+pub fn apply_colours(theme: &Theme, g: &GuiSettings) -> String {
+    let c = colours::derive(g)
+        .or_else(|| colours::derive(&GuiSettings::default()))
+        .expect("the default colours read");
+    let (l, d) = (&c.light, &c.dark);
+    theme.set_accent_light(colour(l.accent.accent));
+    theme.set_accent_dark(colour(d.accent.accent));
+    theme.set_accent_solid_light(colour(l.accent.solid));
+    theme.set_accent_solid_dark(colour(d.accent.solid));
+    theme.set_accent_soft_light(
+        colour(l.accent.accent).with_alpha(f32::from(l.accent.soft_alpha) / 255.0),
+    );
+    theme.set_accent_soft_dark(
+        colour(d.accent.accent).with_alpha(f32::from(d.accent.soft_alpha) / 255.0),
+    );
+    theme.set_link_light(colour(l.accent.link));
+    theme.set_link_dark(colour(d.accent.link));
+    theme.set_focus_light(colour(l.accent.focus));
+    theme.set_focus_dark(colour(d.accent.focus));
+    theme.set_own_light(ui_look(&l.own));
+    theme.set_own_dark(ui_look(&d.own));
+    theme.set_other_light(ui_look(&l.other));
+    theme.set_other_dark(ui_look(&d.other));
+    theme.set_back_light(ui_look(&l.back));
+    theme.set_back_dark(ui_look(&d.back));
+    theme.set_own_explicit(!g.bubble_own.is_empty());
+    theme.set_pattern_light(tile_image(g.chat_pattern, l.pattern));
+    theme.set_pattern_dark(tile_image(g.chat_pattern, d.pattern));
+    colours::ratio_note(&c)
+}
+
 #[derive(Default)]
 struct Shown {
     tabs: Vec<TabView>,
@@ -127,6 +192,8 @@ struct Shown {
     /// The theme, radius, motion and bubble layout last given to the window, so the window's own
     /// copy (a screenshot's) is not overwritten on every refresh.
     look: Option<(GuiTheme, u8, bool, bool)>,
+    /// The colour settings last turned into the window's colours.
+    colours: Option<(String, String, String, String, ChatPattern)>,
     /// The network column and chat list width last given to the window, likewise.
     columns: Option<(bool, u16)>,
     qr_code: String,
@@ -988,7 +1055,7 @@ impl Shell {
         }
     }
 
-    /// Gives the window the theme, corner radius and message layout of the settings, and tells the app which
+    /// Gives the window the theme, corner radius, message layout and colours of the settings, and tells the app which
     /// colours are on now (the system's, when the setting follows it).
     fn sync_look(&self, win: &MainWindow) {
         let Ok(mut app) = self.app.try_borrow_mut() else {
@@ -1012,6 +1079,18 @@ impl Shell {
             theme.set_radius(f32::from(look.1));
             theme.set_motion_on(look.2);
             theme.set_bubbles(look.3);
+        }
+        let g = &app.settings().gui;
+        let key = (
+            g.accent.clone(),
+            g.bubble_own.clone(),
+            g.bubble_other.clone(),
+            g.chat_background.clone(),
+            g.chat_pattern,
+        );
+        if shown.colours.as_ref() != Some(&key) {
+            shown.colours = Some(key);
+            win.set_colour_note(apply_colours(&win.global::<Theme>(), g).into());
         }
         let columns = (
             app.settings().gui.networks == NetworkColumn::Thin,

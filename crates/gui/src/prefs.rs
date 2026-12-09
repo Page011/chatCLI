@@ -7,10 +7,13 @@
 //! kind; the app handles them itself.
 
 use chatcli_core::settings::{
-    SettingEdit, SettingValue, Settings, CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN,
-    DATE_ORDERS, GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, MESSAGE_LAYOUTS, NETWORK_COLUMNS,
-    NOTIFY_PREVIEWS, TIME_FORMATS,
+    accent_rgb, accent_spelling, fill_spelling, GuiSettings, SettingEdit, SettingValue, Settings,
+    CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN, CHAT_PATTERNS, DATE_ORDERS, GUI_ACCENTS,
+    GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS,
+    TIME_FORMATS,
 };
+
+use crate::colours::{self, Rgb};
 
 /// A page of the settings screen, in the order the list shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +64,12 @@ pub enum Id {
     Theme,
     Radius,
     Motion,
+    Accent,
+    BubbleOwn,
+    BubbleOther,
+    ChatBackground,
+    ChatPattern,
+    ResetColours,
     TimeFormat,
     DateOrder,
     MessageLayout,
@@ -80,10 +89,16 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 19] = [
+    pub const ALL: [Id; 25] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
+        Id::Accent,
+        Id::BubbleOwn,
+        Id::BubbleOther,
+        Id::ChatBackground,
+        Id::ChatPattern,
+        Id::ResetColours,
         Id::TimeFormat,
         Id::DateOrder,
         Id::MessageLayout,
@@ -108,6 +123,12 @@ impl Id {
             Id::Theme => "gui.theme",
             Id::Radius => "gui.radius",
             Id::Motion => "gui.motion",
+            Id::Accent => "gui.accent",
+            Id::BubbleOwn => "gui.bubble_own",
+            Id::BubbleOther => "gui.bubble_other",
+            Id::ChatBackground => "gui.chat_background",
+            Id::ChatPattern => "gui.chat_pattern",
+            Id::ResetColours => "gui.reset_colours",
             Id::TimeFormat => "layout.time_format",
             Id::DateOrder => "layout.date_order",
             Id::MessageLayout => "gui.message_layout",
@@ -146,6 +167,10 @@ pub enum Kind {
     Number,
     /// A whole number moved on a track.
     Slider,
+    /// A colour typed as `#rrggbb` (a preset name too, where the row has presets).
+    Colour,
+    /// A button: pressing it sends the id with the value "press".
+    Action,
 }
 
 impl Kind {
@@ -155,6 +180,8 @@ impl Kind {
             Kind::Choice => "choice",
             Kind::Number => "number",
             Kind::Slider => "slider",
+            Kind::Colour => "colour",
+            Kind::Action => "action",
         }
     }
 }
@@ -170,16 +197,20 @@ pub struct Row {
     pub value: String,
     /// The labels of a Choice, in the order they are shown.
     pub options: Vec<&'static str>,
+    /// The colours of a Colour row's presets, in the order of `options`.
+    pub swatches: Vec<Rgb>,
 }
 
 pub const MSG_CACHE: &str = "INVALID - use a whole number from 1 to 100000";
 pub const MSG_DAYS: &str = "INVALID - use a whole number from 1 to 3650";
 pub const MSG_FILE: &str = "INVALID - use a whole number from 1 to 2048";
+pub const MSG_COLOUR: &str = "INVALID - use a colour like #4a53d0";
 
 // Spelling in `settings.toml` and the label the window shows for it.
 const THEME_LABELS: [(&str, &str); 3] =
     [("dark", "Dark"), ("light", "Light"), ("system", "System")];
 const MOTION_LABELS: [(&str, &str); 3] = [("system", "System"), ("on", "On"), ("off", "Off")];
+const PATTERN_LABELS: [(&str, &str); 3] = [("plain", "Plain"), ("dots", "Dots"), ("grid", "Grid")];
 const LAYOUT_LABELS: [(&str, &str); 2] = [("list", "List"), ("bubbles", "Bubbles")];
 const NETWORK_LABELS: [(&str, &str); 2] = [("full", "Full"), ("thin", "Thin")];
 const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
@@ -220,6 +251,7 @@ fn toggle(id: Id, name: &'static str, note: &'static str, on: bool) -> Row {
         kind: Kind::Toggle,
         value: on_off(on),
         options: Vec::new(),
+        swatches: Vec::new(),
     }
 }
 
@@ -231,6 +263,7 @@ fn number(id: Id, name: &'static str, note: &'static str, value: String) -> Row 
         kind: Kind::Number,
         value,
         options: Vec::new(),
+        swatches: Vec::new(),
     }
 }
 
@@ -248,6 +281,19 @@ fn choice(
         kind: Kind::Choice,
         value: label_for(table, current).to_string(),
         options: labels(table),
+        swatches: Vec::new(),
+    }
+}
+
+fn colour(id: Id, name: &'static str, note: &'static str, value: &str) -> Row {
+    Row {
+        id,
+        name,
+        note,
+        kind: Kind::Colour,
+        value: value.to_string(),
+        options: Vec::new(),
+        swatches: Vec::new(),
     }
 }
 
@@ -273,6 +319,7 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                 kind: Kind::Slider,
                 value: s.gui.radius.to_string(),
                 options: Vec::new(),
+                swatches: Vec::new(),
             },
             choice(
                 Id::Motion,
@@ -284,6 +331,55 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                     .find(|(_, m)| *m == s.gui.motion)
                     .map_or("system", |(n, _)| n),
             ),
+            Row {
+                id: Id::Accent,
+                name: "Accent",
+                note: "A preset, or type #rrggbb.",
+                kind: Kind::Colour,
+                value: s.gui.accent.clone(),
+                options: GUI_ACCENTS.iter().map(|(n, _)| *n).collect(),
+                swatches: GUI_ACCENTS
+                    .iter()
+                    .filter_map(|(_, hex)| accent_rgb(hex))
+                    .collect(),
+            },
+            colour(
+                Id::BubbleOwn,
+                "My messages",
+                "Empty: from the accent.",
+                &s.gui.bubble_own,
+            ),
+            colour(
+                Id::BubbleOther,
+                "Other messages",
+                "Empty: the usual grey.",
+                &s.gui.bubble_other,
+            ),
+            colour(
+                Id::ChatBackground,
+                "Chat background",
+                "Empty: the pane colour.",
+                &s.gui.chat_background,
+            ),
+            choice(
+                Id::ChatPattern,
+                "Pattern",
+                "Drawn faintly behind the messages.",
+                &PATTERN_LABELS,
+                CHAT_PATTERNS
+                    .iter()
+                    .find(|(_, p)| *p == s.gui.chat_pattern)
+                    .map_or("plain", |(n, _)| n),
+            ),
+            Row {
+                id: Id::ResetColours,
+                name: "Reset colours",
+                note: "Accent, messages and background.",
+                kind: Kind::Action,
+                value: "Reset".to_string(),
+                options: Vec::new(),
+                swatches: Vec::new(),
+            },
         ],
         Page::Layout => vec![
             choice(
@@ -515,6 +611,53 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             n.gui.motion = motion;
             edit(table, key, motion.to_setting())
         }
+        Id::Accent => {
+            let sp = accent_spelling(value).ok_or(MSG_COLOUR)?;
+            n.gui.accent = sp.clone();
+            edit(table, key, SettingValue::Str(sp))
+        }
+        Id::BubbleOwn | Id::BubbleOther | Id::ChatBackground => {
+            let sp = fill_spelling(value).ok_or(MSG_COLOUR)?;
+            let slot = match id {
+                Id::BubbleOwn => &mut n.gui.bubble_own,
+                Id::BubbleOther => &mut n.gui.bubble_other,
+                _ => &mut n.gui.chat_background,
+            };
+            slot.clone_from(&sp);
+            if sp.is_empty() {
+                vec![SettingEdit::remove(table, key)]
+            } else {
+                edit(table, key, SettingValue::Str(sp))
+            }
+        }
+        Id::ChatPattern => {
+            let sp = spelled(&PATTERN_LABELS)?;
+            let (_, v) = CHAT_PATTERNS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such pattern")?;
+            n.gui.chat_pattern = v;
+            edit(table, key, v.to_setting())
+        }
+        Id::ResetColours => {
+            let d = GuiSettings::default();
+            n.gui.accent = d.accent;
+            n.gui.bubble_own = d.bubble_own;
+            n.gui.bubble_other = d.bubble_other;
+            n.gui.chat_background = d.chat_background;
+            n.gui.chat_pattern = d.chat_pattern;
+            [
+                "accent",
+                "bubble_own",
+                "bubble_other",
+                "chat_background",
+                "chat_pattern",
+            ]
+            .iter()
+            .map(|k| SettingEdit::remove(table, k))
+            .collect()
+        }
         Id::TimeFormat => {
             let sp = spelled(&TIME_LABELS)?;
             let (_, v) = TIME_FORMATS
@@ -629,6 +772,9 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
             edit(table, key, SettingValue::Bool(n.whatsapp.download_images))
         }
     };
+    if n.gui != s.gui && colours::derive(&n.gui).is_none() {
+        return Err(colours::UNREADABLE.to_string());
+    }
     Ok((n, edits))
 }
 
@@ -636,7 +782,8 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
 mod tests {
     use super::*;
     use chatcli_core::settings::{
-        DateOrder, GuiMotion, GuiTheme, MessageLayout, NetworkColumn, NotifyPreview, TimeFormat,
+        ChatPattern, DateOrder, GuiMotion, GuiTheme, MessageLayout, NetworkColumn, NotifyPreview,
+        TimeFormat,
     };
 
     fn run(s: &Settings, id: Id, v: &str) -> (Settings, Vec<SettingEdit>) {
@@ -902,6 +1049,10 @@ mod tests {
                 Kind::Toggle => "off".to_string(),
                 Kind::Choice => r.options[0].to_string(),
                 Kind::Number | Kind::Slider => r.value.clone(),
+                Kind::Colour if !r.options.is_empty() => r.options[1].to_string(),
+                Kind::Colour => "#102030".to_string(),
+                // Reset writes one edit for each colour key (tested on its own).
+                Kind::Action => continue,
             };
             let (_, edits) = run(&s, id, &value);
             assert_eq!(edits.len(), 1, "{id:?}");
@@ -911,5 +1062,70 @@ mod tests {
                 (table, key)
             );
         }
+    }
+
+    #[test]
+    fn a_colour_is_saved_in_its_lower_case_form_or_refused_with_the_sentence() {
+        let s = Settings::default();
+        let (n, edits) = run(&s, Id::Accent, " #AABBCC ");
+        assert_eq!(n.gui.accent, "#aabbcc");
+        assert_eq!(edits[0].value, Some(SettingValue::str("#aabbcc")));
+        assert_eq!(run(&s, Id::Accent, "Teal").0.gui.accent, "teal");
+        assert_eq!(
+            run(&s, Id::ChatBackground, "#101820").0.gui.chat_background,
+            "#101820"
+        );
+        for bad in ["#12345", "teal2", "#gggggg", "4a53d0", ""] {
+            assert_eq!(err(&s, Id::Accent, bad), MSG_COLOUR, "{bad:?}");
+        }
+        assert_eq!(MSG_COLOUR, "INVALID - use a colour like #4a53d0");
+        for id in [Id::BubbleOwn, Id::BubbleOther, Id::ChatBackground] {
+            assert_eq!(err(&s, id, "red"), MSG_COLOUR);
+            assert_eq!(err(&s, id, "#12"), MSG_COLOUR);
+        }
+        assert_eq!(
+            err(&s, Id::ChatPattern, "stripes"),
+            "INVALID - 'stripes' is not a choice"
+        );
+        assert_eq!(
+            run(&s, Id::ChatPattern, "Dots").0.gui.chat_pattern,
+            ChatPattern::Dots
+        );
+    }
+
+    #[test]
+    fn an_empty_fill_clears_it_and_reset_clears_every_colour() {
+        let mut s = Settings::default();
+        s.gui.bubble_own = "#112233".to_string();
+        let (n, edits) = run(&s, Id::BubbleOwn, "");
+        assert_eq!(n.gui.bubble_own, "");
+        assert_eq!(edits, vec![SettingEdit::remove("gui", "bubble_own")]);
+        s.gui.accent = "teal".to_string();
+        s.gui.bubble_other = "#445566".to_string();
+        s.gui.chat_background = "#000000".to_string();
+        s.gui.chat_pattern = ChatPattern::Grid;
+        s.gui.radius = 5;
+        let (n, edits) = run(&s, Id::ResetColours, "press");
+        assert_eq!(
+            n.gui,
+            GuiSettings {
+                radius: 5,
+                ..GuiSettings::default()
+            }
+        );
+        assert_eq!(edits.len(), 5);
+        assert!(edits.iter().all(|e| e.value.is_none() && e.table == "gui"));
+    }
+
+    #[test]
+    fn the_accent_row_offers_the_presets_with_their_colours() {
+        let r = rows(Page::Appearance, &Settings::default())
+            .into_iter()
+            .find(|r| r.id == Id::Accent)
+            .unwrap();
+        assert_eq!((r.kind, r.value.as_str()), (Kind::Colour, "indigo"));
+        assert_eq!(r.options.len(), GUI_ACCENTS.len());
+        assert_eq!(r.swatches.len(), GUI_ACCENTS.len());
+        assert_eq!(r.swatches[0], (0x4a, 0x53, 0xd0));
     }
 }
