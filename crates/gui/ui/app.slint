@@ -1,12 +1,12 @@
 import { Theme, Look } from "theme.slint";
-import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow } from "data.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay } from "conversation.slint";
-import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, MembersPanel, FindPanel } from "panels.slint";
+import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, SidePanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, Look, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow }
+export { Theme, Look, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -125,13 +125,23 @@ export component MainWindow inherits Window {
     in property <string> picker-heading;
     in property <string> picker-name;
 
-    // The open chat is a group; the members panel and what it lists.
+    // The open chat is a group; the side panel, the tab it shows and what its lists hold.
     in property <bool> chat-group;
-    in property <bool> members-open;
-    in property <string> members-state: "loading";
-    in property <string> members-note;
-    in property <int> members-count;
+    in property <bool> panel-open;
+    in property <string> panel-tab: "media";
+    in property <string> panel-state: "loading";
+    in property <string> panel-note;
+    in property <string> panel-summary;
     in property <[MemberRow]> members;
+    in property <[PanelMediaRow]> media-rows;
+    in property <[PanelDocRow]> doc-rows;
+    in property <[PanelLinkRow]> link-rows;
+    // The panel's width as the window shows it: dragged live here, the app saves it when the
+    // drag ends. At zoom 100: the window draws it times the zoom.
+    in-out property <length> panel-width: 300px;
+    callback panel-resized(length);
+    property <length> panel-grab;
+    property <bool> panel-dragged;
 
     // The @name or :shortcode list above the message box, and the cursor the app asks for.
     in property <bool> popup-open;
@@ -158,7 +168,15 @@ export component MainWindow inherits Window {
     // The list never takes the room the conversation needs at the smallest window (the sign-in
     // pane with its steps, or a chat with the members panel open): 424 px is what is left of
     // 760 px beside the default list. A wider saved width comes back when the window grows.
-    property <length> shown-width: root.list-width <= 0px ? 0px : max(0px, min(root.list-width * Theme.zoom, root.width - root.rail-width - 424px * Theme.zoom));
+    // What the list can take beside the rail, the panel and the 424 px the conversation keeps:
+    // the width it is set to, or what is left while that is still a full list, else only the
+    // avatars when they fit, else nothing (never a sliver between).
+    property <length> list-room: max(0px, root.width - root.rail-width - root.panel-shown - 424px * Theme.zoom);
+    property <length> shown-width: root.list-width <= 0px ? 0px : root.list-room >= root.list-width * Theme.zoom ? root.list-width * Theme.zoom : root.list-room >= 220px * Theme.zoom ? root.list-room : root.list-room >= 72px * Theme.zoom ? 72px * Theme.zoom : 0px;
+    // The side panel takes what the conversation can spare beside the rail; it closes (draws
+    // nothing) when that is under 200 px, as the chat list does. The list gives way to it.
+    property <length> panel-room: max(0px, root.width - root.rail-width - 424px * Theme.zoom);
+    property <length> panel-shown: (root.panel-open && root.screen == "chat" && !root.settings-open && min(root.panel-width * Theme.zoom, root.panel-room) >= 200px * Theme.zoom) ? min(root.panel-width * Theme.zoom, root.panel-room) : 0px;
     property <length> grab;
     property <bool> dragged;
 
@@ -203,7 +221,11 @@ export component MainWindow inherits Window {
     callback cancel-target();
     callback gap();
     callback draft-cursor-moved(int);
-    callback members-toggle();
+    callback panel-toggle();
+    callback panel-tab-picked(string);
+    callback panel-more(string);
+    callback panel-pick(string, int);
+    callback panel-show(string, int);
     callback emoji-compose();
     callback popup-move(int);
     callback popup-accept();
@@ -269,6 +291,7 @@ export component MainWindow inherits Window {
                 if (root.find-open) { root.find-close(); return accept; }
                 if (root.switcher-open) { root.switcher-close(); return accept; }
                 if (root.settings-open) { root.settings-toggle(); return accept; }
+                if (root.panel-shown > 0px) { root.panel-toggle(); return accept; }
             }
             if (e.text == "k" && e.modifiers.control && root.screen != "signin" && !root.settings-open && !root.prompt-open) {
                 root.switcher-toggle();
@@ -381,7 +404,7 @@ export component MainWindow inherits Window {
                     Conversation {
                         horizontal-stretch: 1;
                         group: root.chat-group;
-                        members-open: root.members-open && root.chat-group;
+                        panel-open: root.panel-open;
                         popup-open: root.popup-open;
                         popup-title: root.popup-title;
                         popup-rows: root.popup-rows;
@@ -428,19 +451,30 @@ export component MainWindow inherits Window {
                         gap => { root.gap(); }
                         cursor(at) => { root.draft-cursor-moved(at); }
                         find => { root.find-opened(); }
-                        members => { root.members-toggle(); }
+                        panel => { root.panel-toggle(); }
                         emoji => { root.emoji-compose(); }
                         popup-move(d) => { root.popup-move(d); }
                         popup-accept => { root.popup-accept(); }
                         popup-pick(i) => { root.popup-pick(i); }
                         popup-close => { root.popup-close(); }
                     }
-                    if root.members-open && root.chat-group: MembersPanel {
-                        state: root.members-state;
-                        note: root.members-note;
-                        count: root.members-count;
-                        rows: root.members;
-                        close => { root.members-toggle(); }
+                    if root.panel-shown > 0px: SidePanel {
+                        open-width: root.panel-shown;
+                        which: root.panel-tab;
+                        group: root.chat-group;
+                        state: root.panel-state;
+                        note: root.panel-note;
+                        summary: root.panel-summary;
+                        members: root.members;
+                        media: root.media-rows;
+                        docs: root.doc-rows;
+                        links: root.link-rows;
+                        tab-picked(t) => { root.panel-tab-picked(t); }
+                        more(t) => { root.panel-more(t); }
+                        pick(t, i) => { root.panel-pick(t, i); }
+                        show(t, i) => { root.panel-show(t, i); }
+                        link(u) => { root.link(u); }
+                        close => { root.panel-toggle(); }
                     }
                     }
                     if root.screen == "signin": SignIn {
@@ -478,7 +512,7 @@ export component MainWindow inherits Window {
               Rectangle {
                 x: Theme.s4;
                 y: parent.height - self.height - Theme.s2;
-                width: parent.width - 2 * Theme.s4;
+                width: parent.width - 2 * Theme.s4 - root.panel-shown;
                 height: 20px * Theme.zoom;
                 background: Theme.main;
                 opacity: root.notice-visible ? 1 : 0;
@@ -528,6 +562,38 @@ export component MainWindow inherits Window {
                     root.list-width = Theme.sidebar-width / Theme.zoom;
                     root.list-resized(root.list-width);
                 }
+            }
+        }
+    }
+    // The side panel's left edge, 6 px wide over its border line. Dragging it left widens the
+    // panel, never past what leaves the conversation its 424 px; a double click puts it back.
+    if root.panel-shown > 0px: Rectangle {
+        x: root.width - root.panel-shown - 3px * Theme.zoom;
+        y: 0px;
+        width: 6px * Theme.zoom;
+        height: parent.height;
+        accessible-role: none;
+        TouchArea {
+            mouse-cursor: col-resize;
+            moved => {
+                if (self.pressed) {
+                    root.panel-dragged = true;
+                    root.panel-width = max(240px, min(560px, min((root.width - (self.absolute-position.x + self.mouse-x) - root.panel-grab) / Theme.zoom, root.panel-room / Theme.zoom)));
+                }
+            }
+            pointer-event(e) => {
+                if (e.button != PointerEventButton.left) { return; }
+                if (e.kind == PointerEventKind.down) {
+                    root.panel-grab = root.width - (self.absolute-position.x + self.mouse-x) - root.panel-shown;
+                    root.panel-dragged = false;
+                } else if (e.kind == PointerEventKind.up && root.panel-dragged) {
+                    root.panel-dragged = false;
+                    root.panel-resized(root.panel-width);
+                }
+            }
+            double-clicked => {
+                root.panel-width = 300px;
+                root.panel-resized(root.panel-width);
             }
         }
     }

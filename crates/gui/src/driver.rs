@@ -38,11 +38,12 @@ use crate::relay::{self, Line};
 use crate::room;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FindRow, Look as UiLook, MainWindow, MemberRow,
-    MenuRow, MsgRow, NetTab, PopupRow, PrefRow, RelayLine, SwitchRow, Theme,
+    MenuRow, MsgRow, NetTab, PanelDocRow, PanelLinkRow, PanelMediaRow, PopupRow, PrefRow,
+    RelayLine, SwitchRow, Theme,
 };
 use crate::view::{
-    self, BodyCache, ChatItem, EmojiItem, FindItem, Kind, Look, MemberItem, MsgItem, PopupLine,
-    SwitchItem, TabView,
+    self, BodyCache, ChatItem, DocItem, EmojiItem, FindItem, Kind, LinkItem, Look, MediaLine,
+    MemberItem, MsgItem, PopupLine, SwitchItem, TabView,
 };
 use crate::winstate::{self, Change, Drag};
 
@@ -183,6 +184,9 @@ struct Shown {
     menu: Vec<(&'static str, &'static str)>,
     popup: Vec<PopupLine>,
     members: Vec<MemberItem>,
+    media_rows: Vec<MediaLine>,
+    doc_rows: Vec<DocItem>,
+    link_rows: Vec<LinkItem>,
     find: Vec<FindItem>,
     prefs: Vec<PrefItem>,
     relay_lines: Vec<Line>,
@@ -199,6 +203,7 @@ struct Shown {
     colours: Option<(String, String, String, String, ChatPattern)>,
     /// The network column and chat list width last given to the window, likewise.
     columns: Option<(bool, u16)>,
+    panel_width: Option<u16>,
     qr_code: String,
     qr: Image,
     cards: Vec<CardItem>,
@@ -218,6 +223,9 @@ pub struct Shell {
     menu: Rc<VecModel<MenuRow>>,
     popup: Rc<VecModel<PopupRow>>,
     members: Rc<VecModel<MemberRow>>,
+    media_rows: Rc<VecModel<PanelMediaRow>>,
+    doc_rows: Rc<VecModel<PanelDocRow>>,
+    link_rows: Rc<VecModel<PanelLinkRow>>,
     find: Rc<VecModel<FindRow>>,
     prefs: Rc<VecModel<PrefRow>>,
     relay_lines: Rc<VecModel<RelayLine>>,
@@ -272,6 +280,9 @@ impl Shell {
             menu: Rc::new(VecModel::default()),
             popup: Rc::new(VecModel::default()),
             members: Rc::new(VecModel::default()),
+            media_rows: Rc::new(VecModel::default()),
+            doc_rows: Rc::new(VecModel::default()),
+            link_rows: Rc::new(VecModel::default()),
             find: Rc::new(VecModel::default()),
             prefs: Rc::new(VecModel::default()),
             relay_lines: Rc::new(VecModel::default()),
@@ -302,6 +313,9 @@ impl Shell {
         window.set_menu_rows(ModelRc::from(shell.menu.clone()));
         window.set_popup_rows(ModelRc::from(shell.popup.clone()));
         window.set_members(ModelRc::from(shell.members.clone()));
+        window.set_media_rows(ModelRc::from(shell.media_rows.clone()));
+        window.set_doc_rows(ModelRc::from(shell.doc_rows.clone()));
+        window.set_link_rows(ModelRc::from(shell.link_rows.clone()));
         window.set_find_rows(ModelRc::from(shell.find.clone()));
         window.set_pref_rows(ModelRc::from(shell.prefs.clone()));
         window.set_relay_lines(ModelRc::from(shell.relay_lines.clone()));
@@ -890,7 +904,26 @@ impl Shell {
         on!(on_gap, |s| s.load_gap());
         act!(on_draft_cursor_moved, |app, n, at| app
             .draft_cursor(n, usize::try_from(at).unwrap_or(0)));
-        act!(on_members_toggle, |app, n| app.members_toggle(n));
+        act!(on_panel_toggle, |app, n| app.panel_toggle(n));
+        act!(on_panel_tab_picked, |app, n, key| app
+            .panel_tab_picked(n, &key));
+        on!(on_panel_more, |s, key| s.run(|app| {
+            app.panel_more(&key);
+            Vec::new()
+        }));
+        act!(on_panel_pick, |app, n, tab, i| app.panel_pick(
+            n,
+            &tab,
+            usize::try_from(i).unwrap_or(usize::MAX)
+        ));
+        act!(on_panel_show, |app, n, tab, i| {
+            app.panel_show(n, &tab, usize::try_from(i).unwrap_or(usize::MAX));
+            Vec::new()
+        });
+        on!(on_panel_resized, |s, px| s.run(|app| {
+            app.set_side_panel_width(px.round().clamp(0.0, 1000.0) as u16);
+            Vec::new()
+        }));
         act!(on_emoji_compose, |app, n| {
             app.compose_emoji(n);
             Vec::new()
@@ -1136,6 +1169,11 @@ impl Shell {
             shown.columns = Some(columns);
             win.set_rail_thin(columns.0);
             win.set_list_width(f32::from(columns.1));
+        }
+        let panel_width = app.settings().gui.side_panel_width;
+        if shown.panel_width != Some(panel_width) {
+            shown.panel_width = Some(panel_width);
+            win.set_panel_width(f32::from(panel_width));
         }
         app.set_dark(win.global::<Theme>().get_dark());
     }
@@ -1408,16 +1446,38 @@ impl Shell {
             None => win.set_popup_open(false),
         }
         match app.members_view(active) {
+            Some(v) => bind::sync(&self.members, &mut shown.members, v.rows, |m| {
+                bind::member_row(m, media)
+            }),
+            None => bind::sync(&self.members, &mut shown.members, Vec::new(), |m| {
+                bind::member_row(m, media)
+            }),
+        }
+        match app.panel_view(active) {
             Some(v) => {
-                bind::sync(&self.members, &mut shown.members, v.rows, |m| {
-                    bind::member_row(m, media)
+                let chat = app.open_chat_id(active).unwrap_or_default();
+                bind::sync(&self.media_rows, &mut shown.media_rows, v.media_rows, |l| {
+                    bind::media_row(l, &chat, media)
                 });
-                win.set_members_state(v.state.into());
-                win.set_members_note(v.note.as_str().into());
-                win.set_members_count(i32::try_from(v.count).unwrap_or(i32::MAX));
-                win.set_members_open(true);
+                bind::sync(
+                    &self.doc_rows,
+                    &mut shown.doc_rows,
+                    v.doc_rows,
+                    bind::doc_row,
+                );
+                bind::sync(
+                    &self.link_rows,
+                    &mut shown.link_rows,
+                    v.link_rows,
+                    bind::link_row,
+                );
+                win.set_panel_tab(v.tab.into());
+                win.set_panel_state(v.state.into());
+                win.set_panel_note(v.note.as_str().into());
+                win.set_panel_summary(v.summary.as_str().into());
+                win.set_panel_open(true);
             }
-            None => win.set_members_open(false),
+            None => win.set_panel_open(false),
         }
         match app.find_view() {
             Some(v) => {
@@ -1549,6 +1609,7 @@ fn apply_drag(app: &mut GuiApp, drag: Drag) {
 fn deliver_decoded(app: &mut GuiApp, job: DecodeJob, result: Result<Picture, String>) {
     match job.what {
         Decode::Thumb(key) => app.thumb_ready(job.network, key, result),
+        Decode::Cell(key) => app.cell_ready(job.network, key, result),
         Decode::Photo(person) => app.photo_ready(job.network, person, result),
     }
 }
@@ -1565,6 +1626,7 @@ fn decode_loop(jobs: mpsc::Receiver<DecodeJob>) {
                 pics::THUMB_MAX_W,
                 pics::THUMB_MAX_H,
             ),
+            Decode::Cell(_) => pics::decode(&job.path, job.max_bytes, pics::CELL_PX, pics::CELL_PX),
             Decode::Photo(_) => {
                 pics::decode(&job.path, job.max_bytes, pics::AVATAR_PX, pics::AVATAR_PX)
             }

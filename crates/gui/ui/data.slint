@@ -190,7 +190,38 @@ export struct MemberRow {
     tint: color,
     photo: image,       // their profile photo, when it is loaded
     has-photo: bool,
+    about: string,      // their About line; empty when the network gave none
     you: bool,
+}
+
+// One picture or video square of the side panel's Media tab.
+export struct PanelCell {
+    index: int,         // the entry a click gives back
+    thumb: image,       // the small picture, when it is loaded
+    has-thumb: bool,
+    video: bool,
+    label: string,      // for a screen reader
+}
+
+// A row of the Media tab: a month heading (no cells) or up to four squares.
+export struct PanelMediaRow {
+    heading: string,
+    cells: [PanelCell],
+}
+
+// One file of the Docs tab.
+export struct PanelDocRow {
+    index: int,
+    name: string,
+    meta: string,       // the type and the size
+    who: string,        // the sender and the time
+}
+
+// One link of the Links tab.
+export struct PanelLinkRow {
+    index: int,
+    url: string,
+    who: string,
 }
 
 // One hit of the Ctrl+F panel.

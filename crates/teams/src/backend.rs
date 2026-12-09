@@ -927,6 +927,11 @@ impl Backend {
             } => self.load_older(&chat_id, before_ts, &before_id).await,
             Command::LoadMembers { chat_id } => self.load_members(&chat_id).await,
             Command::Typing { .. } => {}
+            // Teams has no About lines (`caps.about` is off): answered empty, never silent.
+            Command::LoadAbout { .. } => self.emit(Event::About {
+                network: NET,
+                people: Vec::new(),
+            }),
             Command::FetchAvatars { people } => self.fetch_avatars(people).await,
             Command::Settings(s) => self.apply_settings(s),
             Command::SetChatFlag { chat_id, flag, on } => {

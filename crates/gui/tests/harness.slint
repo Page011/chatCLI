@@ -47,7 +47,7 @@ export component Harness inherits Window {
     callback paste();
     callback mention-backspace() -> bool;
     callback find();
-    callback members();
+    callback panel();
     callback emoji();
     callback popup-move(int);
     callback popup-accept();
@@ -76,7 +76,7 @@ export component Harness inherits Window {
         draft-cursor: root.draft-cursor;
         cursor-token: root.cursor-token;
         find => { root.find(); }
-        members => { root.members(); }
+        panel => { root.panel(); }
         emoji => { root.emoji(); }
         popup-move(d) => { root.popup-move(d); }
         popup-accept => { root.popup-accept(); }

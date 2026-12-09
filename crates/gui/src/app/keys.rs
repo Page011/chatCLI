@@ -777,7 +777,7 @@ mod tests {
                 },
             ],
         ));
-        a.members_open = true;
+        a.set_panel_open(true);
         let asks = |out: &Out| {
             out.iter()
                 .filter(|(_, c)| matches!(c, Command::LoadMembers { .. }))

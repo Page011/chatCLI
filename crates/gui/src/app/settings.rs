@@ -186,7 +186,7 @@ impl GuiApp {
     }
 
     /// Makes `new` the live settings. The backends get a copy when something they read changed.
-    fn apply_settings(&mut self, new: Settings) -> Out {
+    pub(super) fn apply_settings(&mut self, new: Settings) -> Out {
         if self.settings.teams.photos != new.teams.photos {
             self.ns_mut(Network::Teams).data.avatars.clear();
         }
@@ -211,7 +211,7 @@ impl GuiApp {
 
     /// Writes the edits to `settings.toml`. A failure is one red line; the change still applies
     /// for this session.
-    fn save_edits(&mut self, edits: &[SettingEdit]) {
+    pub(super) fn save_edits(&mut self, edits: &[SettingEdit]) {
         let Some(path) = self.files.settings.clone() else {
             return;
         };

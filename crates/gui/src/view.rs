@@ -331,6 +331,8 @@ pub struct MemberItem {
     pub tint: Rgb,
     /// Their profile photo is loaded.
     pub photo: bool,
+    /// Their About line, when the network gave one.
+    pub about: String,
     pub you: bool,
 }
 
@@ -342,6 +344,67 @@ pub struct MembersView {
     pub note: String,
     pub count: usize,
     pub rows: Vec<MemberItem>,
+}
+
+/// One picture or video square of the side panel's Media tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaCellItem {
+    /// Its place in the list, which a click gives back.
+    pub index: i32,
+    /// The message it is in and its place there (what its small picture is kept under).
+    pub msg: String,
+    pub idx: u32,
+    /// A small picture of it is loaded.
+    pub thumb: bool,
+    pub video: bool,
+    /// For a screen reader: the kind, the sender and the time.
+    pub label: String,
+}
+
+/// A row of the Media tab: a month's heading (no cells) or up to four squares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaLine {
+    pub heading: String,
+    pub cells: Vec<MediaCellItem>,
+}
+
+/// One file of the Docs tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocItem {
+    pub index: i32,
+    pub name: String,
+    /// The type and the size, `PDF  184 KB`.
+    pub meta: String,
+    /// The sender and the time.
+    pub who: String,
+}
+
+/// One link of the Links tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkItem {
+    pub index: i32,
+    pub url: String,
+    pub who: String,
+}
+
+/// The side panel: the tab shown, how many there are of each (what the tab names say), the
+/// state of the list shown ("loading", "error", "empty" or "ready", with the words for the first
+/// three) and the rows of the tab shown. The Members tab's rows are `MembersView`'s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelView {
+    pub tab: &'static str,
+    /// The chat is a group: it has a Members tab.
+    pub group: bool,
+    pub state: &'static str,
+    pub note: String,
+    /// The count line under the tabs: "21 pictures and videos". Empty for Links.
+    pub summary: String,
+    pub members: u64,
+    pub media: u64,
+    pub docs: u64,
+    pub media_rows: Vec<MediaLine>,
+    pub doc_rows: Vec<DocItem>,
+    pub link_rows: Vec<LinkItem>,
 }
 
 /// One hit of the search panel.

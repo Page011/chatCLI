@@ -3,7 +3,7 @@
 //! for each scene (the chat, the pane with no chat open, the same chats in the bubble layout, a message selected a few up,
 //! its pictures and files, files waiting in the message box, a file dragged over the window, the
 //! Teams settings, Appearance, Appearance with a custom accent, message colours and a patterned
-//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the switcher, the members panel of a group, the
+//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the switcher, the side panel of a group on each tab (members, media, docs, links), the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
 //! hidden, the open chat at 200% and at 80% zoom, and the bubble layout at 200%), then quits.
@@ -39,7 +39,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 37] = [
+const SCENES: [&str; 41] = [
     "chat",
     "empty",
     "networks-thin",
@@ -62,7 +62,11 @@ const SCENES: [&str; 37] = [
     "bubbles-colours",
     "picker",
     "switcher",
-    "members",
+    "panel-members",
+    "panel-media",
+    "bubbles-panel-media",
+    "panel-docs",
+    "panel-links",
     "mention",
     "emoji",
     "find",
@@ -91,7 +95,12 @@ const ZOOMED: (f32, f32) = (1520.0, 960.0);
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
-const SLOW: [&str; 2] = ["files", "bubbles-files"];
+const SLOW: [&str; 4] = [
+    "files",
+    "bubbles-files",
+    "panel-media",
+    "bubbles-panel-media",
+];
 const SLOW_DRAW: Duration = Duration::from_millis(2_200);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,7 +150,7 @@ fn clear(app: &mut GuiApp) {
     app.switcher_close();
     app.menu_close();
     app.find_close();
-    app.members_hide();
+    app.panel_close();
     app.set_settings_open(false);
     // Colours and zoom a scene chose are put back, so the next scene starts plain.
     app.set_pref("gui.reset_colours", "press");
@@ -360,9 +369,32 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             app.switcher_show();
             app.switcher_query("a");
         }
-        "members" => {
+        // The side panel of the group on each of its tabs. The Media scenes first download
+        // the newest pictures, so their squares show (the pictures are in the cache by then).
+        "panel-members" | "panel-media" | "bubbles-panel-media" | "panel-docs" | "panel-links" => {
             out.extend(app.open_chat(Network::Teams, GROUP));
-            out.extend(app.members_toggle(Network::Teams));
+            out.extend(app.panel_toggle(Network::Teams));
+            let tab = match name {
+                "panel-members" => "members",
+                "panel-docs" => "docs",
+                "panel-links" => "links",
+                _ => "media",
+            };
+            out.extend(app.panel_tab_picked(Network::Teams, tab));
+            if tab == "media" {
+                // Pictures are the shared messages whose number is not 2 or 3 modulo 5.
+                for i in (0..40)
+                    .rev()
+                    .filter(|i| ![2, 3].contains(&(i % 5)))
+                    .take(14)
+                {
+                    out.extend(app.file_clicked(
+                        Network::Teams,
+                        &format!("{GROUP}-shared{i:02}"),
+                        0,
+                    ));
+                }
+            }
         }
         "mention" => {
             out.extend(app.open_chat(Network::Teams, GROUP));
@@ -474,6 +506,16 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                         win.window()
                             .dispatch_event(WindowEvent::KeyReleased { text });
                     }
+                }
+                // One scene shows the "In chat" bar a hovered square has.
+                if SCENES[scene.get()] == "bubbles-panel-media"
+                    && !typed.get()
+                    && since.get().elapsed() > DRAW
+                {
+                    typed.set(true);
+                    win.window().dispatch_event(WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(1025.0, 200.0),
+                    });
                 }
                 let wait = if SLOW.contains(&SCENES[scene.get()]) {
                     SLOW_DRAW

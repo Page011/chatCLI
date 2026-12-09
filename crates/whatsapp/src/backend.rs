@@ -178,6 +178,10 @@ pub(crate) enum Done {
         chat_id: String,
         result: Result<Vec<PersonRef>, String>,
     },
+    /// The About lines asked for (person id, text).
+    About {
+        result: Result<Vec<(String, String)>, String>,
+    },
     /// The member list fetched for receipts (not an answer to LoadMembers), as the library
     /// gives it (each member's phone number kept). `gen` is the session it started under; an
     /// answer from an older one is dropped.
@@ -507,6 +511,7 @@ impl Backend {
                 before_id,
             } => self.load_older(chat_id, before_ts, before_id),
             Command::LoadMembers { chat_id } => self.load_members(chat_id),
+            Command::LoadAbout { people } => self.load_about(people),
             Command::FetchAvatars { people } => self.fetch_avatars(people),
             Command::Typing { chat_id, active } => self.typing(chat_id, active).await,
             Command::SetChatFlag { chat_id, flag, on } => self.set_chat_flag(chat_id, flag, on),

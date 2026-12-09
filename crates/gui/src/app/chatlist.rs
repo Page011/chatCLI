@@ -216,6 +216,18 @@ impl GuiApp {
             aliases: &["reload"],
             doc: "reload the chat list",
         });
+        if self.ns(self.active).open.is_some() && !self.ns(self.active).data.panel() {
+            out.push(Cmd {
+                action: Action::SidePanel,
+                name: if self.panel_open() {
+                    "Hide side panel".to_string()
+                } else {
+                    "Show side panel".to_string()
+                },
+                aliases: &["details", "members", "media", "docs", "links"],
+                doc: "members, media, docs and links of this chat",
+            });
+        }
         for n in Network::ALL {
             let signed_out = matches!(self.ns(n).data.status, Status::NeedsLogin { .. });
             let busy = matches!(
@@ -415,6 +427,10 @@ impl GuiApp {
             Action::ShowHidden => {
                 self.show_hidden = !self.show_hidden;
                 Vec::new()
+            }
+            Action::SidePanel => {
+                let n = self.active;
+                self.panel_toggle(n)
             }
         }
     }

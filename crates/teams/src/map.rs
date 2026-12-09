@@ -451,6 +451,7 @@ pub fn capabilities(granted: &[String], settings: &TeamsSettings) -> Capabilitie
         pin: true,
         mute: true,
         hide: true,
+        about: false,
     }
 }
 

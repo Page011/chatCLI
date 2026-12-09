@@ -304,10 +304,77 @@ fn members(n: usize) -> Vec<MemberRow> {
             name: s(if i % 2 == 0 { LONG_SENDER } else { "Sam" }),
             initials: s("M"),
             tint: slint::Color::from_rgb_u8(40, 140, 100),
+            // Every third one has an About line, some of them far too long.
+            about: s(match i % 3 {
+                0 => "",
+                1 => "At the office",
+                _ => LONG_URL,
+            }),
             you: i == 0,
             ..Default::default()
         })
         .collect()
+}
+
+/// The Media tab: a month heading and rows of four squares, the last row of a month short.
+fn media_rows(months: usize) -> Vec<PanelMediaRow> {
+    let mut rows = Vec::new();
+    let mut index = 0;
+    for m in 0..months {
+        rows.push(PanelMediaRow {
+            heading: s(&format!("Month number {m} of the year 2026")),
+            cells: model(Vec::new()),
+        });
+        for per_row in [4, 4, 1 + m % 4] {
+            let cells = (0..per_row)
+                .map(|_| {
+                    index += 1;
+                    PanelCell {
+                        index,
+                        // Some squares have their picture, some the type icon.
+                        thumb: Default::default(),
+                        has_thumb: false,
+                        video: index % 5 == 0,
+                        label: s(&format!("Picture, {LONG_SENDER}  Yesterday")),
+                    }
+                })
+                .collect();
+            rows.push(PanelMediaRow {
+                heading: s(""),
+                cells: model(cells),
+            });
+        }
+    }
+    rows
+}
+
+fn doc_rows(n: usize) -> Vec<PanelDocRow> {
+    (0..n)
+        .map(|i| PanelDocRow {
+            index: i as i32,
+            name: s(&format!("{}.pdf", long_word())),
+            meta: s("PDF  184 KB"),
+            who: s(&format!("{LONG_SENDER}  Yesterday")),
+        })
+        .collect()
+}
+
+fn link_rows(n: usize) -> Vec<PanelLinkRow> {
+    (0..n)
+        .map(|i| PanelLinkRow {
+            index: i as i32,
+            url: s(LONG_URL),
+            who: s(&format!("{LONG_SENDER}  Yesterday")),
+        })
+        .collect()
+}
+
+/// The side panel open on `tab` with its list `ready`.
+fn panel(w: &MainWindow, tab: &str) {
+    base(w);
+    w.set_panel_open(true);
+    w.set_panel_tab(s(tab));
+    w.set_panel_state(s("ready"));
 }
 
 fn pref(
@@ -681,18 +748,47 @@ fn scenes() -> Vec<Scene> {
             ]));
             w.set_path_open(true);
         }),
-        ("chat with the members panel", |w| {
-            base(w);
-            w.set_members_open(true);
-            w.set_members_state(s("ready"));
-            w.set_members_count(40);
+        ("chat with the side panel on Members", |w| {
+            panel(w, "members");
+            w.set_panel_summary(s("40 people"));
             w.set_members(model(members(40)));
         }),
-        ("chat with a members panel that failed", |w| {
-            base(w);
-            w.set_members_open(true);
-            w.set_members_state(s("error"));
-            w.set_members_note(s("Could not read the members: the network answered with an error that is a long sentence"));
+        ("chat with a side panel that failed", |w| {
+            panel(w, "members");
+            w.set_panel_state(s("error"));
+            w.set_panel_note(s(
+                "MEMBERS FAILED - the network answered with an error that is a long sentence",
+            ));
+        }),
+        ("chat with the side panel on Media", |w| {
+            panel(w, "media");
+            w.set_panel_summary(s("1000 pictures and videos"));
+            w.set_media_rows(model(media_rows(5)));
+        }),
+        ("chat with the side panel on Docs", |w| {
+            panel(w, "docs");
+            w.set_panel_summary(s("12 files"));
+            w.set_doc_rows(model(doc_rows(12)));
+        }),
+        ("chat with the side panel on Links", |w| {
+            panel(w, "links");
+            w.set_link_rows(model(link_rows(12)));
+        }),
+        ("chat with the side panel on an empty tab", |w| {
+            panel(w, "docs");
+            w.set_panel_state(s("empty"));
+            w.set_panel_note(s("No files."));
+        }),
+        ("chat with the widest side panel", |w| {
+            panel(w, "media");
+            w.set_panel_width(560.0);
+            w.set_panel_summary(s("1000 pictures and videos"));
+            w.set_media_rows(model(media_rows(3)));
+        }),
+        ("a direct chat with the side panel", |w| {
+            panel(w, "docs");
+            w.set_chat_group(false);
+            w.set_doc_rows(model(doc_rows(3)));
         }),
         ("drop overlay", |w| {
             base(w);
@@ -1865,4 +1961,89 @@ fn the_wheel_scrolls_the_conversation_and_the_chat_list() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ---- the side panel keeps the conversation its room ----
+
+/// The panel open on each tab, at the smallest window, 1280x800 and the zoomed smallest window,
+/// in both layouts: the conversation (the pane with the header and the message box) keeps its
+/// 424 px times the zoom, the panel is drawn (it has room at every size here) and ends at the
+/// window's right edge.
+#[test]
+fn the_conversation_keeps_its_width_beside_the_side_panel() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut problems = Vec::new();
+    for ((w, h), zoom) in [
+        (SIZES[0], 1.0f32),
+        (SIZES[1], 1.0),
+        ((SIZES[0].0 * 2.0, SIZES[0].1 * 2.0), 2.0),
+        (SIZES[2], 2.0),
+        ((SIZES[0].0 * 0.8, SIZES[0].1 * 0.8), 0.8),
+    ] {
+        for bubbles in [false, true] {
+            for (name, setup) in scenes()
+                .into_iter()
+                .filter(|(n, _)| n.contains("side panel"))
+            {
+                let win = MainWindow::new().expect("a window");
+                win.global::<Theme>().set_bubbles(bubbles);
+                win.global::<Theme>().set_zoom(zoom);
+                win.set_list_width(280.0);
+                setup(&win);
+                win.window().set_size(LogicalSize::new(w, h));
+                win.show().expect("shown");
+                for _ in 0..2 {
+                    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(
+                        300,
+                    ));
+                    slint::platform::update_timers_and_animations();
+                }
+                let at = format!(
+                    "[{name} {} @ {w:.0}x{h:.0} zoom {zoom}]",
+                    layout_name(bubbles)
+                );
+                let found = |role: AccessibleRole, label: &str| {
+                    ElementQuery::from_root(&win)
+                        .match_accessible_role(role)
+                        .match_accessible_label(label)
+                        .find_all()
+                        .first()
+                        .map(El::of)
+                };
+                let Some(pane) = ElementQuery::from_root(&win)
+                    .match_type_name("Conversation")
+                    .find_all()
+                    .first()
+                    .map(El::of)
+                else {
+                    problems.push(format!("{at} no conversation"));
+                    continue;
+                };
+                if pane.w + SLACK < 424.0 * zoom {
+                    problems.push(format!("{at} the conversation is {:.1} px wide", pane.w));
+                }
+                match found(AccessibleRole::Groupbox, "Chat details") {
+                    None => problems.push(format!("{at} the side panel is not drawn")),
+                    Some(side) => {
+                        if (side.right() - w).abs() > SLACK || side.x + SLACK < pane.right() {
+                            problems.push(format!(
+                                "{at} the panel runs {:.1} to {:.1}, the conversation to {:.1}",
+                                side.x,
+                                side.right(),
+                                pane.right()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

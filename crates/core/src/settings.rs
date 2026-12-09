@@ -45,7 +45,7 @@ const MEDIA_KEYS: [&str; 5] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 12] = [
+const GUI_KEYS: [&str; 14] = [
     "theme",
     "radius",
     "zoom",
@@ -53,6 +53,8 @@ const GUI_KEYS: [&str; 12] = [
     "message_layout",
     "networks",
     "chat_list_width",
+    "side_panel_width",
+    "side_panel_open",
     "accent",
     "bubble_own",
     "bubble_other",
@@ -131,6 +133,10 @@ pub const CHAT_LIST_DEFAULT: u16 = 280;
 pub const CHAT_LIST_AVATARS: u16 = 72;
 pub const CHAT_LIST_MIN: u16 = 220;
 pub const CHAT_LIST_MAX: u16 = 480;
+/// Widths of the right side panel in the window app, in pixels at zoom 100.
+pub const SIDE_PANEL_DEFAULT: u16 = 300;
+pub const SIDE_PANEL_MIN: u16 = 240;
+pub const SIDE_PANEL_MAX: u16 = 560;
 /// Corner radius of the window app, in pixels.
 pub const GUI_RADIUS_MAX: u8 = 10;
 /// Zoom of the window app, in percent: `GUI_ZOOM_MIN..=GUI_ZOOM_MAX` in steps of `GUI_ZOOM_STEP`.
@@ -471,6 +477,10 @@ pub struct GuiSettings {
     pub networks: NetworkColumn,
     /// Pixels, always one of the widths `clamp_chat_list_width` gives.
     pub chat_list_width: u16,
+    /// Pixels at zoom 100, from `SIDE_PANEL_MIN` to `SIDE_PANEL_MAX`.
+    pub side_panel_width: u16,
+    /// The side panel is shown (kept from one run to the next).
+    pub side_panel_open: bool,
     /// A preset name from `GUI_ACCENTS` or `#rrggbb`.
     pub accent: String,
     /// `#rrggbb`, or empty for the colour the window derives.
@@ -491,6 +501,8 @@ impl Default for GuiSettings {
             message_layout: MessageLayout::default(),
             networks: NetworkColumn::default(),
             chat_list_width: CHAT_LIST_DEFAULT,
+            side_panel_width: SIDE_PANEL_DEFAULT,
+            side_panel_open: false,
             accent: GUI_ACCENT_DEFAULT.to_string(),
             bubble_own: String::new(),
             bubble_other: String::new(),
@@ -976,6 +988,16 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             0,
             u64::from(u16::MAX),
         )? as u16),
+        side_panel_width: number(
+            t,
+            "side_panel_width",
+            u64::from(d.side_panel_width),
+            0,
+            u64::from(u16::MAX),
+        )?
+        .clamp(u64::from(SIDE_PANEL_MIN), u64::from(SIDE_PANEL_MAX))
+            as u16,
+        side_panel_open: flag(t, "side_panel_open", d.side_panel_open)?,
         accent: match t.get("accent") {
             None => d.accent,
             Some(Value::String(s)) => {
@@ -1806,6 +1828,54 @@ zoom = 250
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(r.settings.gui.chat_list_width, 350);
         assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
+    fn the_side_panel_width_and_state_are_clamped_on_load_and_round_trip() {
+        let g = Settings::default().gui;
+        assert_eq!((g.side_panel_width, g.side_panel_open), (300, false));
+        for (saved, shown) in [
+            (0, 240),
+            (239, 240),
+            (240, 240),
+            (400, 400),
+            (560, 560),
+            (9000, 560),
+        ] {
+            let r = load(&format!(
+                "[gui]
+side_panel_width = {saved}
+"
+            ));
+            assert!(r.problems.is_empty(), "{saved}: {:?}", r.problems);
+            assert_eq!(r.settings.gui.side_panel_width, shown, "{saved}");
+        }
+        let out = edited(
+            "[gui]
+radius = 4
+",
+            &[
+                set("gui", "side_panel_width", SettingValue::Int(360)),
+                set("gui", "side_panel_open", SettingValue::Bool(true)),
+            ],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.settings.gui.side_panel_width, 360);
+        assert!(r.settings.gui.side_panel_open);
+        assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+        for bad in [
+            "side_panel_width = -1",
+            "side_panel_width = \"300\"",
+            "side_panel_open = 1",
+        ] {
+            let r = load(&format!(
+                "[gui]
+{bad}
+"
+            ));
+            assert_eq!(errors(&r).len(), 1, "{bad}: {:?}", r.problems);
+        }
     }
 
     #[test]

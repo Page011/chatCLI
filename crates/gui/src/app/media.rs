@@ -44,6 +44,8 @@ pub struct OpenJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decode {
     Thumb(MediaKey),
+    /// A small square for the side panel's Media tab.
+    Cell(MediaKey),
     Photo(String),
 }
 
@@ -151,7 +153,7 @@ impl GuiApp {
         std::mem::take(&mut self.trash)
     }
 
-    fn max_file_bytes(&self) -> u64 {
+    pub(super) fn max_file_bytes(&self) -> u64 {
         self.settings.media.max_file_mb.saturating_mul(MIB)
     }
 
@@ -192,6 +194,14 @@ impl GuiApp {
             }
         }
         self.ns_mut(n).msgs_rev += 1;
+    }
+
+    /// A worker finished a side panel picture. One that cannot be read keeps its type icon, with
+    /// no notice: nobody asked for it by name.
+    pub fn cell_ready(&mut self, n: Network, key: MediaKey, result: Result<Picture, String>) {
+        if let Ok(pic) = result {
+            self.ns_mut(n).media.cells.insert(key, pic);
+        }
     }
 
     /// A worker finished a profile photo. One that cannot be read keeps the initials.
@@ -242,6 +252,7 @@ impl GuiApp {
             msg: message_id,
             idx: index,
         };
+        self.panel_media_ready(n, &key, &path);
         let max_bytes = self.max_file_bytes();
         let item = self.ns_mut(n).media.entry(key.clone());
         let then = match item.fetch {
@@ -393,7 +404,7 @@ impl GuiApp {
 
     /// Download the attachment if needed, then open it with its app. Executable types are
     /// refused before anything is fetched.
-    fn open_media(&mut self, n: Network, key: MediaKey, att: &Attachment) -> Out {
+    pub(super) fn open_media(&mut self, n: Network, key: MediaKey, att: &Attachment) -> Out {
         if is_blocked(att.name.as_deref(), att.mime.as_deref()) {
             self.push_notice(n, "BLOCKED: executable", true);
             return Vec::new();
@@ -632,13 +643,15 @@ impl GuiApp {
             .into_iter()
             .flatten();
         // The people of the open group while its panel is on screen.
-        let panel = (self.members_open && ns.open_is_group())
-            .then(|| ns.open.as_ref().and_then(|c| ns.data.members.get(c)))
-            .flatten()
-            .into_iter()
-            .flatten()
-            .take(super::popups::PHOTO_MEMBERS)
-            .map(|m| m.id.clone());
+        let panel = (self.panel_open()
+            && self.panel_tab(n) == super::panel::Tab::Members
+            && ns.open_is_group())
+        .then(|| ns.open.as_ref().and_then(|c| ns.data.members.get(c)))
+        .flatten()
+        .into_iter()
+        .flatten()
+        .take(super::popups::PHOTO_MEMBERS)
+        .map(|m| m.id.clone());
         for p in senders.chain(rows).chain(panel) {
             if !p.is_empty() && !people.contains(&p) {
                 people.push(p);
@@ -656,6 +669,7 @@ impl GuiApp {
     /// that load by themselves, cached ones drawn again, photos for the people on screen. Looks
     /// only when what it depends on changed.
     pub fn media_followups(&mut self) -> Out {
+        let mut out = self.panel_followups();
         let n = self.active;
         let ns = self.ns(n);
         let sig = MediaSig {
@@ -667,10 +681,10 @@ impl GuiApp {
             online: matches!(ns.data.status, Status::Online { .. }),
         };
         if self.media_sig.as_ref() == Some(&sig) {
-            return Vec::new();
+            return out;
         }
         self.media_sig = Some(sig);
-        let mut out = self.auto_images(n);
+        out.extend(self.auto_images(n));
         self.redraw_cached(n);
         out.extend(self.avatar_requests(n));
         out

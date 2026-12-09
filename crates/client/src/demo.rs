@@ -83,6 +83,16 @@ const MEMBERS: [&str; 6] = [
     "Riley Sample",
 ];
 
+/// The About line of each demo member, by their place in `MEMBERS`; empty means none.
+const ABOUT: [&str; 6] = [
+    "",
+    "Away until Monday",
+    "Hey there! I am using chatcli",
+    "At the office, back at two",
+    "",
+    "Busy",
+];
+
 fn members(net: Network) -> Vec<PersonRef> {
     MEMBERS
         .iter()
@@ -260,6 +270,12 @@ fn history(net: Network, chat: &ChatSummary) -> Vec<ChatMessage> {
             ..ChatMessage::blank(net)
         });
     }
+    if chat.id.ends_with("-1") {
+        // Older than everything above, so the list stays in time order.
+        let mut shared = panel_messages(net, chat, end);
+        shared.append(&mut out);
+        out = shared;
+    }
     if chat.id.ends_with("-0") {
         out.extend(LAB.iter().enumerate().map(|(i, text)| ChatMessage {
             network: net,
@@ -403,6 +419,55 @@ fn media_messages(net: Network, chat: &ChatSummary, end: i64) -> Vec<ChatMessage
     out
 }
 
+/// What the group chat shared over the past months, for the side panel's Media, Docs and Links
+/// tabs: pictures, a few files and some links, newest last.
+fn panel_messages(net: Network, chat: &ChatSummary, end: i64) -> Vec<ChatMessage> {
+    const DAY: i64 = 86_400_000;
+    let mut out = Vec::new();
+    for i in 0..40usize {
+        let (text, attachments) = match i % 5 {
+            2 => (
+                format!("Notes for week {i}: https://notes.example.invalid/week/{i}"),
+                Vec::new(),
+            ),
+            3 => (
+                "[document: minutes.txt]".to_string(),
+                vec![Attachment {
+                    kind: MediaKind::Document,
+                    name: Some(format!("minutes-{i}.txt")),
+                    mime: Some("text/plain".to_string()),
+                    size: Some(1_200 + i as u64 * 310),
+                    fetch_ref: FetchRef::new(format!("demo:text:{i}")),
+                    open_url: None,
+                }],
+            ),
+            _ => (
+                "[image]".to_string(),
+                vec![Attachment {
+                    kind: MediaKind::Image,
+                    name: Some(format!("photo-{i}.png")),
+                    mime: Some("image/png".to_string()),
+                    size: Some(52_000),
+                    fetch_ref: FetchRef::new(format!("demo:image:{i}")),
+                    open_url: None,
+                }],
+            ),
+        };
+        out.push(ChatMessage {
+            network: net,
+            chat_id: chat.id.clone(),
+            id: format!("{}-shared{i:02}", chat.id),
+            ts: end - (40 - i as i64) * 6 * DAY - 3 * 3_600_000,
+            sender: PEOPLE[i % PEOPLE.len()].to_string(),
+            text,
+            state: MessageState::Sent,
+            attachments,
+            ..ChatMessage::blank(net)
+        });
+    }
+    out
+}
+
 /// A small made-up picture (a sky, a sun and two hills) so `v` has something to draw.
 fn demo_png() -> Vec<u8> {
     let (w, h) = (192u32, 120u32);
@@ -506,8 +571,10 @@ fn fetch_answer(
         return failed(e, None);
     }
     let cached = match att.fetch_ref.as_str() {
-        "demo:image" => cache_file(media, net, &att.fetch_ref, "png", &demo_png()),
-        "demo:text" => cache_file(
+        r if r == "demo:image" || r.starts_with("demo:image:") => {
+            cache_file(media, net, &att.fetch_ref, "png", &demo_png())
+        }
+        r if r == "demo:text" || r.starts_with("demo:text:") => cache_file(
             media,
             net,
             &att.fetch_ref,
@@ -779,6 +846,17 @@ async fn backend(
                             sleep(Duration::from_millis(700)).await;
                             let _ = events.send(fetch_answer(net, &media, chat_id, message_id, index, att));
                         });
+                    }
+                    Command::LoadAbout { people } => {
+                        let lines = people
+                            .into_iter()
+                            .filter_map(|id| {
+                                let n: usize = id.rsplit('-').next()?.parse().ok()?;
+                                let text = ABOUT.get(n).copied().filter(|t| !t.is_empty())?;
+                                Some((id, text.to_string()))
+                            })
+                            .collect();
+                        send(Event::About { network: net, people: lines });
                     }
                     Command::FetchAvatars { people } => {
                         let (events, media) = (events.clone(), media.clone());

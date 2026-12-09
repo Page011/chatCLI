@@ -24,6 +24,8 @@ pub enum Action {
     Refresh,
     /// Show the chats you hid, or hide them again.
     ShowHidden,
+    /// Show or hide the open chat's side panel.
+    SidePanel,
 }
 
 /// A command the switcher may offer, with the words it is found by.

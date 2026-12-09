@@ -21,6 +21,10 @@ pub const AVATAR_PX: u32 = chatcli_core::media::AVATAR_PX;
 pub const THUMBS_KEPT: usize = 48;
 /// Profile photos kept per network (about 37 KB each).
 const AVATARS_KEPT: usize = 256;
+/// The side panel's Media tab draws small squares: pictures are read down to this size (about
+/// 65 KB each) and this many are kept per network.
+pub const CELL_PX: u32 = 128;
+const CELLS_KEPT: usize = 200;
 
 /// The same sentences the terminal app gives a picture it cannot show.
 pub const TOO_LARGE: &str = "IMAGE TOO LARGE";
@@ -135,6 +139,10 @@ pub struct NetMedia {
     /// Pictures already asked for by themselves this run: never asked twice.
     pub auto_tried: HashSet<MediaKey>,
     pub thumbs: PicCache<MediaKey>,
+    /// The side panel's small pictures, and the ones already asked for this run (a picture that
+    /// cannot be read, or was pushed out, is not read again by itself).
+    pub cells: PicCache<MediaKey>,
+    pub cells_tried: HashSet<MediaKey>,
     /// Profile photos by person id.
     pub photos: PicCache<String>,
 }
@@ -145,6 +153,8 @@ impl Default for NetMedia {
             items: HashMap::new(),
             auto_tried: HashSet::new(),
             thumbs: PicCache::new(THUMBS_KEPT),
+            cells: PicCache::new(CELLS_KEPT),
+            cells_tried: HashSet::new(),
             photos: PicCache::new(AVATARS_KEPT),
         }
     }
