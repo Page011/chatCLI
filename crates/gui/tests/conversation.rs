@@ -858,6 +858,45 @@ fn jump_shows(want: usize) {
     );
 }
 
+/// A second click on a quote whose row is still on screen, with motion off, then the wheel: the
+/// reader's scroll wins at once, and the jump does not pull the view back for the next seconds.
+#[test]
+fn the_wheel_ends_a_repeated_jump_to_a_row_on_screen() {
+    let model = Rc::new(VecModel::from(rows(0..300)));
+    let h = start(model.clone());
+    h.global::<Theme>().set_motion_on(false);
+    h.set_pin_token(1);
+    settle(&h);
+    let want = 295;
+    let mut r = model.row_data(want).unwrap();
+    r.selected = true;
+    model.set_row_data(want, r);
+    h.set_select_rows(300);
+    h.set_select_row(i32::try_from(want).unwrap());
+    h.set_select_dir(3);
+    h.set_selected(format!("m{want:03}").into());
+    let tick = |h: &Harness| {
+        for _ in 0..10 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            settle(h);
+        }
+    };
+    tick(&h);
+    assert!(y_of(&h, "m295").is_some(), "the first jump shows the row");
+    // The same quote again: the selection does not change, the token does.
+    h.set_jump_token(1);
+    settle(&h);
+    scroll(&h, 300.0);
+    let after_wheel = y_of(&h, "m290");
+    tick(&h);
+    tick(&h);
+    assert_eq!(
+        y_of(&h, "m290"),
+        after_wheel,
+        "the jump pulled the view back"
+    );
+}
+
 #[test]
 fn a_jump_to_a_message_near_the_top_shows_it() {
     jump_shows(5);

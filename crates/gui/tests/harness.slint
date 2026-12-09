@@ -15,6 +15,7 @@ export component Harness inherits Window {
     in property <string> target;
     in property <string> selected;
     in property <int> select-dir;
+    in property <int> jump-token;
     in property <int> focus-token;
     in property <[Attachment]> attachments;
     in property <bool> dropping;
@@ -62,6 +63,7 @@ export component Harness inherits Window {
         target-name: "Alex";
         selected: root.selected;
         select-dir: root.select-dir;
+        jump-token: root.jump-token;
         focus-token: root.focus-token;
         attachments: root.attachments;
         dropping: root.dropping;

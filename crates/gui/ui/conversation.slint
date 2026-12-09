@@ -1132,6 +1132,10 @@ export component Conversation inherits Rectangle {
                 // they appear, so the content height changes in the same frame; deciding from
                 // `changed content-y` below skipped such moves and the list jumped back down.
                 scrolled => {
+                    // A jump still on its way to the selected row stops: the reader's own move
+                    // wins (a repeated jump to a row already drawn would otherwise keep pulling).
+                    root.shown = true;
+                    root.jump-ticks = 60;
                     if (!root.anchoring) {
                         root.stick = root.at-bottom;
                         if (!root.stick && self.content-y >= -2px && self.content-height > self.visible-height) {
