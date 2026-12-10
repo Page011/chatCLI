@@ -282,6 +282,8 @@ pub struct GuiApp {
     find_boxes: u64,
     find_running: bool,
     find_worker: bool,
+    /// The scope the search panel opens in while a chat is open: kept for the session.
+    find_in_chat: bool,
     find_reader: Option<chatcli_core::store::Store>,
     /// Emoji used lately, newest first (the store keeps them for both front ends).
     recents: Vec<String>,
@@ -390,6 +392,7 @@ impl GuiApp {
             find_boxes: 0,
             find_running: false,
             find_worker: false,
+            find_in_chat: true,
             find_reader: None,
             recents: Vec::new(),
             library: crate::stickers::Library::new(None),

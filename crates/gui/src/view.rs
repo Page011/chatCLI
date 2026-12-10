@@ -455,6 +455,10 @@ pub struct FindView {
     pub state: &'static str,
     pub note: String,
     pub rows: Vec<FindItem>,
+    /// The open chat's title; empty when no chat is open (only All is offered then).
+    pub chat_title: String,
+    pub in_chat: bool,
+    pub placeholder: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

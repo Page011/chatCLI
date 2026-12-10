@@ -1291,6 +1291,15 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         if win.get_find_state() != "empty" {
                             return fail(format!("a new search says {:?}", win.get_find_state()));
                         }
+                        // A chat is open, so the panel starts on it: Tab, the switch key, widens
+                        // it to every chat (the hits below are in two chats).
+                        if win.get_find_in_chat() {
+                            if win.get_find_chat_title().is_empty() {
+                                return fail("a chat is open but the switch is hidden".into());
+                            }
+                            key(&win, Key::Tab);
+                            return;
+                        }
                         type_text(&win, "handbook");
                         *mine.borrow_mut() = "typed".to_string();
                         since.set(Instant::now());
