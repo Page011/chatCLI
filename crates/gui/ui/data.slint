@@ -25,7 +25,12 @@ export struct ChatRow {
     pinned: bool,
     group: bool,
     hidden: bool,       // shown only while "show hidden chats" is on
-    section: string,    // a heading row when not empty: "Pinned", "Chats"
+    section: string,    // a heading row when not empty: "Pinned", "Chats", or a section's name
+    section-key: string, // a section's name as the settings spell it ("groups"), else empty
+    foldable: bool,     // the heading belongs to the sections: a click folds it
+    folded: bool,
+    count: int,         // the chats in the section (a heading of the sections only)
+    cursor: bool,       // the keys are on this heading
     photo: image,       // the person's profile photo, when it is loaded
     has-photo: bool,
 }

@@ -306,6 +306,8 @@ pub struct GuiApp {
     show_hidden: bool,
     /// The chip chosen under "Find a chat": kept for the session, not written to the settings.
     list_filter: view::ListFilter,
+    /// The section heading the list's keys are on, if any (Enter folds or opens it).
+    list_cursor: Option<view::Section>,
     /// The colours are dark now (the setting, or the system's when the setting follows it).
     dark: bool,
     page: Page,
@@ -410,6 +412,7 @@ impl GuiApp {
             recent_chats: Vec::new(),
             show_hidden: false,
             list_filter: view::ListFilter::All,
+            list_cursor: None,
             dark: true,
             page: Page::Appearance,
             pref_errors: HashMap::new(),
@@ -1041,6 +1044,7 @@ impl GuiApp {
     /// screen, as in the terminal app. Only a commit (a click, Enter, `i`) makes the chat a
     /// recent one in the switcher and asks for a group's members.
     fn show_chat(&mut self, n: Network, id: &str, commit: bool) -> Out {
+        self.list_cursor = None;
         let now = self.now_ms;
         let visible = self.visible(n);
         let first_open = self.ns(n).open.as_deref() != Some(id);
@@ -1099,6 +1103,9 @@ impl GuiApp {
         // until the chat is opened for good, which can follow a preview of it.
         if commit {
             self.remember_chat(n, id);
+            if self.settings.gui.side_panel_kept && !self.panel_open() {
+                self.set_panel_open(true);
+            }
             // The side panel stays open from chat to chat: this group's members are asked
             // for (once per chat per run).
             if self.panel_open() {

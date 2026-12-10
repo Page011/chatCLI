@@ -6,7 +6,8 @@
 //! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the stickers a WhatsApp chat holds (in both layouts), the `:` list with stickers and the picker's Stickers tab, the switcher, the chat list on its Unread chip, the question before mark all read, the side panel of a group on each tab (members, media, docs, links), the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
-//! hidden, the open chat at 200% and at 80% zoom, and the bubble layout at 200%), then quits.
+//! hidden, the open chat at 200% and at 80% zoom, the bubble layout at 200%, and the Compact and
+//! Grouped presets in both layouts), then quits.
 //! Scenes named `bubbles...` use the bubble layout, the rest the list layout; the columns are at their defaults except in the scenes that name them. For looking at the window without a screen grab.
 
 use std::cell::Cell;
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use chatcli_core::doctor::{Check, Level};
 use chatcli_core::model::{MediaKind, MessageState, Network};
+use chatcli_core::settings::GuiDensity;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
 
@@ -42,7 +44,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 53] = [
+const SCENES: [&str; 57] = [
     "chat",
     "empty",
     "networks-thin",
@@ -96,6 +98,10 @@ const SCENES: [&str; 53] = [
     "zoom-80",
     "zoom-200",
     "bubbles-zoom-200",
+    "preset-compact",
+    "bubbles-preset-compact",
+    "preset-grouped",
+    "bubbles-preset-grouped",
 ];
 
 /// The relay scenes show a page much taller than the window: they are drawn in a tall window.
@@ -183,6 +189,15 @@ fn clear(app: &mut GuiApp) {
     // Colours and zoom a scene chose are put back, so the next scene starts plain.
     app.set_pref("gui.reset_colours", "press");
     app.set_pref("gui.zoom", "100");
+    // The arrangement a preset scene chose goes back to today's window, folds included.
+    let g = &app.settings().gui;
+    if g.top_bar || g.chat_sections || g.side_panel_kept || g.density != GuiDensity::Comfortable {
+        app.set_pref("gui.preset", "Classic");
+    }
+    for key in app.settings().gui.folded_sections.clone() {
+        app.section_toggled(&key);
+    }
+    app.keys_left();
     // An empty box, with no list over it.
     app.fill_draft(Network::Teams, "");
     app.fill_draft(Network::WhatsApp, "");
@@ -431,6 +446,29 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
                 app.message_action(Network::Teams, &id, MsgAction::React);
             }
         }
+        // The presets in both message layouts: Compact (top bar, one-line rows) and Grouped
+        // (sections, the side panel open). The list variant of Grouped folds Direct.
+        "preset-compact"
+        | "bubbles-preset-compact"
+        | "preset-grouped"
+        | "bubbles-preset-grouped" => {
+            let preset = if name.ends_with("compact") {
+                "Compact"
+            } else {
+                "Grouped"
+            };
+            app.set_pref("gui.preset", preset);
+            let layout = if name.starts_with("bubbles") {
+                "Bubbles"
+            } else {
+                "List"
+            };
+            app.set_pref("gui.message_layout", layout);
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            if name == "preset-grouped" {
+                app.section_toggled("direct");
+            }
+        }
         "list-unread" => app.set_list_filter(crate::view::ListFilter::Unread),
         "mark-all" => {
             app.list_menu_open(0.0, 0.0);
@@ -592,7 +630,11 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                 theme.set_mode("dark".into());
                 theme.set_bubbles(which.starts_with("bubbles"));
                 // Every scene sets both columns, so one that changes them leaves nothing behind.
-                win.set_rail_thin(which == "networks-thin");
+                win.set_rail_thin(
+                    which == "networks-thin"
+                        || which.ends_with("preset-compact")
+                        || which.ends_with("preset-grouped"),
+                );
                 win.set_list_width(match which {
                     "list-avatars" => 72.0,
                     "list-hidden" => 0.0,
