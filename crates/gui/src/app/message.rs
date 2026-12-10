@@ -369,6 +369,7 @@ impl GuiApp {
             chat_id,
             message: Some(id.to_string()),
             list: false,
+            mute_choice: false,
             x,
             y,
         });
@@ -398,6 +399,7 @@ impl GuiApp {
         match self.menu.as_ref() {
             Some(m) if m.list => "Chat list actions",
             Some(m) if m.message.is_some() => "Message actions",
+            Some(m) if m.mute_choice => "Mute for",
             _ => "Chat actions",
         }
     }

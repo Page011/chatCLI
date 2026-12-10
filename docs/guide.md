@@ -158,7 +158,7 @@ Add the permission under **API permissions** as in step 8, switch the setting on
 ### What Teams can and cannot do here
 
 - Edit works on your own text messages. A message with a quote or a file must be edited in Teams.
-- Pin and mute are local to chatcli on Teams. Hide is also done in Teams.
+- Pin and mute are local to chatcli on Teams. Hide is also done in Teams. Teams has no mute end time, so you can mute a chat only for good (Always); a chat of Teams has no 8 hours or 1 week.
 - Reactions: Microsoft does not document which emoji Teams accepts. A refused one shows Teams' reason in the notice line.
 - Older history loads one page of 50 per scroll past the top. chatcli never polls Teams.
 - Teams shows no typing indicator because Microsoft Graph has none for chats.
@@ -266,7 +266,7 @@ You can unlink at any time from the same **Linked devices** screen on your phone
 
   In a group a message counts as read, or delivered, once every member has it. A voice note counts as read when it is seen, like any message, whether or not it was played. In a 1:1 chat WhatsApp only sends these when both of you have read receipts on; in groups it sends them anyway.
 - **Waiting for their phone:** a `○` beside one of your messages means it was sent but has not reached the other person's phone yet (in a group: every member's phone), or for a moment just after sending; a longer wait usually means their phone is off or offline. Nothing is wrong on your side. It changes to `●` when the message arrives. Messages from before you upgraded to this version never show one, and neither does your chat with yourself.
-- **Pin, mute (for good) and hide (archive)** sync with the phone; the phone wins on a conflict.
+- **Pin, mute (8 hours, 1 week or for good) and hide (archive)** sync with the phone; the phone wins on a conflict. A timed mute sends its end time to WhatsApp, and the chat is unmuted at that time on the phone too.
 
 ## Using it
 
@@ -311,7 +311,7 @@ Chat list:
 | `n` / `N` | Next / previous chat with unread messages (wraps; muted chats are skipped) |
 | `R` | Mark the chat read. `:readall` marks every chat of this network read, after a `y/n` |
 | `p` | Pin or unpin the chat (pinned chats sort first) |
-| `m` | Mute (for good) or unmute: no toast, not counted in the tab total |
+| `m` | Mute or unmute: no toast, not counted in the tab total. On WhatsApp `m` asks `Mute for? 1 8 hours  2 1 week  3 Always` (a digit chooses, Esc cancels); on Teams it mutes for good at once. A chat that is muted unmutes with `m` |
 | `z` | Hide or show the chat. `Z` shows or hides the chats you hid |
 
 Message box:
@@ -543,6 +543,8 @@ zoom = 120                  # 80 to 200 in steps of 10. Default 100
 ```
 
 ### Window app chat list filters
+
+In the window app the chat menu's **Mute** row opens a short choice: **8 hours**, **1 week** or **Always** (Teams offers only Always, so there Mute is one click). **Unmute** is one click. A muted chat keeps its mute icon in the list; its chat menu shows "Muted until Tue 14:00" above the rows for a timed mute, and the screen reader reads the same on the row (the time follows `[layout] time_format`), or "Muted" for Always. When the time passes the chat unmutes by itself, with no restart: its unread number counts in the network total again and its toasts come back. The end is stored, so it survives a restart.
 
 Under the "Find a chat" box the window app (`chatcli-gui`) has three chips: **All**, **Unread** and **Groups**. One is chosen; the choice is kept until you quit and is not written to `settings.toml`. **Unread** shows the chats with unread messages, muted ones included (dimmed as in the full list), and the chat that is open, so reading it does not make it vanish; the number on the chip is how many chats are unread. **Groups** shows group chats. The counts on the network buttons stay the network total, a heading such as Pinned is left out when nothing is under it, and an empty filter says `No unread chats` or `No group chats`. A filter never closes or moves the open chat. `j`, `k`, `n` and `N` in the chat list move through the filtered list; `n` and `N` skip muted chats, as in the terminal app.
 

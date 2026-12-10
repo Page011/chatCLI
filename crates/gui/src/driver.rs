@@ -1793,6 +1793,7 @@ impl Shell {
                 win.set_menu_x(x);
                 win.set_menu_y(y);
                 win.set_menu_label(app.menu_label().into());
+                win.set_menu_note(app.menu_note().into());
                 win.set_menu_open(true);
             }
             None => win.set_menu_open(false),

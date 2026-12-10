@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use chatcli_core::config::{Config, TeamsField};
 use chatcli_core::model::{
-    ChatFlag, ChatKind, ChatMessage, Command, Event, MessageState, Network, Status,
+    ChatFlag, ChatKind, ChatMessage, Command, Event, MessageState, MuteLength, Network, Status,
 };
 use chatcli_core::runtime::{StartupNotice, Toast, UiCtx};
 use chatcli_core::settings::{
@@ -326,6 +326,13 @@ pub(crate) enum Prompt {
     Pick(Vec<String>),
     /// One link: its host is shown, y opens it.
     Confirm(String),
+    /// `Mute for? 1 8 hours  2 1 week  3 Always`: press a digit (the mute key, on a network
+    /// that can end a mute by itself).
+    MuteFor {
+        network: Network,
+        chat_id: String,
+        lengths: Vec<MuteLength>,
+    },
     /// `Delete for everyone? y/n` for one of the user's own messages.
     Delete { chat_id: String, message_id: String },
     /// `Mark 5 chats read? y/n` (the `mark_all_read` action).
@@ -711,9 +718,12 @@ impl App {
     /// Advances the clock. True when the minute changed, so times on screen need a redraw.
     pub fn tick(&mut self, now_ms: i64) -> bool {
         let before = self.clock.minute();
+        let prev_ms = self.clock.now_ms;
         let notice_before = self.current_notice().map(|n| n.at_ms);
         self.clock.now_ms = now_ms;
+        let mut mute_ended = false;
         for ns in &mut self.nets {
+            mute_ended |= ns.data.mute_ended(prev_ms, now_ms);
             ns.data.now_ms = now_ms;
         }
         // "is typing" ends on this tick, no timer of its own.
@@ -722,7 +732,7 @@ impl App {
         if notice_changed {
             self.relayout();
         }
-        self.clock.minute() != before || notice_changed || typing_ended
+        self.clock.minute() != before || notice_changed || typing_ended || mute_ended
     }
 
     /// Earliest clock time (ms) a settle or read timer is due, so the run loop sleeps exactly
@@ -1262,6 +1272,26 @@ impl App {
             if let (KeyCode::Char(d @ '1'..='9'), true) = (key.code, plain) {
                 if let Some(url) = urls.get(d as usize - '1' as usize).cloned() {
                     self.prompt = Some(Prompt::Confirm(url));
+                }
+                return Vec::new();
+            }
+        }
+        // The mute lengths: a digit chooses one, Esc (ConfirmNo) cancels.
+        if let Some(Prompt::MuteFor { lengths, .. }) = &self.prompt {
+            let plain = !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if let (KeyCode::Char(d @ '1'..='9'), true) = (key.code, plain) {
+                let chosen = lengths.get(d as usize - '1' as usize).copied();
+                if let (
+                    Some(len),
+                    Some(Prompt::MuteFor {
+                        network, chat_id, ..
+                    }),
+                ) = (chosen, self.prompt.clone())
+                {
+                    self.prompt = None;
+                    return vec![(network, self.mute_command(chat_id, len))];
                 }
                 return Vec::new();
             }

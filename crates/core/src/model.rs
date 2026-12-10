@@ -208,6 +208,57 @@ pub enum ChatFlag {
     Hidden,
 }
 
+/// How long a mute lasts: the three choices of the mute menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteLength {
+    Hours8,
+    Week,
+    Always,
+}
+
+impl MuteLength {
+    pub const ALL: [MuteLength; 3] = [MuteLength::Hours8, MuteLength::Week, MuteLength::Always];
+
+    /// The end time (Unix ms) of a mute that starts at `now_ms`; `MUTE_FOREVER` for Always.
+    pub fn until(self, now_ms: i64) -> i64 {
+        match self {
+            MuteLength::Hours8 => now_ms.saturating_add(8 * 3_600_000),
+            MuteLength::Week => now_ms.saturating_add(7 * 86_400_000),
+            MuteLength::Always => MUTE_FOREVER,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MuteLength::Hours8 => "8 hours",
+            MuteLength::Week => "1 week",
+            MuteLength::Always => "Always",
+        }
+    }
+
+    /// The menu word of the window app.
+    pub fn word(self) -> &'static str {
+        match self {
+            MuteLength::Hours8 => "mute8h",
+            MuteLength::Week => "mute1w",
+            MuteLength::Always => "mutealways",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<MuteLength> {
+        MuteLength::ALL.into_iter().find(|l| l.word() == word)
+    }
+
+    /// The lengths a network can do: all three with timed mutes, only Always without.
+    pub fn offered(caps: &Capabilities) -> Vec<MuteLength> {
+        if caps.mute_until {
+            MuteLength::ALL.to_vec()
+        } else {
+            vec![MuteLength::Always]
+        }
+    }
+}
+
 // ---------- capabilities ----------
 
 /// What a backend can do right now (scopes, settings, network). The TUI dims actions that are
@@ -230,6 +281,8 @@ pub struct Capabilities {
     pub voice_note: bool,
     pub pin: bool,
     pub mute: bool,
+    /// A mute can end at a chosen time (`Command::MuteChat`); without it only "always".
+    pub mute_until: bool,
     pub hide: bool,
     /// People's About lines can be asked for (`Command::LoadAbout`).
     pub about: bool,
@@ -253,6 +306,7 @@ impl Capabilities {
             voice_note: true,
             pin: true,
             mute: true,
+            mute_until: true,
             hide: true,
             about: true,
         }
@@ -638,6 +692,12 @@ pub enum Command {
         flag: ChatFlag,
         on: bool,
     },
+    /// Mute a chat until a time (Unix ms), only to a network with `caps.mute_until`. Muting for
+    /// good and unmuting stay `SetChatFlag`.
+    MuteChat {
+        chat_id: String,
+        until: i64,
+    },
     /// The user changed settings in the TUI: replace the backend's copy. Never answered.
     Settings(Arc<crate::settings::Settings>),
     /// Clean up (Teams: delete the Graph subscription) and end the task.
@@ -720,6 +780,7 @@ pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
             network,
             people: Vec::new(),
         }],
+        Command::MuteChat { .. } => vec![notice("Muting for a time")],
         Command::SetChatFlag { flag, .. } => vec![notice(match flag {
             ChatFlag::Pinned => "Pinning",
             ChatFlag::Muted => "Muting",
@@ -813,6 +874,24 @@ mod tests {
     }
 
     #[test]
+    fn mute_lengths_end_at_the_right_time() {
+        let now = 1_000_000;
+        assert_eq!(MuteLength::Hours8.until(now), now + 8 * 3_600_000);
+        assert_eq!(MuteLength::Week.until(now), now + 7 * 86_400_000);
+        assert_eq!(MuteLength::Always.until(now), MUTE_FOREVER);
+        for l in MuteLength::ALL {
+            assert_eq!(MuteLength::from_word(l.word()), Some(l));
+        }
+        assert_eq!(MuteLength::from_word("mute"), None);
+        assert_eq!(MuteLength::offered(&Capabilities::all()), MuteLength::ALL);
+        let teams = Capabilities {
+            mute: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(MuteLength::offered(&teams), [MuteLength::Always]);
+    }
+
+    #[test]
     fn unsupported_commands_always_get_an_answer_except_typing() {
         let n = Network::Teams;
         let chat_id = || "c".to_string();
@@ -857,6 +936,10 @@ mod tests {
                 chat_id: chat_id(),
                 flag: ChatFlag::Pinned,
                 on: true,
+            },
+            Command::MuteChat {
+                chat_id: chat_id(),
+                until: 1,
             },
             Command::FetchAvatars {
                 people: vec!["p".into()],
