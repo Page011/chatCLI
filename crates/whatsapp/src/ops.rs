@@ -1065,8 +1065,12 @@ impl Backend {
             }
             self.typing_sent.insert(chat_id.clone(), (now, on));
             self.typing_open.insert(chat_id);
-        } else if !self.typing_open.remove(&chat_id) {
-            return;
+        } else {
+            if !self.typing_open.remove(&chat_id) {
+                return;
+            }
+            // "Paused" ends the state: the next composing or recording is new, not a repeat.
+            self.typing_sent.remove(&chat_id);
         }
         let sent = if on == Some(true) {
             tokio::time::timeout(TYPING_TIMEOUT, wa.recording(jid)).await

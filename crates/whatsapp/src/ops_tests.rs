@@ -2658,6 +2658,23 @@ async fn recording_right_after_typing_is_said_at_once() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_note_started_again_right_after_a_cancel_is_said_again() {
+    let (mut b, _erx, _rx) = backend_with(typing_on());
+    let fake = linked(&mut b);
+    // Recording, cancelled, recording again: all within the 5 s.
+    b.on_command(recording_cmd(ALEX, true)).await;
+    b.on_command(recording_cmd(ALEX, false)).await;
+    b.on_command(recording_cmd(ALEX, true)).await;
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(matches!(&calls[1], Call::Typing(_, false)));
+    assert!(
+        matches!(&calls[2], Call::Recording(j) if j == &jid(ALEX)),
+        "the other side is not left on paused"
+    );
+}
+
 #[tokio::test]
 async fn with_send_typing_off_recording_sends_no_presence() {
     let (mut b, _erx, _rx) = backend_with(quiet());
