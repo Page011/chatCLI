@@ -1009,12 +1009,16 @@ export component PromptDialog inherits Rectangle {
 // too; Esc or a click outside closes it.
 export component ChatMenu inherits Rectangle {
     in property <string> label: "Chat actions";
+    // A line above the rows, such as when a chat's mute ends; empty for none.
+    in property <string> note;
     in property <[MenuRow]> rows;
     in property <length> at-x;
     in property <length> at-y;
     callback picked(string);
     callback closed();
     property <int> sel: 0;
+    // The rows change when "Mute" opens its lengths: start at the top again.
+    changed rows => { self.sel = 0; }
     background: transparent;
     appear := Entrance {}
     opacity: appear.shown ? 1 : 0;
@@ -1053,6 +1057,19 @@ export component ChatMenu inherits Rectangle {
             ml := VerticalLayout {
                 padding: 4px * Theme.zoom;
                 spacing: 1px;
+                if root.note != "": Rectangle {
+                    height: 26px * Theme.zoom;
+                    Text {
+                        x: Theme.s3;
+                        width: parent.width - 2 * Theme.s3;
+                        text: root.note;
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-dim;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
+                    }
+                }
                 for r[i] in root.rows: Rectangle {
                     height: 30px * Theme.zoom;
                     border-radius: Theme.radius;

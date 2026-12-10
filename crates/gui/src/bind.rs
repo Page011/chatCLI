@@ -56,6 +56,7 @@ pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
         unread: i32::try_from(c.unread).unwrap_or(i32::MAX),
         mention: c.mention,
         muted: c.muted,
+        muted_note: c.muted_note.as_str().into(),
         pinned: c.pinned,
         group: c.group,
         hidden: c.hidden,

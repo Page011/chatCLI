@@ -2,6 +2,7 @@
 //! machine's time zone. The rules for which form shows when (time today, weekday this week, date
 //! older) are the terminal app's.
 
+use chatcli_core::model::MUTE_FOREVER;
 use chatcli_core::settings::{DateOrder, LayoutSettings, TimeFormat};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime};
 
@@ -84,6 +85,23 @@ impl Clock {
         }
     }
 
+    /// What a muted chat's icon says: "Muted" for a mute with no end, else "Muted until" the
+    /// time today, the weekday and time within the week, the date and time further out.
+    pub fn mute_note(&self, until_ms: i64, fmt: Fmt) -> String {
+        if until_ms == MUTE_FOREVER {
+            return "Muted".to_string();
+        }
+        let (Some(t), Some(now)) = (self.local(until_ms), self.local(self.now_ms)) else {
+            return "Muted".to_string();
+        };
+        let time = t.format(fmt.time_pattern());
+        match (t.date() - now.date()).num_days() {
+            0 => format!("Muted until {time}"),
+            1..=6 => format!("Muted until {} {time}", t.format("%a")),
+            _ => format!("Muted until {} {time}", t.format(fmt.date_pattern())),
+        }
+    }
+
     /// The month a timestamp falls in, as the side panel's Media tab heads its groups.
     pub fn month_label(&self, ts_ms: i64) -> String {
         self.local(ts_ms).map_or_else(
@@ -123,6 +141,24 @@ mod tests {
             now_ms: ms(2026, 11, 16, 9, 30),
             tz: FixedOffset::east_opt(10 * 3600),
         }
+    }
+
+    #[test]
+    fn a_mute_note_says_when_it_ends() {
+        let (c, f) = (clock(), Fmt::default());
+        assert_eq!(c.mute_note(MUTE_FOREVER, f), "Muted");
+        assert_eq!(
+            c.mute_note(ms(2026, 11, 16, 17, 30), f),
+            "Muted until 17:30"
+        );
+        assert_eq!(
+            c.mute_note(ms(2026, 11, 17, 14, 0), f),
+            "Muted until Tue 14:00"
+        );
+        assert_eq!(
+            c.mute_note(ms(2026, 11, 23, 9, 30), f),
+            "Muted until 23/11/26 09:30"
+        );
     }
 
     #[test]

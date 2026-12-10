@@ -5,7 +5,9 @@
 //! `App` stays pure: a toast is queued for the run loop to hand to the notifier, a request for
 //! the backend is returned as an `Out`, and the clock is the one `tick` sets.
 
-use chatcli_core::model::{ChatFlag, ChatMessage, Command, Event, Network, Status};
+use chatcli_core::model::{
+    ChatFlag, ChatMessage, Command, Event, MuteLength, Network, Status, MUTE_FOREVER,
+};
 use chatcli_core::runtime::Toast;
 use chatcli_core::store::{SearchHit, Store};
 use ratatui::layout::Position;
@@ -286,6 +288,15 @@ impl App {
             return Vec::new();
         };
         let c = &ns.data.chats[i];
+        let lengths = MuteLength::offered(&ns.data.caps);
+        if flag == ChatFlag::Muted && lengths.len() > 1 && !chats::is_muted(c, now) {
+            self.prompt = Some(Prompt::MuteFor {
+                network: n,
+                chat_id: c.id.clone(),
+                lengths,
+            });
+            return Vec::new();
+        }
         let on = match flag {
             ChatFlag::Pinned => !c.flags.pinned,
             ChatFlag::Muted => !chats::is_muted(c, now),
@@ -299,6 +310,18 @@ impl App {
                 on,
             },
         )]
+    }
+
+    /// The command for one chosen length: Always is the plain mute flag, a time is `MuteChat`.
+    pub(super) fn mute_command(&self, chat_id: String, len: MuteLength) -> Command {
+        match len.until(self.clock.now_ms) {
+            MUTE_FOREVER => Command::SetChatFlag {
+                chat_id,
+                flag: ChatFlag::Muted,
+                on: true,
+            },
+            until => Command::MuteChat { chat_id, until },
+        }
     }
 
     pub(super) fn toggle_show_hidden(&mut self, n: Network) {
@@ -1405,6 +1428,89 @@ mod tests {
         )));
         assert_eq!(ch(&mut app, 'p'), flag_cmd("a", ChatFlag::Pinned, false));
         assert_eq!(ch(&mut app, 'm'), flag_cmd("a", ChatFlag::Muted, false));
+    }
+
+    fn timed_app() -> App {
+        let mut app = app();
+        app.handle_event(Event::Capabilities {
+            network: Network::Teams,
+            caps: chatcli_core::model::Capabilities::all(),
+        });
+        app
+    }
+
+    #[test]
+    fn m_on_a_network_with_timed_mutes_asks_for_a_length_and_a_digit_chooses() {
+        let mut app = timed_app();
+        let now = app.clock.now_ms;
+        assert!(ch(&mut app, 'm').is_empty(), "a question, not a command");
+        assert_eq!(
+            app.prompt(),
+            Some(&Prompt::MuteFor {
+                network: Network::Teams,
+                chat_id: "a".into(),
+                lengths: MuteLength::ALL.to_vec(),
+            })
+        );
+        let mute = |until| {
+            vec![(
+                Network::Teams,
+                Command::MuteChat {
+                    chat_id: "a".into(),
+                    until,
+                },
+            )]
+        };
+        assert_eq!(ch(&mut app, '1'), mute(now + 8 * 3_600_000));
+        assert!(app.prompt().is_none());
+        ch(&mut app, 'm');
+        assert_eq!(ch(&mut app, '2'), mute(now + 7 * 86_400_000));
+        ch(&mut app, 'm');
+        assert_eq!(ch(&mut app, '3'), flag_cmd("a", ChatFlag::Muted, true));
+        ch(&mut app, 'm');
+        assert!(ch(&mut app, '4').is_empty(), "no fourth choice");
+        assert!(app.prompt().is_some());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.prompt().is_none(), "Esc cancels");
+    }
+
+    #[test]
+    fn a_muted_chat_unmutes_with_one_key_and_teams_mutes_for_good_at_once() {
+        let mut app = timed_app();
+        app.handle_event(Event::ChatUpdated(flagged(
+            chat(Network::Teams, "a", "Alex Example", T0 - 1_000, 2),
+            ChatFlags {
+                muted_until: Some(T0 + 1_000_000),
+                ..ChatFlags::default()
+            },
+        )));
+        assert_eq!(ch(&mut app, 'm'), flag_cmd("a", ChatFlag::Muted, false));
+        // Teams reports no timed mutes: the key is the old one-step mute.
+        let mut teams = self::app();
+        assert_eq!(
+            MuteLength::offered(&teams.active().data.caps),
+            [MuteLength::Always]
+        );
+        assert_eq!(ch(&mut teams, 'm'), flag_cmd("a", ChatFlag::Muted, true));
+        assert!(teams.prompt().is_none());
+    }
+
+    #[test]
+    fn a_tick_reports_the_moment_a_mute_ends() {
+        let mut app = timed_app();
+        let now = app.clock.now_ms;
+        app.handle_event(Event::ChatUpdated(flagged(
+            chat(Network::Teams, "a", "Alex Example", now - 1_000, 2),
+            ChatFlags {
+                muted_until: Some(now + 5_000),
+                ..ChatFlags::default()
+            },
+        )));
+        assert_eq!(app.active().data.unread(), 1, "only c counts: a is muted");
+        assert!(!app.tick(now + 1_000));
+        assert!(app.tick(now + 6_000), "the mute ended: redraw");
+        assert_eq!(app.active().data.unread(), 3, "a counts again");
+        assert!(!app.tick(now + 7_000));
     }
 
     #[test]

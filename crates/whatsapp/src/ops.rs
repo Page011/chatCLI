@@ -168,6 +168,7 @@ impl Backend {
             voice_note: true,
             pin: true,
             mute: true,
+            mute_until: true,
             hide: true,
             about: true,
         }
@@ -1348,6 +1349,17 @@ impl Backend {
     // -- chat flags -------------------------------------------------------------------------
 
     pub(super) fn set_chat_flag(&mut self, chat_id: String, flag: ChatFlag, on: bool) {
+        self.change_flag(chat_id, flag, on, None);
+    }
+
+    /// Mute until a time: the end is stored, and the phone gets it too.
+    pub(super) fn mute_chat_until(&mut self, chat_id: String, until: i64) {
+        self.change_flag(chat_id, ChatFlag::Muted, true, Some(until));
+    }
+
+    /// `until` only applies to a mute being turned on; None or `MUTE_FOREVER` = no end.
+    fn change_flag(&mut self, chat_id: String, flag: ChatFlag, on: bool, until: Option<i64>) {
+        let until = until.filter(|&u| u != MUTE_FOREVER);
         // The stored flags stay as they were: the user is told, and the row is shown again so the
         // TUI undoes its own guess.
         let refuse = |this: &Self, chat_id: &str, text: &str| {
@@ -1367,7 +1379,7 @@ impl Backend {
         let mut next = prior;
         match flag {
             ChatFlag::Pinned => next.pinned = on,
-            ChatFlag::Muted => next.muted_until = on.then_some(MUTE_FOREVER),
+            ChatFlag::Muted => next.muted_until = on.then_some(until.unwrap_or(MUTE_FOREVER)),
             ChatFlag::Hidden => next.hidden = on,
         }
         // Local first, so the sidebar answers at once; the phone follows.
@@ -1376,7 +1388,12 @@ impl Backend {
         }
         self.chat_updated(&chat_id);
         self.spawn_done(async move {
-            let result = within(NETWORK_TIMEOUT, wa.set_flag(jid, flag, on)).await;
+            let result = match until {
+                Some(end) if on && flag == ChatFlag::Muted => {
+                    within(NETWORK_TIMEOUT, wa.mute_until(jid, end)).await
+                }
+                _ => within(NETWORK_TIMEOUT, wa.set_flag(jid, flag, on)).await,
+            };
             Done::Flagged {
                 chat_id,
                 prior,

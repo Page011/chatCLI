@@ -949,6 +949,12 @@ impl Backend {
             Command::SetChatFlag { chat_id, flag, on } => {
                 self.set_chat_flag(&chat_id, flag, on).await
             }
+            // Graph has no mute end time (`caps.mute_until` is off): the contract's answer, and
+            // the row is shown again as stored.
+            Command::MuteChat { chat_id, .. } => {
+                self.notice("Muting for a time is not available on Teams.", true);
+                self.emit_chat(&chat_id);
+            }
             Command::Shutdown => return true,
         }
         false

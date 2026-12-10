@@ -161,6 +161,8 @@ pub struct ChatItem {
     pub unread: u32,
     pub mention: bool,
     pub muted: bool,
+    /// What the mute icon says: "Muted until Tue 14:00", or "Muted"; empty when not muted.
+    pub muted_note: String,
     pub pinned: bool,
     pub group: bool,
     /// Hidden from the list unless "show hidden chats" is on.
@@ -236,6 +238,10 @@ fn chat_item(
         unread: c.unread,
         mention: c.mentions > 0,
         muted: chats::is_muted(c, clock.now_ms),
+        muted_note: match c.flags.muted_until {
+            Some(until) if chats::is_muted(c, clock.now_ms) => clock.mute_note(until, fmt),
+            _ => String::new(),
+        },
         pinned: c.flags.pinned,
         group: c.kind == ChatKind::Group,
         hidden: c.flags.hidden,

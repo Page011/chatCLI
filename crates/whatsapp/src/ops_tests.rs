@@ -44,6 +44,7 @@ enum Call {
     MarkRead(Jid),
     Receipts(Jid, Option<Jid>, Vec<String>),
     Flag(Jid, ChatFlag, bool),
+    MuteUntil(Jid, i64),
     Photo(Jid),
 }
 
@@ -224,6 +225,10 @@ impl Wa for FakeWa {
 
     async fn set_flag(&self, chat: Jid, flag: ChatFlag, on: bool) -> Result<(), String> {
         self.record(Call::Flag(chat, flag, on))
+    }
+
+    async fn mute_until(&self, chat: Jid, end_ms: i64) -> Result<(), String> {
+        self.record(Call::MuteUntil(chat, end_ms))
     }
 
     async fn profile_picture(&self, jid: Jid) -> Result<Option<Vec<u8>>, String> {
@@ -2958,6 +2963,50 @@ async fn reading_offline_just_clears_the_local_count() {
     assert!(!drain(&mut erx)
         .iter()
         .any(|e| matches!(e, Out::Notice { .. })));
+}
+
+#[tokio::test]
+async fn a_timed_mute_stores_the_end_and_sends_it_to_the_phone() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    seed_chat(&b.store, 1000, "x", 0);
+    let end = now_ms() + 8 * 3_600_000;
+    b.on_command(Command::MuteChat {
+        chat_id: ALEX.into(),
+        until: end,
+    })
+    .await;
+    assert!(matches!(&drain(&mut erx)[0], Out::ChatUpdated(c) if c.flags.muted_until == Some(end)));
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(&fake.calls()[0], Call::MuteUntil(j, e) if j == &jid(ALEX) && *e == end));
+    assert_eq!(
+        b.store.chat_flags(NET, ALEX).unwrap().muted_until,
+        Some(end)
+    );
+
+    // Unmute is the plain flag again; a mute with no end is the old mute for good.
+    b.on_command(Command::SetChatFlag {
+        chat_id: ALEX.into(),
+        flag: ChatFlag::Muted,
+        on: false,
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(
+        &fake.calls()[1],
+        Call::Flag(_, ChatFlag::Muted, false)
+    ));
+    assert_eq!(b.store.chat_flags(NET, ALEX).unwrap().muted_until, None);
+    b.on_command(Command::MuteChat {
+        chat_id: ALEX.into(),
+        until: MUTE_FOREVER,
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(
+        &fake.calls()[2],
+        Call::Flag(_, ChatFlag::Muted, true)
+    ));
 }
 
 #[tokio::test]

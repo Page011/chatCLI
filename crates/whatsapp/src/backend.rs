@@ -536,6 +536,7 @@ impl Backend {
             Command::Typing { chat_id, active } => self.typing(chat_id, active).await,
             Command::Recording { chat_id, active } => self.recording(chat_id, active).await,
             Command::SetChatFlag { chat_id, flag, on } => self.set_chat_flag(chat_id, flag, on),
+            Command::MuteChat { chat_id, until } => self.mute_chat_until(chat_id, until),
             Command::Settings(s) => {
                 self.media = self.media.with_limits(&s.media);
                 self.settings = s;

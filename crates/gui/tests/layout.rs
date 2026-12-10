@@ -119,6 +119,11 @@ fn chat(id: &str, title: &str, preview: &str, unread: i32) -> ChatRow {
         unread,
         mention: unread > 3,
         muted: unread == 0,
+        muted_note: s(if unread == 0 {
+            "Muted until Tue 14:00"
+        } else {
+            ""
+        }),
         group: true,
         ..Default::default()
     }
@@ -966,6 +971,26 @@ fn scenes() -> Vec<Scene> {
                     .collect(),
             ));
         }),
+        ("the mute choice", |w| {
+            base(w);
+            w.set_menu_open(true);
+            w.set_menu_label(s("Mute for"));
+            w.set_menu_x(100000.0);
+            w.set_menu_y(100000.0);
+            w.set_menu_rows(model(
+                [
+                    ("mute8h", "8 hours"),
+                    ("mute1w", "1 week"),
+                    ("mutealways", "Always"),
+                ]
+                .iter()
+                .map(|(id, label)| MenuRow {
+                    id: s(id),
+                    label: s(label),
+                })
+                .collect(),
+            ));
+        }),
         ("a menu at the top left corner", |w| {
             base(w);
             w.set_menu_open(true);
@@ -1375,6 +1400,7 @@ fn front_of(scene: &str) -> Option<&'static str> {
         "a chat menu near the bottom right corner" | "a menu at the top left corner" => {
             Some("Chat actions")
         }
+        "the mute choice" => Some("Mute for"),
         "a question" => Some("Live Teams stops"),
         "a question for mark all read" => Some("Mark 12345 chats read?"),
         "the quick switcher" => Some("Quick switcher"),

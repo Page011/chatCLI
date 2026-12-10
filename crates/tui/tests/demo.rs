@@ -270,11 +270,12 @@ async fn open_first_chat(
         _ => None,
     })
     .await;
-    // Like the real Teams backend: everything but voice notes.
+    // Like the real Teams backend: everything but voice notes and timed mutes.
     assert_eq!(
         caps,
         chatcli_core::model::Capabilities {
             voice_note: false,
+            mute_until: false,
             ..chatcli_core::model::Capabilities::all()
         }
     );
