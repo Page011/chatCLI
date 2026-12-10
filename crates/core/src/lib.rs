@@ -24,6 +24,7 @@ pub mod paths;
 pub mod runtime;
 pub mod secrets;
 pub mod settings;
+pub mod sticker;
 pub mod store;
 
 /// Every error the user sees is one sentence that says what to do next.

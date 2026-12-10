@@ -46,7 +46,7 @@ const MEDIA_KEYS: [&str; 6] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 14] = [
+const GUI_KEYS: [&str; 15] = [
     "theme",
     "radius",
     "zoom",
@@ -61,6 +61,7 @@ const GUI_KEYS: [&str; 14] = [
     "bubble_other",
     "chat_background",
     "chat_pattern",
+    "sticker_dir",
 ];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
@@ -493,6 +494,28 @@ pub struct GuiSettings {
     /// `#rrggbb`, or empty for the pane's own colour.
     pub chat_background: String,
     pub chat_pattern: ChatPattern,
+    /// The sticker library folder. Empty means a `stickers` folder next to `settings.toml`; a
+    /// relative path is read from that folder too.
+    pub sticker_dir: String,
+}
+
+impl GuiSettings {
+    /// The sticker library's folder: `sticker_dir` when set (a relative one from the folder of
+    /// `settings.toml`), else `stickers` next to it. None when there is no settings folder to
+    /// anchor to and `sticker_dir` is not absolute.
+    pub fn sticker_folder(&self, settings_file: Option<&Path>) -> Option<PathBuf> {
+        let home = settings_file.and_then(Path::parent);
+        let chosen = self.sticker_dir.trim();
+        if chosen.is_empty() {
+            return home.map(|h| h.join("stickers"));
+        }
+        let path = PathBuf::from(chosen);
+        if path.is_absolute() {
+            Some(path)
+        } else {
+            home.map(|h| h.join(path))
+        }
+    }
 }
 
 impl Default for GuiSettings {
@@ -512,6 +535,7 @@ impl Default for GuiSettings {
             bubble_other: String::new(),
             chat_background: String::new(),
             chat_pattern: ChatPattern::default(),
+            sticker_dir: String::new(),
         }
     }
 }
@@ -1014,6 +1038,11 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
         bubble_other: fill(t, "bubble_other")?,
         chat_background: fill(t, "chat_background")?,
         chat_pattern: choice(t, "chat_pattern", d.chat_pattern, &CHAT_PATTERNS)?,
+        sticker_dir: match t.get("sticker_dir") {
+            None => d.sticker_dir,
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(_) => return Err(bad("sticker_dir", "use a folder path in quotes")),
+        },
     })
 }
 
@@ -1918,6 +1947,50 @@ radius = 4
             errors(&r)[0].text(),
             "settings.toml line 2: [gui] radius: use a whole number from 0 to 10. Using the defaults for [gui]."
         );
+    }
+
+    #[test]
+    fn the_sticker_folder_is_next_to_settings_unless_one_is_named() {
+        let file = Path::new("cfg").join("settings.toml");
+        let g = load(
+            "[gui]
+",
+        )
+        .settings
+        .gui;
+        assert_eq!(g.sticker_dir, "");
+        assert_eq!(
+            g.sticker_folder(Some(&file)),
+            Some(Path::new("cfg").join("stickers"))
+        );
+        assert_eq!(g.sticker_folder(None), None);
+        let g = load(
+            "[gui]
+sticker_dir = \"mine\"
+",
+        )
+        .settings
+        .gui;
+        assert_eq!(
+            g.sticker_folder(Some(&file)),
+            Some(Path::new("cfg").join("mine"))
+        );
+        let abs = std::env::temp_dir().join("my stickers");
+        let text = format!(
+            "[gui]
+sticker_dir = {:?}
+",
+            abs.to_string_lossy()
+        );
+        let g = load(&text).settings.gui;
+        assert_eq!(g.sticker_folder(None), Some(abs));
+        let r = load(
+            "[gui]
+sticker_dir = 4
+",
+        );
+        assert_eq!(errors(&r).len(), 1, "{:?}", r.problems);
+        assert_eq!(errors(&r)[0].section, "gui");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use chatcli_core::limits::send_limit_bytes;
 use chatcli_core::media::{self, MediaCache};
 use chatcli_core::model::{Attachment, MediaKind, Network};
+use chatcli_core::sticker;
 
 use crate::body;
 use crate::graph::{ApiError, ApiResult, DriveItem, Graph, Message};
@@ -148,6 +149,19 @@ pub async fn send_image(
         .map_err(|e| local(format!("Could not read the picture: {e}")))?
         .map_err(local)?;
     let message = body::image_message_json(caption, prepared.mime, &prepared.bytes);
+    graph.post_message(chat_id, &message).await
+}
+
+/// A sticker from the window app's library: Teams has none, so the picture goes inline like a
+/// pasted one, shrunk to at most `sticker::INLINE_PX` on its long side. A file that is not a
+/// picture is refused before any request.
+pub async fn send_sticker(graph: &Graph, chat_id: &str, path: &Path) -> ApiResult<Message> {
+    let p = path.to_path_buf();
+    let prepared = tokio::task::spawn_blocking(move || sticker::prepare_inline(&p))
+        .await
+        .map_err(|e| local(format!("Could not read the picture: {e}")))?
+        .map_err(local)?;
+    let message = body::image_message_json("", prepared.mime, &prepared.bytes);
     graph.post_message(chat_id, &message).await
 }
 
@@ -540,6 +554,50 @@ mod tests {
                 .len()
                 > 10
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_sticker_goes_out_inline_at_most_160_on_its_long_side() {
+        let mock = Mock::start(|_| {
+            Reply::json(
+                201,
+                json!({ "id": "9", "createdDateTime": "2026-11-16T01:00:00Z" }),
+            )
+        });
+        let dir = temp_dir("sticker");
+        let file = dir.join("L.png");
+        write_png(&file, 900, 600, false);
+        let sent = send_sticker(&graph_for(&mock), "19:a", &file)
+            .await
+            .unwrap();
+        assert_eq!(sent.id, "9");
+        let r = &mock.requests()[0];
+        assert_eq!(r.path(), "/v1.0/chats/19:a/messages");
+        let j = r.json();
+        assert_eq!(
+            j["body"]["content"],
+            "<img src=\"../hostedContents/1/$value\">"
+        );
+        assert_eq!(j["hostedContents"][0]["contentType"], "image/png");
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(j["hostedContents"][0]["contentBytes"].as_str().unwrap())
+            .unwrap();
+        let sent_picture = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((sent_picture.width(), sent_picture.height()), (160, 107));
+        // Not a picture: refused before any request.
+        let text = dir.join("notes.png");
+        std::fs::write(&text, "hello").unwrap();
+        let err = send_sticker(&graph_for(&mock), "19:a", &text)
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.starts_with("STICKER REFUSED"),
+            "{}",
+            err.message
+        );
+        assert_eq!(mock.count(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

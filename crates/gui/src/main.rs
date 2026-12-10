@@ -26,6 +26,7 @@ mod qr;
 mod relay;
 mod room;
 mod shot;
+mod stickers;
 mod switcher;
 mod view;
 #[cfg(windows)]

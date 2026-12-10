@@ -207,16 +207,21 @@ component FileItem inherits Rectangle {
     in property <FileCard> f;
     // Inside a bubble: a picture goes edge to edge, so it keeps no border of its own.
     in property <bool> flush;
+    // Who sent the message, for a screen reader that reads a sticker.
+    in property <string> who;
     callback clicked();
     callback browser();
     callback audio(string, float);
     property <bool> bad: f.state == "failed";
+    // A sticker is decoded at up to 280 px and drawn at half that, so it is crisp up to zoom 200%.
+    property <length> pic-w: f.sticker ? f.thumb-w * 0.5px * Theme.zoom : f.thumb-w * 1px;
+    property <length> pic-h: f.sticker ? f.thumb-h * 0.5px * Theme.zoom : f.thumb-h * 1px;
     property <string> line: f.state == "failed" || f.state == "blocked" || f.state == "browser" ? f.note
         : f.note != "" ? f.meta + "  -  " + f.note : f.meta;
-    height: f.state == "thumb" ? f.thumb-h * 1px : f.audio ? 60px * Theme.zoom : 48px * Theme.zoom;
+    height: f.state == "thumb" ? root.pic-h : f.audio ? 60px * Theme.zoom : 48px * Theme.zoom;
     // What a bubble makes room for; a list row ignores it.
-    preferred-width: f.state == "thumb" ? f.thumb-w * 1px : f.audio ? (f.play == "failed" ? 400px : 320px) * Theme.zoom : f.browser ? 400px * Theme.zoom : 260px * Theme.zoom;
-    max-width: f.state == "thumb" ? f.thumb-w * 1px : f.audio ? 420px * Theme.zoom : f.browser ? 460px * Theme.zoom : 340px * Theme.zoom;
+    preferred-width: f.state == "thumb" ? root.pic-w : f.audio ? (f.play == "failed" ? 400px : 320px) * Theme.zoom : f.browser ? 400px * Theme.zoom : 260px * Theme.zoom;
+    max-width: f.state == "thumb" ? root.pic-w : f.audio ? 420px * Theme.zoom : f.browser ? 460px * Theme.zoom : 340px * Theme.zoom;
     if f.audio: AudioCard {
         f: f;
         audio(what, v) => { root.audio(what, v); }
@@ -226,10 +231,10 @@ component FileItem inherits Rectangle {
         border-radius: Theme.radius;
         clip: true;
         accessible-role: button;
-        accessible-label: "Picture " + f.name + ", " + f.meta + ". Click to open";
+        accessible-label: f.sticker ? "Sticker, " + (f.name != "Sticker" ? f.name : root.who) + ". Click to open" : "Picture " + f.name + ", " + f.meta + ". Click to open";
         accessible-action-default => { root.clicked(); }
         Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: contain; }
-        if !root.flush: Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
+        if !root.flush && !f.sticker: Rectangle { border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; }
         TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     }
     if f.state != "thumb" && !f.audio: Rectangle {
@@ -399,6 +404,9 @@ component MessageItem inherits VerticalLayout {
         : m.state == "delivered" ? "Delivered" : m.state == "read" ? "Read" : "";
     // The text colours of this message: its bubble's, or its row's.
     property <Look> ink: m.mine ? Theme.own-ink : Theme.other-ink;
+    // The time and the send marks: a sticker has no bubble, so they sit on the pane.
+    property <color> tfaint: m.sticker ? Theme.back.faint : root.ink.faint;
+    property <color> tmark: m.sticker ? Theme.back.mark : root.ink.mark;
     // The list layout tints the row (a colour for these messages was typed).
     property <bool> tinted: !Theme.bubbles && (m.mine ? Theme.own-explicit : Theme.other-explicit);
     // Bumped when the row should ask to be shown again (the zoom changed its place and size).
@@ -555,7 +563,7 @@ component MessageItem inherits VerticalLayout {
                             font-size: Theme.fs-body;
                             color: root.ink.text;
                         }
-                        Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
+                        if !m.sticker: Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                     }
                     // Reply quote: who and the first line, above the text.
                     if m.reply-sender != "": HorizontalLayout {
@@ -585,10 +593,13 @@ component MessageItem inherits VerticalLayout {
                     }
                     for f[fi] in m.files: FileItem {
                         f: f;
+                        who: m.mine ? "you" : m.sender;
                         clicked => { root.file-clicked(m.id, fi); }
                         browser => { root.file-browser(m.id, fi); }
                         audio(w, v) => { root.audio-act(m.id, fi, w, v); }
                     }
+                    // A sticker shows its time under the picture, not in the name row.
+                    if m.sticker: Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; }
                     // One row that scrolls sideways when it is longer than the pane.
                     if m.reactions.length > 0 || m.edited || (m.state != "" && m.state != "failed"): Flickable {
                         height: 22px * Theme.zoom;
@@ -665,11 +676,13 @@ component MessageItem inherits VerticalLayout {
                     HorizontalLayout {
                         alignment: m.mine ? end : start;
                         bub := Rectangle {
-                            background: m.mine ? Theme.bubble-own : Theme.bubble-other;
+                            // A sticker has no bubble: the pane shows through, and only a
+                            // selected or failed one gets an edge.
+                            background: m.sticker ? transparent : m.mine ? Theme.bubble-own : Theme.bubble-other;
                             border-width: 1px;
                             // Selected: the focus colour on its edge (the list layout tints the
                             // row instead).
-                            border-color: m.state == "failed" ? Theme.danger : m.selected ? (root.ink.set ? root.ink.text : Theme.focus) : Theme.border;
+                            border-color: m.state == "failed" ? Theme.danger : m.selected ? (root.ink.set ? root.ink.text : Theme.focus) : m.sticker ? transparent : Theme.border;
                             animate border-color { duration: Theme.fast; easing: ease-out; }
                             border-radius: Theme.radius;
                             // Inside a run the corners that touch the next bubble are square.
@@ -710,6 +723,7 @@ component MessageItem inherits VerticalLayout {
                                     padding-bottom: 0px;
                                     FileItem {
                                         f: f;
+                                        who: m.mine ? "you" : m.sender;
                                         flush: true;
                                         clicked => { root.file-clicked(m.id, fi); }
                                         browser => { root.file-browser(m.id, fi); }
@@ -739,25 +753,25 @@ component MessageItem inherits VerticalLayout {
                                         horizontal-stretch: 0;
                                         HorizontalLayout {
                                             spacing: 4px * Theme.zoom;
-                                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
-                                            Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
+                                            if m.edited: Text { text: "(edited)"; font-size: Theme.fs-xs; color: root.tfaint; vertical-alignment: center; }
+                                            Text { text: m.time; font-size: Theme.fs-xs; color: root.tfaint; vertical-alignment: center; }
                                             if m.state == "pending": Rectangle {
                                                 width: 12px * Theme.zoom;
                                                 height: 14px * Theme.zoom;
-                                                Icon { kind: "clock"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; y: 1px; tint: root.ink.faint; }
+                                                Icon { kind: "clock"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; y: 1px; tint: root.tfaint; }
                                             }
-                                            if m.state == "pending" && m.progress == "": Text { text: "Sending"; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
+                                            if m.state == "pending" && m.progress == "": Text { text: "Sending"; font-size: Theme.fs-xs; color: root.tfaint; vertical-alignment: center; }
                                             // Sent is one check, delivered two, read two in the accent.
                                             if m.state == "sent": Rectangle {
                                                 width: 12px * Theme.zoom;
                                                 height: 14px * Theme.zoom;
-                                                Icon { kind: "check"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; y: 1px; tint: root.ink.faint; }
+                                                Icon { kind: "check"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; y: 1px; tint: root.tfaint; }
                                             }
                                             if m.state == "delivered" || m.state == "read": Rectangle {
                                                 width: 18px * Theme.zoom;
                                                 height: 14px * Theme.zoom;
-                                                Icon { kind: "check"; x: 0px; y: 1px; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: m.state == "read" ? root.ink.mark : root.ink.faint; }
-                                                Icon { kind: "check"; x: 6px * Theme.zoom; y: 1px; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: m.state == "read" ? root.ink.mark : root.ink.faint; }
+                                                Icon { kind: "check"; x: 0px; y: 1px; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: m.state == "read" ? root.tmark : root.tfaint; }
+                                                Icon { kind: "check"; x: 6px * Theme.zoom; y: 1px; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: m.state == "read" ? root.tmark : root.tfaint; }
                                             }
                                         }
                                     }
@@ -766,7 +780,7 @@ component MessageItem inherits VerticalLayout {
                                     padding-left: Theme.s3;
                                     padding-right: Theme.s3;
                                     padding-bottom: 6px * Theme.zoom;
-                                    Text { text: m.progress; font-size: Theme.fs-xs; color: root.ink.faint; overflow: elide; min-width: 0px; }
+                                    Text { text: m.progress; font-size: Theme.fs-xs; color: root.tfaint; overflow: elide; min-width: 0px; }
                                 }
                                 if m.state == "failed": HorizontalLayout {
                                     padding-left: Theme.s3;
@@ -1716,19 +1730,24 @@ export component Conversation inherits Rectangle {
                 overflow: elide;
             }
             for r in root.popup-rows: Rectangle {
-                height: 28px * Theme.zoom;
+                height: (r.sticker ? 40px : 28px) * Theme.zoom;
                 border-radius: Theme.radius;
                 background: r.selected ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
                 border-width: 1px;
                 border-color: r.selected ? Theme.border-strong : transparent;
                 animate background, border-color { duration: Theme.fast; easing: ease-out; }
                 accessible-role: list-item;
-                accessible-label: r.label + (r.detail != "" ? ", " + r.detail : "");
+                accessible-label: r.sticker ? "Sticker " + r.label : r.label + (r.detail != "" ? ", " + r.detail : "");
                 accessible-checked: r.selected;
                 HorizontalLayout {
                     padding-left: Theme.s2;
                     padding-right: Theme.s2;
                     spacing: Theme.s2;
+                    if r.sticker: Rectangle {
+                        width: 32px * Theme.zoom;
+                        if r.has-thumb: Image { x: 0px; y: 4px * Theme.zoom; width: parent.width; height: parent.height - 8px * Theme.zoom; source: r.thumb; image-fit: contain; }
+                        if !r.has-thumb: Icon { kind: "image"; tint: Theme.text-faint; }
+                    }
                     Text { text: r.label; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; min-width: 0px; }
                     Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
                 }

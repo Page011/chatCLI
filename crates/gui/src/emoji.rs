@@ -116,10 +116,11 @@ fn is_code_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')
 }
 
-/// The text after a `:` that the cursor is at the end of, when it should open the list: a colon
-/// at the start of a word, then at least two shortcode characters. `10:30`, `https://x` and
-/// `a:b` have a letter or digit in front of the colon, so they never match.
-pub fn shortcode_query(before_cursor: &str) -> Option<&str> {
+/// The text after a `:` that the cursor is at the end of, when it should open a list: a colon at
+/// the start of a word, then at least `least` shortcode characters (the sticker list opens on
+/// one, `:L`; the emoji list on two). `10:30`, `https://x` and `a:b` have a letter or digit in
+/// front of the colon, so they never match.
+pub fn colon_query(before_cursor: &str, least: usize) -> Option<&str> {
     let tail_start = before_cursor
         .char_indices()
         .rev()
@@ -128,7 +129,7 @@ pub fn shortcode_query(before_cursor: &str) -> Option<&str> {
         .map_or(before_cursor.len(), |(i, _)| i);
     let query = &before_cursor[tail_start..];
     let head = before_cursor[..tail_start].strip_suffix(':')?;
-    if query.chars().count() < 2 {
+    if query.chars().count() < least {
         return None;
     }
     // Before the colon: the start, a space, an opening bracket or quote, or a non-ASCII
@@ -272,12 +273,12 @@ mod tests {
 
     #[test]
     fn a_colon_at_a_word_start_and_two_characters_open_the_list() {
-        assert_eq!(shortcode_query(":thu"), Some("thu"));
-        assert_eq!(shortcode_query("hello :thu"), Some("thu"));
-        assert_eq!(shortcode_query("(:smile"), Some("smile"));
-        assert_eq!(shortcode_query("\"hi :+1"), Some("+1"));
-        assert_eq!(shortcode_query("\u{1F600}:sm"), Some("sm"));
-        assert_eq!(shortcode_query("line one\n:ok"), Some("ok"));
+        assert_eq!(colon_query(":thu", 2), Some("thu"));
+        assert_eq!(colon_query("hello :thu", 2), Some("thu"));
+        assert_eq!(colon_query("(:smile", 2), Some("smile"));
+        assert_eq!(colon_query("\"hi :+1", 2), Some("+1"));
+        assert_eq!(colon_query("\u{1F600}:sm", 2), Some("sm"));
+        assert_eq!(colon_query("line one\n:ok", 2), Some("ok"));
         for text in [
             "10:30",
             "at 10:30",
@@ -294,8 +295,19 @@ mod tests {
             ":thu:",
             "",
         ] {
-            assert_eq!(shortcode_query(text), None, "{text:?}");
+            assert_eq!(colon_query(text, 2), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_sticker_list_opens_on_one_character_after_the_colon() {
+        assert_eq!(colon_query(":L", 1), Some("L"));
+        assert_eq!(colon_query("hi :l", 1), Some("l"));
+        assert_eq!(colon_query("(:x", 1), Some("x"));
+        for text in [":", "10:3", "a:b", "http://x", "note:L", ":L:", "hello :L "] {
+            assert_eq!(colon_query(text, 1), None, "{text:?}");
+        }
+        assert_eq!(colon_query(":L", 2), None, "the emoji list still wants two");
     }
 
     #[test]
