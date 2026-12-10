@@ -538,6 +538,31 @@ pub fn document_message(up: &Uploaded, name: &str, mime: &str, caption: &str) ->
     }
 }
 
+/// What a voice note goes out as: Opus in an OGG container.
+pub const VOICE_MIME: &str = "audio/ogg; codecs=opus";
+
+/// A voice note: an audio message with `ptt` set, its length in seconds and the waveform the
+/// other side draws.
+pub fn voice_message(up: &Uploaded, seconds: u32, waveform: &[u8]) -> wa::Message {
+    wa::Message {
+        audio_message: MessageField::some(wa::message::AudioMessage {
+            url: Some(up.url.clone()),
+            mimetype: Some(VOICE_MIME.to_string()),
+            file_sha256: Some(up.file_sha256.to_vec()),
+            file_length: Some(up.file_length),
+            seconds: Some(seconds),
+            ptt: Some(true),
+            media_key: Some(up.media_key.to_vec()),
+            file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
+            direct_path: Some(up.direct_path.clone()),
+            media_key_timestamp: Some(up.media_key_timestamp),
+            waveform: Some(waveform.to_vec()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 /// The attachment of a message we just sent, so the user can open their own file later.
 pub fn sent_attachment(
     kind: MediaKind,

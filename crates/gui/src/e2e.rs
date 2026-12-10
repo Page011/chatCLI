@@ -10,7 +10,9 @@
 //! network that was never opened, which the jump then reads from the store and selects. Last,
 //! the Teams page's Live updates: save a relay URL, make the secrets (fake ones, shown once, one
 //! copied), Done drops them, Check shows its lines, new secrets ask first, and Restart now goes
-//! as far as the demo goes. The timers are real, so this takes a few seconds.
+//! as far as the demo goes. Last, a voice note on WhatsApp: the microphone button, a note
+//! recorded from the demo's tone, Enter sends it, it plays, and a second one is cancelled with
+//! Esc. The timers are real, so this takes a few seconds.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -114,6 +116,14 @@ enum Phase {
     RelayRotated,
     RelayYes,
     RelayRestarted,
+    // A voice note.
+    VoiceChat,
+    VoiceReady,
+    VoiceRecording,
+    VoiceSent,
+    VoicePlaying,
+    VoiceCancel,
+    VoiceCancelled,
     /// The loop was asked to end; the timer may still fire once more.
     Finished,
 }
@@ -324,7 +334,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
             // A step that needs the screen to settle first.
             let waited = |ms: u64| since.get().elapsed() >= Duration::from_millis(ms);
             let timed_out = |s: u64| since.get().elapsed() > Duration::from_secs(s);
-            if began.elapsed() > Duration::from_secs(90) {
+            if began.elapsed() > Duration::from_secs(120) {
                 fail(format!("stuck in {:?}", phase.get()));
                 return;
             }
@@ -1514,6 +1524,104 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                             "after the pretended restart: {:?}",
                             win.get_relay().status
                         ));
+                    }
+                    shell.pick_net("whatsapp");
+                    go(Phase::VoiceChat);
+                }
+                Phase::VoiceChat => {
+                    if shell.app().ns(Network::WhatsApp).data.chats.is_empty() {
+                        return;
+                    }
+                    shell.pick_chat(WA_CHAT);
+                    go(Phase::VoiceReady);
+                }
+                Phase::VoiceReady => {
+                    if !waited(300) {
+                        return;
+                    }
+                    if !win.get_mic_offer() {
+                        return fail("an empty WhatsApp box does not offer the microphone".into());
+                    }
+                    win.invoke_record_start();
+                    go(Phase::VoiceRecording);
+                }
+                Phase::VoiceRecording => {
+                    if !waited(1_400) {
+                        return;
+                    }
+                    if !win.get_recording() || win.get_mic_offer() {
+                        return fail("the recording strip is not shown".into());
+                    }
+                    if win.get_rec_clock() == "0:00" {
+                        return fail("the recording time does not run".into());
+                    }
+                    // Enter on the strip sends the note.
+                    key(&win, Key::Return);
+                    go(Phase::VoiceSent);
+                }
+                Phase::VoiceSent => {
+                    let note = win
+                        .get_messages()
+                        .iter()
+                        .filter(|r| r.kind == "msg" && r.mine)
+                        .find_map(|r| {
+                            r.files
+                                .iter()
+                                .find(|f| f.voice)
+                                .map(|f| (r.id.to_string(), r.state.to_string(), f))
+                        });
+                    match note {
+                        Some((id, state, _)) if state != "pending" => {
+                            if win.get_recording() || !win.get_mic_offer() {
+                                return fail("the box did not come back after Send".into());
+                            }
+                            *mine.borrow_mut() = id.clone();
+                            win.invoke_audio_act(id.into(), 0, "toggle".into(), 0.0);
+                            go(Phase::VoicePlaying);
+                        }
+                        _ if timed_out(8) => fail("the voice note never appeared as sent".into()),
+                        _ => {}
+                    }
+                }
+                Phase::VoicePlaying => {
+                    let id = mine.borrow().clone();
+                    let play = row_of(&win, &id)
+                        .and_then(|r| r.files.iter().find(|f| f.voice).map(|f| f.play));
+                    match play.as_deref() {
+                        Some("playing") => {
+                            win.invoke_audio_act(id.into(), 0, "toggle".into(), 0.0);
+                            win.invoke_record_start();
+                            go(Phase::VoiceCancel);
+                        }
+                        Some("failed") => fail("the sent voice note does not play".into()),
+                        _ if timed_out(8) => fail("the sent voice note never played".into()),
+                        _ => {}
+                    }
+                }
+                Phase::VoiceCancel => {
+                    if !waited(300) {
+                        return;
+                    }
+                    if !win.get_recording() {
+                        return fail("the second note did not start".into());
+                    }
+                    key(&win, Key::Escape);
+                    go(Phase::VoiceCancelled);
+                }
+                Phase::VoiceCancelled => {
+                    if !waited(300) {
+                        return;
+                    }
+                    let notes = win
+                        .get_messages()
+                        .iter()
+                        .filter(|r| r.kind == "msg" && r.mine && r.files.iter().any(|f| f.voice))
+                        .count();
+                    if win.get_recording() || !win.get_mic_offer() {
+                        return fail("Esc did not end the recording".into());
+                    }
+                    if notes != 1 {
+                        return fail(format!("a cancelled note was sent: {notes} notes"));
                     }
                     go(Phase::Finished);
                     let _ = slint::quit_event_loop();

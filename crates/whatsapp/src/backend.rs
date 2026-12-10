@@ -331,7 +331,7 @@ pub(crate) struct Backend {
     older: HashMap<String, OlderPending>,
     older_token: u64,
     /// When a "typing" stanza last went out, per chat (the 5 s throttle).
-    typing_sent: HashMap<String, Instant>,
+    typing_sent: HashMap<String, (Instant, Option<bool>)>,
     /// Chats where we sent "composing" and no "paused" has followed.
     typing_open: HashSet<String>,
     /// (chat, sender label) pairs shown as typing, so a message from them can clear it.
@@ -487,6 +487,16 @@ impl Backend {
                 self.mark_read(&chat_id);
                 self.send_media(chat_id, client_id, path, caption);
             }
+            Command::SendVoice {
+                chat_id,
+                client_id,
+                path,
+                seconds,
+                waveform,
+            } => {
+                self.mark_read(&chat_id);
+                self.send_voice(chat_id, client_id, path, seconds, waveform);
+            }
             Command::React {
                 chat_id,
                 message_id,
@@ -516,6 +526,7 @@ impl Backend {
             Command::LoadAbout { people } => self.load_about(people),
             Command::FetchAvatars { people } => self.fetch_avatars(people),
             Command::Typing { chat_id, active } => self.typing(chat_id, active).await,
+            Command::Recording { chat_id, active } => self.recording(chat_id, active).await,
             Command::SetChatFlag { chat_id, flag, on } => self.set_chat_flag(chat_id, flag, on),
             Command::Settings(s) => {
                 self.media = self.media.with_limits(&s.media);

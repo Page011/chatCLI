@@ -109,6 +109,7 @@ fn snap(serial: u64, state: State, pos: u64) -> Snapshot {
         len_ms: 30_000,
         speed: 10,
         voice: true,
+        taken: 0,
     }
 }
 
@@ -214,6 +215,28 @@ fn one_thing_plays_at_a_time() {
 }
 
 #[test]
+fn a_voice_note_with_no_type_gets_its_speed_button_once_the_player_reads_it() {
+    let d = dir("untyped");
+    let mut a = app_with(Settings::default(), &d);
+    let mut m = voice("v1", T0);
+    m.attachments[0].mime = None;
+    m.attachments[0].name = Some("recording.ogg".into());
+    hold(&mut a, vec![m]);
+    assert!(
+        !card(&a, "v1").audio.unwrap().voice,
+        "an .ogg could be music"
+    );
+    a.audio_toggle(WA, "v1", 0);
+    arrive(&mut a, &d, "v1");
+    a.audio_snapshot(&snap(1, State::Playing, 1_000));
+    assert!(
+        card(&a, "v1").audio.unwrap().voice,
+        "the player found Opus in it"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn leaving_the_chat_keeps_it_playing_and_the_strip_shows_where() {
     let d = dir("strip");
     let mut a = app_with(Settings::default(), &d);
@@ -240,6 +263,14 @@ fn leaving_the_chat_keeps_it_playing_and_the_strip_shows_where() {
     assert_eq!(a.ns(WA).open.as_deref(), Some("a"));
     assert_eq!(a.selected(WA), Some("v1"));
     assert_eq!(a.audio_bar(), None);
+    // A search far back can leave its chat without the playing message: the strip shows.
+    a.ns_mut(WA)
+        .data
+        .messages
+        .get_mut("a")
+        .expect("held")
+        .retain(|m| m.id != "v1");
+    assert!(a.audio_bar().is_some(), "no card to pause it from");
 
     a.open_chat(WA, "b");
     a.audio_stop();
@@ -362,6 +393,15 @@ fn space_plays_the_selected_message_and_the_next_voice_note_follows_when_asked()
     arrive(&mut a, &d, "v2");
     assert_eq!(plays(&a.take_audio()), vec![(2, "v2".to_string())]);
 
+    // A gap after v2 (a search jumped back): v3 past it may not be the next one sent.
+    hold(&mut a, vec![voice("v3", T0 + 100)]);
+    a.ns_mut(WA)
+        .data
+        .gaps
+        .insert("a".into(), (T0 + 1, "v2".into()));
+    let out = a.audio_snapshot(&snap(2, State::Ended, 30_000));
+    assert!(out.is_empty() && !a.audio_waiting(), "stops at the gap");
+
     // With the setting off nothing follows.
     let d2 = dir("auto-off");
     let mut a = app_with(Settings::default(), &d2);
@@ -372,6 +412,52 @@ fn space_plays_the_selected_message_and_the_next_voice_note_follows_when_asked()
     assert!(out.is_empty() && !a.audio_waiting());
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&d2);
+}
+
+#[test]
+fn shift_left_and_right_move_the_selected_note_five_seconds() {
+    let d = dir("nudge");
+    let mut a = app_with(Settings::default(), &d);
+    hold(&mut a, vec![voice("v1", T0), voice("v2", T0 + 1)]);
+    a.audio_toggle(WA, "v1", 0);
+    arrive(&mut a, &d, "v1");
+    a.take_audio();
+    a.audio_snapshot(&snap(1, State::Playing, 7_000));
+    assert!(a.select_message_at(WA, "v1", T0));
+    let press = |a: &mut GuiApp, code: KeyCode| {
+        a.key(Context::Select, KeyChord::new(code, KeyModifiers::SHIFT))
+            .expect("bound");
+        a.take_audio()
+    };
+    assert_eq!(press(&mut a, KeyCode::Right), vec![Cmd::Seek(12_000)]);
+    assert_eq!(press(&mut a, KeyCode::Left), vec![Cmd::Seek(7_000)]);
+    assert_eq!(press(&mut a, KeyCode::Left), vec![Cmd::Seek(2_000)]);
+    assert_eq!(
+        press(&mut a, KeyCode::Left),
+        vec![Cmd::Seek(0)],
+        "not before the start"
+    );
+    a.audio_snapshot(&snap(1, State::Playing, 28_000));
+    assert_eq!(
+        press(&mut a, KeyCode::Right),
+        vec![Cmd::Seek(30_000)],
+        "nor past the end"
+    );
+    // Another message selected: its audio is not the one playing.
+    assert!(a.select_message_at(WA, "v2", T0 + 1));
+    assert!(press(&mut a, KeyCode::Right).is_empty());
+    // The same id in another chat is another message.
+    let mut other = voice("v1", T0);
+    other.chat_id = "b".into();
+    a.open_chat(WA, "b");
+    a.handle_event(Event::Messages {
+        network: WA,
+        chat_id: "b".into(),
+        messages: vec![other],
+    });
+    assert!(a.select_message_at(WA, "v1", T0));
+    assert!(press(&mut a, KeyCode::Right).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

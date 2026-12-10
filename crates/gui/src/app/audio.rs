@@ -212,10 +212,37 @@ impl GuiApp {
         let Some((on, now)) = self.now_of() else {
             return;
         };
-        if on != n || now.key.msg != msg_id || now.key.idx as usize != idx || now.len_ms == 0 {
+        let open = self.ns(n).open.as_deref() == Some(now.key.chat.as_str());
+        if on != n
+            || !open
+            || now.key.msg != msg_id
+            || now.key.idx as usize != idx
+            || now.len_ms == 0
+        {
             return;
         }
         let ms = (f64::from(frac.clamp(0.0, 1.0)) * now.len_ms as f64) as u64;
+        let chat = now.key.chat.clone();
+        self.audio_cmds.push(Cmd::Seek(ms));
+        if let Some(now) = self.ns_mut(n).media.now.as_mut() {
+            now.pos_ms = ms;
+        }
+        self.audio_changed(n, &chat);
+    }
+
+    /// Shift+Left and Shift+Right on the selected message: its audio, when it is the one playing,
+    /// moves back or on by `delta_ms`, within the note.
+    pub fn audio_nudge(&mut self, n: Network, msg_id: &str, delta_ms: i64) {
+        let Some((on, now)) = self.now_of() else {
+            return;
+        };
+        // A message id is only unique within its chat: the selected one must be in the chat that
+        // plays.
+        let open = self.ns(n).open.as_deref() == Some(now.key.chat.as_str());
+        if on != n || !open || now.key.msg != msg_id || now.len_ms == 0 {
+            return;
+        }
+        let ms = now.pos_ms.saturating_add_signed(delta_ms).min(now.len_ms);
         let chat = now.key.chat.clone();
         self.audio_cmds.push(Cmd::Seek(ms));
         if let Some(now) = self.ns_mut(n).media.now.as_mut() {
@@ -277,10 +304,18 @@ impl GuiApp {
         }
     }
 
-    /// The strip over a chat that is not the one playing, or the other network's.
+    /// The strip, wherever the playing message's own card is not on hand: another chat or
+    /// network, or its chat with that message no longer held (a search jumped far from it).
     pub fn audio_bar(&self) -> Option<BarView> {
         let (n, now) = self.now_of()?;
-        if self.active == n && self.ns(n).open.as_deref() == Some(now.key.chat.as_str()) {
+        let ns = self.ns(n);
+        let card_held = ns.open.as_deref() == Some(now.key.chat.as_str())
+            && ns
+                .data
+                .messages
+                .get(&now.key.chat)
+                .is_some_and(|ms| ms.iter().any(|m| m.id == now.key.msg));
+        if self.active == n && card_held {
             return None;
         }
         let clock = match now.state {
@@ -377,11 +412,20 @@ impl GuiApp {
         Vec::new()
     }
 
-    /// "Play next voice note automatically": the next voice note after `key` in its chat.
+    /// "Play next voice note automatically": the next voice note after `key` in its chat. It stops
+    /// at a gap (a search jumped far back): the messages in it were never read, so the next note
+    /// held past it may not be the next one sent.
     fn audio_next_voice(&mut self, n: Network, key: &MediaKey) -> Out {
-        let next = self.ns(n).data.messages.get(&key.chat).and_then(|ms| {
+        let data = &self.ns(n).data;
+        let next = data.messages.get(&key.chat).and_then(|ms| {
             let at = ms.iter().position(|m| m.id == key.msg)?;
-            ms[at + 1..].iter().find_map(|m| {
+            let end = data
+                .gaps
+                .get(&key.chat)
+                .and_then(|(_, gap)| ms.iter().position(|m| m.id == *gap))
+                .filter(|&g| g >= at)
+                .map_or(ms.len(), |g| g + 1);
+            ms[at + 1..end].iter().find_map(|m| {
                 m.attachments
                     .iter()
                     .position(audio::is_voice)

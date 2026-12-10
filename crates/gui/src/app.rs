@@ -48,6 +48,9 @@ mod media;
 mod message;
 mod panel;
 mod popups;
+mod record;
+#[cfg(test)]
+mod record_tests;
 mod relay;
 mod settings;
 
@@ -322,6 +325,13 @@ pub struct GuiApp {
     /// own, so a late answer about an earlier one is told apart).
     audio_cmds: Vec<crate::audio::Cmd>,
     audio_serial: u64,
+    /// The voice note being recorded, the orders for the recorder thread, the number of notes
+    /// so far (each carries its own, as a play does), and chat-state commands that a call
+    /// which returns nothing had to leave for the driver.
+    rec: Option<record::Rec>,
+    rec_cmds: Vec<crate::audio::record::Cmd>,
+    rec_serial: u64,
+    rec_out: Out,
     /// Bumped when the message box should take the keyboard focus back.
     pub focus_epoch: u64,
     /// Bumped when the message box must take its text from the app (a chat was opened, a
@@ -405,6 +415,10 @@ impl GuiApp {
             media_sig: None,
             audio_cmds: Vec::new(),
             audio_serial: 0,
+            rec: None,
+            rec_cmds: Vec::new(),
+            rec_serial: 0,
+            rec_out: Vec::new(),
             focus_epoch: 0,
             draft_epoch: 0,
             cursor_epoch: 0,
@@ -551,6 +565,7 @@ impl GuiApp {
 
     pub fn set_settings_open(&mut self, open: bool) {
         if open && !self.settings_open {
+            self.record_leave();
             // The Teams boxes start from what is stored, not from an earlier unsaved try.
             self.reset_teams_form();
             self.menu = None;
@@ -577,6 +592,7 @@ impl GuiApp {
             }
             return;
         }
+        self.record_leave();
         self.active = n;
         self.settings_open = false;
         self.popup = None;
@@ -801,6 +817,9 @@ impl GuiApp {
                 let ended = matches!(status, Status::NeedsLogin { .. } | Status::Error { .. });
                 if ended {
                     self.about_asked.retain(|(net, _)| *net != n);
+                    // Its chat is off the screen with the strip, and the note could not go out:
+                    // the microphone is not left on.
+                    self.record_network_gone(n);
                 }
                 let ns = self.ns_mut(n);
                 if ended {
@@ -1006,6 +1025,8 @@ impl GuiApp {
         let visible = self.visible(n);
         let first_open = self.ns(n).open.as_deref() != Some(id);
         if first_open {
+            // A note being recorded stays with the chat it was started in.
+            self.record_leave();
             let store = self.store.clone();
             let ns = self.ns_mut(n);
             let unread = ns
@@ -1064,6 +1085,8 @@ impl GuiApp {
                 out.extend(self.ask_members(n));
             }
         }
+        // "Stopped recording" for a note that was cancelled by leaving its chat.
+        out.extend(self.take_rec_out());
         out
     }
 
@@ -1227,6 +1250,9 @@ impl GuiApp {
             chat_id, client_id, ..
         }
         | Command::SendMedia {
+            chat_id, client_id, ..
+        }
+        | Command::SendVoice {
             chat_id, client_id, ..
         } = cmd
         {

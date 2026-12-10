@@ -755,6 +755,16 @@ fn scenes() -> Vec<Scene> {
             w.set_now_clock(s("1:02:03 / 1:03:00"));
             w.set_now_playing(true);
         }),
+        ("chat with the microphone button", |w| {
+            base(w);
+            w.set_mic_offer(true);
+        }),
+        ("chat recording a voice note", |w| {
+            base(w);
+            w.set_mic_offer(false);
+            w.set_recording(true);
+            w.set_rec_clock(s("10:00 LIMIT"));
+        }),
         ("chat with a banner and a notice", |w| {
             base(w);
             w.set_banner(s(

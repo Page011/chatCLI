@@ -15,6 +15,8 @@ use crate::prefs::Page;
 
 /// Chats a page key moves through the list.
 const LIST_PAGE: usize = 10;
+/// How far Shift+Left and Shift+Right move the audio that plays.
+const SEEK_STEP_MS: i64 = 5_000;
 /// Messages a page key moves the selection.
 const SELECT_PAGE: isize = 10;
 
@@ -141,6 +143,8 @@ const PAGE: &[Section] = &[
             (Action::Copy, "Copy the text"),
             (Action::OpenMedia, "Open the attachment"),
             (Action::PlayAudio, "Play or pause the audio"),
+            (Action::SeekBack, "Back 5 seconds in the audio"),
+            (Action::SeekForward, "On 5 seconds in the audio"),
             (Action::OpenLink, "Open the link, after a question"),
             (Action::SearchChat, "Search saved messages"),
         ],
@@ -457,6 +461,8 @@ impl GuiApp {
             Action::Compose => self.select_clear(n),
             Action::OpenMedia => return Some(self.file_clicked(n, &id, 0)),
             Action::PlayAudio => return Some(self.audio_toggle_selected(n)),
+            Action::SeekBack => self.audio_nudge(n, &id, -SEEK_STEP_MS),
+            Action::SeekForward => self.audio_nudge(n, &id, SEEK_STEP_MS),
             Action::OpenLink => {
                 let url = self
                     .message(n, &id)

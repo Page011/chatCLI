@@ -3,6 +3,7 @@
 //! the thread around it, and what the window talks to.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,6 +70,8 @@ pub struct Snapshot {
     pub speed: u8,
     /// The note is a voice note: it can change speed.
     pub voice: bool,
+    /// How many orders the thread had taken when this was written.
+    pub taken: u64,
 }
 
 impl Snapshot {
@@ -80,6 +83,7 @@ impl Snapshot {
             len_ms: 0,
             speed: 10,
             voice: false,
+            taken: 0,
         }
     }
 }
@@ -225,6 +229,8 @@ impl Engine {
 pub struct Player {
     tx: mpsc::Sender<Cmd>,
     snap: Arc<Mutex<Snapshot>>,
+    /// Orders sent, so a snapshot written before the thread took the last one is known.
+    sent: AtomicU64,
 }
 
 impl Player {
@@ -238,12 +244,17 @@ impl Player {
         if spawned.is_err() {
             chatcli_core::log::error("gui", "the audio thread did not start");
         }
-        Player { tx, snap }
+        Player {
+            tx,
+            snap,
+            sent: AtomicU64::new(0),
+        }
     }
 
     /// Orders the thread. A thread that has gone (it never starts, or panicked) answers every
     /// play with a failed snapshot, so a click is never silently dropped.
     pub fn send(&self, cmd: Cmd) {
+        let sent = self.sent.fetch_add(1, Ordering::SeqCst) + 1;
         if let Err(e) = self.tx.send(cmd) {
             if let Cmd::Play { serial, .. } = e.0 {
                 if let Ok(mut s) = self.snap.lock() {
@@ -252,9 +263,13 @@ impl Player {
                         state: State::Failed(Fail::NoDevice(
                             "AUDIO STOPPED - restart chatcli".to_string(),
                         )),
+                        taken: sent,
                         ..Snapshot::idle()
                     };
                 }
+            } else if let Ok(mut s) = self.snap.lock() {
+                // Nobody will take it: the snapshot is as current as it gets.
+                s.taken = sent;
             }
         }
     }
@@ -264,10 +279,18 @@ impl Player {
             .lock()
             .map_or_else(|_| Snapshot::idle(), |s| s.clone())
     }
+
+    /// The snapshot, unless the thread has not taken every order sent yet: one written before a
+    /// pause would show the note playing again after the window already shows it paused.
+    pub fn current(&self) -> Option<Snapshot> {
+        let s = self.snapshot();
+        (s.taken >= self.sent.load(Ordering::SeqCst)).then_some(s)
+    }
 }
 
 fn run(mut engine: Engine, rx: &mpsc::Receiver<Cmd>, out: &Mutex<Snapshot>) {
     let mut last = Instant::now();
+    let mut taken = 0;
     loop {
         // Idle, the thread sleeps until told; playing, it wakes to look.
         let got = if engine.busy() {
@@ -275,16 +298,26 @@ fn run(mut engine: Engine, rx: &mpsc::Receiver<Cmd>, out: &Mutex<Snapshot>) {
         } else {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
-        match got {
-            Ok(cmd) => engine.handle(cmd),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
+        // The time waited belongs to what played before the order came, not to a note the order
+        // starts.
         let now = Instant::now();
         engine.step(now - last);
         last = now;
+        match got {
+            Ok(cmd) => {
+                engine.handle(cmd);
+                taken += 1;
+                // Nor does the time a new note took to decode.
+                last = Instant::now();
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
         if let Ok(mut s) = out.lock() {
-            *s = engine.snapshot().clone();
+            *s = Snapshot {
+                taken,
+                ..engine.snapshot().clone()
+            };
         }
     }
     engine.release();

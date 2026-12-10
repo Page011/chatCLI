@@ -183,6 +183,8 @@ actions! {
     Delete "delete" "delete the selected message of yours for everyone",
     OpenMedia "open_media" "open the selected message's attachment in the default app",
     PlayAudio "play_audio" "play or pause the selected message's audio (window app only)",
+    SeekBack "seek_back" "move the selected message's playing audio back 5 seconds (window app only)",
+    SeekForward "seek_forward" "move the selected message's playing audio on 5 seconds (window app only)",
     Copy "copy" "copy the selected message's text (an attachment without a caption: its file name)",
     ViewImage "view_image" "show or hide a thumbnail of the selected image",
     Attach "attach" "choose a file to send: type or complete its path",
@@ -225,7 +227,12 @@ impl Action {
     pub fn window_only(self) -> bool {
         matches!(
             self,
-            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::PlayAudio
+            Action::ZoomIn
+                | Action::ZoomOut
+                | Action::ZoomReset
+                | Action::PlayAudio
+                | Action::SeekBack
+                | Action::SeekForward
         )
     }
 
@@ -618,6 +625,8 @@ const OWN: &[Row] = &[
     (Context::Select, "u", Action::OpenLink),
     (Context::Select, "o", Action::OpenMedia),
     (Context::Select, "space", Action::PlayAudio),
+    (Context::Select, "shift+left", Action::SeekBack),
+    (Context::Select, "shift+right", Action::SeekForward),
     (Context::Select, "v", Action::ViewImage),
     (Context::Select, "y", Action::Copy),
     (Context::Select, "/", Action::SearchChat),

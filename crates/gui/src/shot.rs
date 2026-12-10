@@ -29,6 +29,8 @@ use crate::ui::{MainWindow, Theme};
 const CHAT: &str = "demo-teams-0";
 /// The demo's group chat.
 const GROUP: &str = "demo-teams-1";
+/// The demo's first WhatsApp chat: the one the recording scenes use.
+const WA_CHAT: &str = "demo-whatsapp-0";
 /// Time for a freshly opened chat to be laid out before it is photographed.
 const SETTLE: Duration = Duration::from_millis(1_200);
 /// Time for a scene to draw, and for the colours to change.
@@ -40,7 +42,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 44] = [
+const SCENES: [&str; 46] = [
     "chat",
     "empty",
     "networks-thin",
@@ -56,6 +58,8 @@ const SCENES: [&str; 44] = [
     "audio-strip",
     "bubbles-sent",
     "bubbles-narrow",
+    "recording",
+    "bubbles-recording",
     "reply",
     "files",
     "cards",
@@ -99,7 +103,9 @@ const ZOOMED: (f32, f32) = (1520.0, 960.0);
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
-const SLOW: [&str; 7] = [
+const SLOW: [&str; 9] = [
+    "recording",
+    "bubbles-recording",
     "audio",
     "bubbles-audio",
     "audio-strip",
@@ -168,6 +174,9 @@ fn clear(app: &mut GuiApp) {
     app.fill_draft(Network::Teams, "");
     app.audio_stop();
     app.audio_set_speed(Network::Teams, 10);
+    // A note being recorded stops, and the scenes go back to the Teams tab.
+    let _ = app.record_cancel();
+    app.set_active(Network::Teams);
 }
 
 /// The message of the demo chat that has a file called `name`.
@@ -237,6 +246,13 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             if let Some(id) = audio_message(app, true) {
                 out.extend(app.audio_toggle(Network::Teams, &id, 0));
             }
+        }
+        // A note being recorded from the demo's tone in a WhatsApp chat: the strip replaces the
+        // box. The time it shows is the real time the scene waited.
+        "recording" | "bubbles-recording" => {
+            app.set_active(Network::WhatsApp);
+            out.extend(app.open_chat(Network::WhatsApp, WA_CHAT));
+            out.extend(app.record_start(Network::WhatsApp));
         }
         // A reply waiting in the box: the newest message stays wholly above it.
         "reply" => {
@@ -481,11 +497,18 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
         let theme = win.global::<Theme>();
         match step.get() {
             Step::SignIn => {
+                // WhatsApp too: the recording scenes need its voice notes.
                 shell.sign_in(Network::Teams);
+                shell.sign_in(Network::WhatsApp);
                 next(Step::WaitChats);
             }
             Step::WaitChats => {
-                if !shell.app().ns(Network::Teams).data.chats.is_empty() {
+                let app = shell.app();
+                let ready = !app.ns(Network::Teams).data.chats.is_empty()
+                    && app.ns(Network::WhatsApp).data.caps.voice_note
+                    && !app.ns(Network::WhatsApp).data.chats.is_empty();
+                drop(app);
+                if ready {
                     shell.pick_chat(CHAT);
                     next(Step::WaitMessages);
                 }

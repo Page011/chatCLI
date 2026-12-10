@@ -636,7 +636,9 @@ fn audio_view(
         .filter(|n| n.len_ms > 0)
         .map_or(0.0, |n| (n.pos_ms as f32 / n.len_ms as f32).clamp(0.0, 1.0));
     Some(AudioView {
-        voice: audio::is_voice(a),
+        // The player's word for the note playing (it reads the file), the file's type otherwise:
+        // a Teams voice note can come with no type at all.
+        voice: now.map_or_else(|| audio::is_voice(a), |n| n.voice),
         play,
         progress,
         clock,
