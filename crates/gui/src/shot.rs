@@ -3,7 +3,7 @@
 //! for each scene (the chat, the pane with no chat open, the same chats in the bubble layout, a message selected a few up,
 //! its pictures and files, files waiting in the message box, a file dragged over the window, the
 //! Teams settings, Appearance, Appearance with a custom accent, message colours and a patterned
-//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the stickers a WhatsApp chat holds (in both layouts), the `:` list with stickers and the picker's Stickers tab, the switcher, the side panel of a group on each tab (members, media, docs, links), the
+//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the stickers a WhatsApp chat holds (in both layouts), the `:` list with stickers and the picker's Stickers tab, the switcher, the chat list on its Unread chip, the question before mark all read, the side panel of a group on each tab (members, media, docs, links), the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
 //! hidden, the open chat at 200% and at 80% zoom, and the bubble layout at 200%), then quits.
@@ -42,7 +42,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 51] = [
+const SCENES: [&str; 53] = [
     "chat",
     "empty",
     "networks-thin",
@@ -70,6 +70,8 @@ const SCENES: [&str; 51] = [
     "bubbles-colours",
     "picker",
     "switcher",
+    "list-unread",
+    "mark-all",
     "panel-members",
     "panel-media",
     "bubbles-panel-media",
@@ -173,6 +175,8 @@ fn clear(app: &mut GuiApp) {
     app.picker_close();
     app.switcher_close();
     app.menu_close();
+    let _ = app.prompt_no();
+    app.set_list_filter(crate::view::ListFilter::All);
     app.find_close();
     app.panel_close();
     app.set_settings_open(false);
@@ -426,6 +430,11 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             if let Some(id) = id {
                 app.message_action(Network::Teams, &id, MsgAction::React);
             }
+        }
+        "list-unread" => app.set_list_filter(crate::view::ListFilter::Unread),
+        "mark-all" => {
+            app.list_menu_open(0.0, 0.0);
+            app.menu_pick("readall");
         }
         "switcher" => {
             app.switcher_show();

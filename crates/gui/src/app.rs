@@ -123,6 +123,8 @@ enum Prompt {
         url: String,
     },
     SignOut(Network),
+    /// Mark every unread chat of the network read.
+    MarkAllRead(Network),
     /// Files about to go out that need a word first: an executable, or Teams files that
     /// are uploaded to your OneDrive.
     SendFiles {
@@ -302,6 +304,8 @@ pub struct GuiApp {
     /// Chats opened lately, newest first, for the switcher.
     recent_chats: Vec<(Network, String)>,
     show_hidden: bool,
+    /// The chip chosen under "Find a chat": kept for the session, not written to the settings.
+    list_filter: view::ListFilter,
     /// The colours are dark now (the setting, or the system's when the setting follows it).
     dark: bool,
     page: Page,
@@ -405,6 +409,7 @@ impl GuiApp {
             list_keys: true,
             recent_chats: Vec::new(),
             show_hidden: false,
+            list_filter: view::ListFilter::All,
             dark: true,
             page: Page::Appearance,
             pref_errors: HashMap::new(),

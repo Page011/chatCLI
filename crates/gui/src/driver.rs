@@ -1283,6 +1283,18 @@ impl Shell {
             app.menu_open(n, &id, x, y);
             Vec::new()
         });
+        on!(on_filter_picked, |s, key| s.run(|app| {
+            if let Some(f) = view::ListFilter::from_key(&key) {
+                app.set_list_filter(f);
+            }
+            Vec::new()
+        }));
+        on!(on_list_menu_requested, |s, x, y| s.run(|app| {
+            if app.unread_chats() > 0 {
+                app.list_menu_open(x, y);
+            }
+            Vec::new()
+        }));
         on!(on_menu_picked, |s, word| s.run(|app| app.menu_pick(&word)));
         on!(on_menu_closed, |s| s.run(|app| {
             app.menu_close();
@@ -1446,9 +1458,20 @@ impl Shell {
         bind::sync(
             &self.chats,
             &mut shown.chats,
-            view::chat_items(&ns.data, &clock, fmt, app.show_hidden(), media),
+            view::chat_items_in(
+                &ns.data,
+                &clock,
+                fmt,
+                app.show_hidden(),
+                app.list_filter(),
+                ns.open.as_deref(),
+                media,
+            ),
             |c| bind::chat_row(c, media),
         );
+        win.set_list_filter(app.list_filter().key().into());
+        win.set_list_unread(i32::try_from(app.unread_chats()).unwrap_or(i32::MAX));
+        win.set_list_empty(app.list_empty_text().into());
         let open = ns.open.clone().unwrap_or_default();
         win.set_current(open.as_str().into());
         let row = shown

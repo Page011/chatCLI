@@ -188,6 +188,13 @@ export component MainWindow inherits Window {
     property <length> grab;
     property <bool> dragged;
 
+    // The list filter chip chosen, the number of unread chats, and the words for an empty one.
+    in property <string> list-filter: "all";
+    in property <int> list-unread;
+    in property <string> list-empty;
+    callback filter-picked(string);
+    callback list-menu-requested(length, length);
+
     in property <bool> menu-open;
     in property <[MenuRow]> menu-rows;
     in property <length> menu-x;
@@ -411,7 +418,11 @@ export component MainWindow inherits Window {
                 focus-token: root.focus-token;
                 key(t, ctrl, alt, shift) => { return root.key("list", t, ctrl, alt, shift); }
                 keys-left => { root.keys-left(); }
-                empty-text: root.screen == "signin" ? "Sign in to see your chats." : "No chats yet.";
+                empty-text: root.screen == "signin" ? "Sign in to see your chats." : root.list-empty != "" ? root.list-empty : "No chats yet.";
+                filter: root.list-filter;
+                unread-count: root.list-unread;
+                filter-picked(f) => { root.filter-picked(f); }
+                header-menu(x, y) => { root.list-menu-requested(x, y); }
                 can-search: root.screen != "signin";
                 picked(id) => { root.chat-picked(id); }
                 find => { root.switcher-toggle(); }
