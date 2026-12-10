@@ -2539,6 +2539,23 @@ async fn recording_goes_out_like_typing_and_paused_follows_it() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn recording_right_after_typing_is_said_at_once() {
+    let (mut b, _erx, _rx) = backend_with(typing_on());
+    let fake = linked(&mut b);
+    // A letter typed, the box cleared, the microphone pressed: all within the 5 s.
+    b.on_command(typing_cmd(ALEX, true)).await;
+    b.on_command(recording_cmd(ALEX, true)).await;
+    b.on_command(recording_cmd(ALEX, true)).await;
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(matches!(&calls[0], Call::Typing(_, true)));
+    assert!(
+        matches!(&calls[1], Call::Recording(j) if j == &jid(ALEX)),
+        "recording is not held back by the typing just sent"
+    );
+}
+
 #[tokio::test]
 async fn with_send_typing_off_recording_sends_no_presence() {
     let (mut b, _erx, _rx) = backend_with(quiet());

@@ -817,6 +817,9 @@ impl GuiApp {
                 let ended = matches!(status, Status::NeedsLogin { .. } | Status::Error { .. });
                 if ended {
                     self.about_asked.retain(|(net, _)| *net != n);
+                    // Its chat is off the screen with the strip, and the note could not go out:
+                    // the microphone is not left on.
+                    self.record_network_gone(n);
                 }
                 let ns = self.ns_mut(n);
                 if ended {

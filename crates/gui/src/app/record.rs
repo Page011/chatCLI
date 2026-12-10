@@ -198,6 +198,14 @@ impl GuiApp {
         }
     }
 
+    /// The network's session ended (signed out, or it failed): a note still being recorded there
+    /// stops.
+    pub(super) fn record_network_gone(&mut self, n: Network) {
+        if self.rec.as_ref().is_some_and(|r| r.network == n) {
+            self.record_leave();
+        }
+    }
+
     /// Stops the note without sending it. The chat-state command waits in `rec_out`.
     fn record_drop(&mut self) {
         if self.rec.is_none() {
@@ -237,9 +245,11 @@ impl GuiApp {
                 rec.ms = snap.ms;
                 if snap.state == State::Capped && rec.phase == Phase::Recording {
                     rec.phase = Phase::Capped;
+                    // The microphone is off: the other side stops seeing "recording".
+                    return self.rec_presence_off();
                 }
                 // The other side lets "recording" lapse after a few seconds: say it again.
-                if rec.phase != Phase::Finishing
+                if rec.phase == Phase::Recording
                     && rec
                         .presence_at
                         .is_some_and(|at| typing::may_send_composing(Some(at), now))
@@ -297,7 +307,10 @@ impl GuiApp {
         ns.msgs_rev += 1;
         // The file goes when the send is over, like a pasted picture.
         self.temp_for.insert(client_id.clone(), done.path.clone());
-        self.pin_epoch += 1;
+        // Down to the note, unless another chat is on screen by now.
+        if self.active == n && self.ns(n).open.as_deref() == Some(chat) {
+            self.pin_epoch += 1;
+        }
         vec![(
             n,
             Command::SendVoice {

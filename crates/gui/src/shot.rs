@@ -497,11 +497,18 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
         let theme = win.global::<Theme>();
         match step.get() {
             Step::SignIn => {
+                // WhatsApp too: the recording scenes need its voice notes.
                 shell.sign_in(Network::Teams);
+                shell.sign_in(Network::WhatsApp);
                 next(Step::WaitChats);
             }
             Step::WaitChats => {
-                if !shell.app().ns(Network::Teams).data.chats.is_empty() {
+                let app = shell.app();
+                let ready = !app.ns(Network::Teams).data.chats.is_empty()
+                    && app.ns(Network::WhatsApp).data.caps.voice_note
+                    && !app.ns(Network::WhatsApp).data.chats.is_empty();
+                drop(app);
+                if ready {
                     shell.pick_chat(CHAT);
                     next(Step::WaitMessages);
                 }

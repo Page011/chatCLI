@@ -446,6 +446,17 @@ fn shift_left_and_right_move_the_selected_note_five_seconds() {
     // Another message selected: its audio is not the one playing.
     assert!(a.select_message_at(WA, "v2", T0 + 1));
     assert!(press(&mut a, KeyCode::Right).is_empty());
+    // The same id in another chat is another message.
+    let mut other = voice("v1", T0);
+    other.chat_id = "b".into();
+    a.open_chat(WA, "b");
+    a.handle_event(Event::Messages {
+        network: WA,
+        chat_id: "b".into(),
+        messages: vec![other],
+    });
+    assert!(a.select_message_at(WA, "v1", T0));
+    assert!(press(&mut a, KeyCode::Right).is_empty());
     let _ = std::fs::remove_dir_all(&d);
 }
 

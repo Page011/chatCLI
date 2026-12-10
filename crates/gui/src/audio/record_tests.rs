@@ -291,10 +291,11 @@ fn a_recording_finishes_as_a_note_that_decodes_to_its_length() {
     let path = start(&mut e, &dir);
     assert_eq!(e.snapshot().state, State::Recording);
     assert!(e.busy());
-    for _ in 0..20 {
+    for _ in 0..19 {
         e.step();
     }
-    assert_eq!((e.snapshot().ms, e.snapshot().serial), (2000, 7));
+    assert_eq!((e.snapshot().ms, e.snapshot().serial), (1900, 7));
+    // Send takes what the input has ready: the twentieth read.
     e.handle(Cmd::Finish);
     let State::Done(Done {
         path: done,
@@ -475,6 +476,25 @@ fn a_recording_of_nothing_but_zeros_is_silent_and_nothing_is_kept() {
 }
 
 #[test]
+fn send_takes_what_the_input_already_has() {
+    let dir = scratch("drain");
+    let live = Arc::new(AtomicUsize::new(0));
+    let l = live.clone();
+    // Under half a second written, more than that waiting: Send comes before the next read.
+    let mut e = Engine::new(factory(move || Script::new(20_000, &l)));
+    let path = start(&mut e, &dir);
+    e.step();
+    e.handle(Cmd::Finish);
+    assert!(
+        matches!(e.snapshot().state, State::Done(_)),
+        "{:?}",
+        e.snapshot()
+    );
+    assert_eq!(decode_opus(&path).unwrap().samples.len(), 40_000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_slip_under_half_a_second_is_not_a_note() {
     let dir = scratch("short");
     let live = Arc::new(AtomicUsize::new(0));
@@ -535,9 +555,10 @@ fn a_stereo_44k_input_is_mixed_and_resampled_into_the_note() {
         s
     }));
     let path = start(&mut e, &dir);
-    for _ in 0..10 {
+    for _ in 0..9 {
         e.step();
     }
+    // The tenth read comes with Send.
     e.handle(Cmd::Finish);
     assert!(matches!(e.snapshot().state, State::Done(_)));
     let samples = decode_opus(&path).unwrap().samples.len() as i64;

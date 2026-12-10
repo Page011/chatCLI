@@ -574,15 +574,17 @@ impl Shell {
         }
         drop(slot);
         if let Some(serial) = failed {
-            if let Ok(mut app) = self.app.try_borrow_mut() {
-                let why = record::Snapshot {
-                    serial,
-                    state: record::State::Failed(record::Fail::Write),
-                    ms: 0,
-                };
-                // Nothing to send: a failed start only ends the note.
-                let _ = app.record_snapshot(&why);
-            }
+            let why = record::Snapshot {
+                serial,
+                state: record::State::Failed(record::Fail::Write),
+                ms: 0,
+            };
+            // The chat was told "recording" with the start: it hears that the note stopped.
+            let out = match self.app.try_borrow_mut() {
+                Ok(mut app) => app.record_snapshot(&why),
+                Err(_) => Vec::new(),
+            };
+            self.send(out);
         }
         self.watch_record();
     }

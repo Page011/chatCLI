@@ -331,7 +331,7 @@ pub(crate) struct Backend {
     older: HashMap<String, OlderPending>,
     older_token: u64,
     /// When a "typing" stanza last went out, per chat (the 5 s throttle).
-    typing_sent: HashMap<String, Instant>,
+    typing_sent: HashMap<String, (Instant, Option<bool>)>,
     /// Chats where we sent "composing" and no "paused" has followed.
     typing_open: HashSet<String>,
     /// (chat, sender label) pairs shown as typing, so a message from them can clear it.

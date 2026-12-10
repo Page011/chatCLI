@@ -262,22 +262,41 @@ fn leaving_the_chat_cancels_a_note_being_recorded() {
     a.take_record();
     a.open_chat(WA, "b");
     assert!(a.take_record().is_empty());
+    let pin = a.pin_epoch;
     let out = a.record_snapshot(&snap(serial, done(3), 3_000));
     assert!(
         matches!(&out[..], [(WA, Command::SendVoice { chat_id, .. })] if chat_id == "a"),
         "it still goes to the chat it was made for: {out:?}"
     );
+    assert_eq!(a.pin_epoch, pin, "chat b on screen is not scrolled");
+    // Signed out (or the session failed) while recording: the chat is gone from the screen.
+    let mut a = app();
+    started(&mut a);
+    a.handle_event(Event::Status(WA, Status::NeedsLogin { reason: None }));
+    assert_eq!(a.take_record(), vec![Cmd::Cancel]);
+    assert!(!a.record_waiting());
 }
 
 #[test]
 fn the_cap_shows_the_limit_and_waits_for_send() {
     let mut a = app();
     let serial = started(&mut a);
-    a.record_snapshot(&snap(serial, State::Capped, 600_000));
+    let out = a.record_snapshot(&snap(serial, State::Capped, 600_000));
+    assert_eq!(
+        out,
+        vec![rec_cmd("a", false)],
+        "the microphone is off: so is recording"
+    );
     assert_eq!(a.recording_view().unwrap().clock, "10:00 LIMIT");
     assert!(a.record_waiting());
+    a.now_ms += 6_000;
+    assert!(
+        a.record_snapshot(&snap(serial, State::Capped, 600_000))
+            .is_empty(),
+        "not said again while it waits"
+    );
     let out = a.record_send();
-    assert_eq!(out, vec![rec_cmd("a", false)]);
+    assert!(out.is_empty(), "said once already");
     assert_eq!(a.take_record(), vec![Cmd::Finish]);
     let out = a.record_snapshot(&snap(serial, done(600), 600_000));
     assert!(matches!(

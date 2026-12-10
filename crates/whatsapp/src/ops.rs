@@ -1025,14 +1025,16 @@ impl Backend {
         };
         if active {
             let now = Instant::now();
+            // Only a repeat of the same state waits: typing that turns into recording is said at
+            // once.
             if self
                 .typing_sent
                 .get(&chat_id)
-                .is_some_and(|t| now.duration_since(*t) < TYPING_EVERY)
+                .is_some_and(|(t, was)| *was == on && now.duration_since(*t) < TYPING_EVERY)
             {
                 return;
             }
-            self.typing_sent.insert(chat_id.clone(), now);
+            self.typing_sent.insert(chat_id.clone(), (now, on));
             self.typing_open.insert(chat_id);
         } else if !self.typing_open.remove(&chat_id) {
             return;

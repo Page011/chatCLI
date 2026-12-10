@@ -212,7 +212,13 @@ impl GuiApp {
         let Some((on, now)) = self.now_of() else {
             return;
         };
-        if on != n || now.key.msg != msg_id || now.key.idx as usize != idx || now.len_ms == 0 {
+        let open = self.ns(n).open.as_deref() == Some(now.key.chat.as_str());
+        if on != n
+            || !open
+            || now.key.msg != msg_id
+            || now.key.idx as usize != idx
+            || now.len_ms == 0
+        {
             return;
         }
         let ms = (f64::from(frac.clamp(0.0, 1.0)) * now.len_ms as f64) as u64;
@@ -230,7 +236,10 @@ impl GuiApp {
         let Some((on, now)) = self.now_of() else {
             return;
         };
-        if on != n || now.key.msg != msg_id || now.len_ms == 0 {
+        // A message id is only unique within its chat: the selected one must be in the chat that
+        // plays.
+        let open = self.ns(n).open.as_deref() == Some(now.key.chat.as_str());
+        if on != n || !open || now.key.msg != msg_id || now.len_ms == 0 {
             return;
         }
         let ms = now.pos_ms.saturating_add_signed(delta_ms).min(now.len_ms);

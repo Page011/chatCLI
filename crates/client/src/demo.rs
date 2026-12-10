@@ -998,6 +998,12 @@ async fn backend(
                             send(ev);
                         }
                     }
+                    Command::SendVoice { chat_id, client_id, .. } if chat_id == REFUSING_CHAT => {
+                        // Refused before anything is cached: a refused note never pushes a
+                        // played one out of the cache.
+                        let error = "demo: this chat refuses messages".to_string();
+                        send(Event::MessageFailed { network: net, chat_id, client_id, error });
+                    }
                     Command::SendVoice { chat_id, client_id, path, .. } => {
                         let events = events.clone();
                         next_id += 1;
@@ -1005,9 +1011,8 @@ async fn backend(
                         let bytes = std::fs::read(&path).map_err(|e| format!("demo: could not read the note ({e})"));
                         let cached = bytes.and_then(|b| cache_file(&media, net, &fetch_ref, "ogg", &b).map(|_| b.len() as u64));
                         let total = match cached {
-                            Ok(n) if chat_id != REFUSING_CHAT => n,
-                            other => {
-                                let error = other.err().unwrap_or_else(|| "demo: this chat refuses messages".to_string());
+                            Ok(n) => n,
+                            Err(error) => {
                                 send(Event::MessageFailed { network: net, chat_id, client_id, error });
                                 continue;
                             }

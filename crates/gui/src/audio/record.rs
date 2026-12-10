@@ -218,6 +218,8 @@ impl Engine {
     }
 
     fn finish(&mut self) {
+        // What the input already has is part of the note: Send can come between two reads.
+        self.step();
         let Some(run) = self.run.take() else {
             return;
         };
