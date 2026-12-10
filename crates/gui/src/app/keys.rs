@@ -171,7 +171,7 @@ const PAGE: &[Section] = &[
             (Action::CommandBar, "Find a chat or run a command"),
             (
                 Action::Search,
-                "Search every saved message; Enter jumps to the chosen one",
+                "Search every saved message, or the open chat (Tab switches); Enter jumps to the chosen one",
             ),
             (Action::Settings, "Open or close settings"),
             (Action::ZoomIn, "Zoom in (larger text and controls)"),
