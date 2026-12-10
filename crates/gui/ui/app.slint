@@ -1,12 +1,12 @@
 import { Theme, Look } from "theme.slint";
-import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
+import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, StickerRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay, NowStrip } from "conversation.slint";
 import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, SidePanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
-export { Theme, Look, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow }
+export { Theme, Look, NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, StickerRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow }
 
 // What a second copy, a failed start or a bad argument shows: one line and a button.
 export component ProblemWindow inherits Window {
@@ -124,6 +124,11 @@ export component MainWindow inherits Window {
     in property <[EmojiRow]> picker-rest;
     in property <string> picker-heading;
     in property <string> picker-name;
+    in property <string> picker-tab: "emoji";
+    in property <bool> picker-tabs;
+    in property <[StickerRow]> picker-stickers;
+    in property <string> picker-hint: "react";
+    in property <string> picker-empty;
 
     // The open chat is a group; the side panel, the tab it shows and what its lists hold.
     in property <bool> chat-group;
@@ -284,6 +289,9 @@ export component MainWindow inherits Window {
     callback picker-accept();
     callback picker-pick(int);
     callback picker-close();
+    callback picker-tab-set(string);
+    callback picker-add();
+    callback picker-folder();
 
     callback menu-requested(string, length, length);
     callback menu-picked(string);
@@ -679,6 +687,14 @@ export component MainWindow inherits Window {
         rest: root.picker-rest;
         rest-heading: root.picker-heading;
         name: root.picker-name;
+        tab: root.picker-tab;
+        tabs: root.picker-tabs;
+        stickers: root.picker-stickers;
+        hint: root.picker-hint;
+        sticker-empty: root.picker-empty;
+        tab-picked(k) => { root.picker-tab-set(k); }
+        add-sticker => { root.picker-add(); }
+        open-folder => { root.picker-folder(); }
         query-edited(t) => { root.picker-query(t); }
         step(dx, dy) => { root.picker-step(dx, dy); }
         chosen => { root.picker-accept(); }

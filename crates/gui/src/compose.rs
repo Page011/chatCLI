@@ -6,6 +6,7 @@
 use chatcli_core::model::PersonRef;
 
 use crate::emoji;
+use crate::stickers::Sticker;
 
 /// Most members the mention list shows.
 pub const MENTION_ITEMS: usize = 8;
@@ -38,6 +39,8 @@ pub struct Item {
     pub insert: String,
     /// Set for a mention: the person the inserted `@name` stands for.
     pub person: Option<PersonRef>,
+    /// Set for a sticker of the library: choosing it sends it and removes the typed name.
+    pub sticker: Option<Sticker>,
 }
 
 /// An open list.
@@ -114,6 +117,7 @@ pub fn suggest_members(members: &[PersonRef], query: &str, limit: usize) -> Vec<
             // The trailing space ends the mention, so the list does not open again on it.
             insert: format!("@{} ", p.name),
             person: Some(p.clone()),
+            sticker: None,
         })
         .collect()
 }
@@ -127,8 +131,20 @@ pub fn emoji_items(query: &str) -> Vec<Item> {
             detail: format!(":{}:", s.shortcode),
             insert: s.emoji.to_string(),
             person: None,
+            sticker: None,
         })
         .collect()
+}
+
+/// A line for a sticker of the library: its name, and the word that says what it is.
+pub fn sticker_item(s: &Sticker) -> Item {
+    Item {
+        label: s.name.clone(),
+        detail: "sticker".to_string(),
+        insert: String::new(),
+        person: None,
+        sticker: Some(s.clone()),
+    }
 }
 
 /// The chosen mentions that still stand in `text`: a person is kept once per `@name` token left

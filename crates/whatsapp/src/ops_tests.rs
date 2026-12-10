@@ -2045,6 +2045,108 @@ async fn a_missing_voice_file_fails_before_any_network_call() {
 }
 
 #[tokio::test]
+async fn a_sticker_goes_up_as_a_sticker_and_out_as_a_512_webp_under_100_kb() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("sticker");
+    let path = dir.join("L.png");
+    // A photo-like picture, much bigger than a sticker and not square.
+    image::RgbaImage::from_fn(1600, 1200, |x, y| {
+        image::Rgba([(x / 7) as u8, (y / 5) as u8, ((x + y) / 11) as u8, 255])
+    })
+    .save(&path)
+    .unwrap();
+    b.on_command(Command::SendSticker {
+        chat_id: ALEX.into(),
+        client_id: "s1".into(),
+        path: path.clone(),
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let Call::Upload {
+        kind: MediaKind::Sticker,
+        bytes: Some(n),
+        path: None,
+    } = &calls[0]
+    else {
+        panic!("{calls:?}")
+    };
+    assert!(*n > 0 && *n <= 100 * 1024, "{n} bytes");
+    let Call::Send(to, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(to, &jid(ALEX));
+    let s = msg.sticker_message.as_option().expect("a sticker message");
+    assert_eq!(s.mimetype.as_deref(), Some("image/webp"));
+    assert_eq!((s.width, s.height), (Some(512), Some(512)));
+    assert_eq!(s.direct_path.as_deref(), Some("/v/up"));
+    assert_eq!(s.is_animated, Some(false));
+    assert!(
+        !msg.image_message.is_set() && !msg.document_message.is_set(),
+        "a phone shows it as a sticker, not as a photo"
+    );
+
+    let evs = drain(&mut erx);
+    let Some(Out::MessageConfirmed { client_id, message }) = evs
+        .iter()
+        .find(|e| matches!(e, Out::MessageConfirmed { .. }))
+    else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(client_id, "s1");
+    assert_eq!(message.text, "[sticker]");
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].kind, MediaKind::Sticker);
+    assert_eq!(message.attachments[0].mime.as_deref(), Some("image/webp"));
+    assert!(!message.attachments[0].fetch_ref.is_empty());
+    assert_eq!(chat(&b, ALEX).last_preview, "You: [sticker]");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_a_sticker_is_refused_and_nothing_is_sent() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("sticker-bad");
+    let path = dir.join("notes.png");
+    std::fs::write(&path, b"not a picture").unwrap();
+    for (id, p) in [("s2", path.clone()), ("s3", dir.join("gone.png"))] {
+        b.on_command(Command::SendSticker {
+            chat_id: ALEX.into(),
+            client_id: id.into(),
+            path: p,
+        })
+        .await;
+    }
+    pump(&mut b, &mut rx).await;
+    assert!(fake.calls().is_empty(), "nothing reached the network");
+    let evs = drain(&mut erx);
+    let failed: Vec<(&str, &str)> = evs
+        .iter()
+        .filter_map(|e| match e {
+            Out::MessageFailed {
+                client_id, error, ..
+            } => Some((client_id.as_str(), error.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 2, "{evs:?}");
+    assert!(
+        failed
+            .iter()
+            .any(|(id, e)| *id == "s2" && e.starts_with("STICKER REFUSED - ")),
+        "{failed:?}"
+    );
+    assert!(failed.iter().any(|(id, _)| *id == "s3"));
+    assert!(!evs
+        .iter()
+        .any(|e| matches!(e, Out::MessageConfirmed { .. })));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn a_document_streams_from_disk_and_goes_out_as_a_document() {
     let (mut b, mut erx, mut rx) = backend();
     let fake = linked(&mut b);

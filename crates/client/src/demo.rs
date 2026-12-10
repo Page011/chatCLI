@@ -438,6 +438,30 @@ fn media_messages(net: Network, chat: &ChatSummary, end: i64) -> Vec<ChatMessage
             ..ChatMessage::blank(net)
         });
     }
+    // Two stickers from the other side: they draw with no bubble, and with "Download images" off
+    // they show their placeholder. WhatsApp only: Teams has no stickers.
+    if net == Network::WhatsApp {
+        for i in 0..2u64 {
+            out.push(ChatMessage {
+                network: net,
+                chat_id: chat.id.clone(),
+                id: format!("{}-sticker{i}", chat.id),
+                ts: end + 18_000 + i as i64 * 1_000,
+                sender: "Alex Example".to_string(),
+                text: "[sticker]".to_string(),
+                state: MessageState::Sent,
+                attachments: vec![Attachment {
+                    kind: MediaKind::Sticker,
+                    name: None,
+                    mime: Some("image/webp".to_string()),
+                    size: Some(9_000),
+                    fetch_ref: FetchRef::new(format!("demo:sticker:{i}")),
+                    open_url: None,
+                }],
+                ..ChatMessage::blank(net)
+            });
+        }
+    }
     if net == Network::Teams {
         out.push(ChatMessage {
             network: net,
@@ -538,6 +562,68 @@ fn demo_png() -> Vec<u8> {
     bytes
 }
 
+/// A made-up sticker: a round face (the colour and the mouth follow `variant`) on a transparent
+/// square, `side` pixels wide.
+fn sticker_image(variant: u64, side: u32) -> image::RgbaImage {
+    let body = [
+        [255, 205, 60],
+        [120, 200, 120],
+        [240, 130, 160],
+        [120, 170, 240],
+        [250, 150, 70],
+    ][(variant % 5) as usize];
+    image::RgbaImage::from_fn(side, side, |x, y| {
+        let s = side as f32;
+        let (fx, fy) = ((x as f32 + 0.5) / s - 0.5, (y as f32 + 0.5) / s - 0.5);
+        let r = (fx * fx + fy * fy).sqrt();
+        if r > 0.46 {
+            return image::Rgba([0, 0, 0, 0]);
+        }
+        if r > 0.42 {
+            return image::Rgba([40, 40, 40, 255]);
+        }
+        let eye = |cx: f32| ((fx - cx).powi(2) + (fy + 0.1).powi(2)).sqrt() < 0.05;
+        let mouth_r = (fx * fx + (fy - 0.02).powi(2)).sqrt();
+        let smile = mouth_r > 0.22 && mouth_r < 0.27 && fy > 0.06;
+        let flat = fy > 0.16 && fy < 0.2 && fx.abs() < 0.2;
+        if eye(-0.15)
+            || eye(0.15)
+            || (if variant.is_multiple_of(2) {
+                smile
+            } else {
+                flat
+            })
+        {
+            image::Rgba([40, 40, 40, 255])
+        } else {
+            image::Rgba([body[0], body[1], body[2], 255])
+        }
+    })
+}
+
+/// A received demo sticker: a 512 x 512 WebP, as a phone sends one.
+fn demo_sticker(variant: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // Writing a WebP into memory cannot fail.
+    let _ = image::DynamicImage::ImageRgba8(sticker_image(variant, 512))
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::WebP);
+    bytes
+}
+
+/// Writes the demo's small sticker library into `dir`: five pictures named `L`, `ok`, `hmm`,
+/// `party` and `wow`, so `:L` and the picker's Stickers tab have something to show.
+pub fn write_demo_stickers(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (i, name) in ["L", "ok", "hmm", "party", "wow"].iter().enumerate() {
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(sticker_image(i as u64, 160))
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .map_err(std::io::Error::other)?;
+        std::fs::write(dir.join(format!("{name}.png")), bytes)?;
+    }
+    Ok(())
+}
+
 /// A made-up 96x96 portrait for a demo id: a colour from the id, a head and shoulders.
 fn demo_avatar(id: &str) -> Vec<u8> {
     // FNV-1a: the same id always gets the same colour.
@@ -625,6 +711,15 @@ fn fetch_answer(
             "txt",
             b"Demo notes\r\n\r\nThis file came from the chatcli demo backend.\r\n",
         ),
+        r if r.starts_with("demo:sticker:") => {
+            let variant = r["demo:sticker:".len()..].parse().unwrap_or(0);
+            cache_file(media, net, &att.fetch_ref, "webp", &demo_sticker(variant))
+        }
+        // A sticker sent in the demo was put in the cache when it was sent.
+        r if r.starts_with("demo:sent-sticker:") => ["webp", "png"]
+            .iter()
+            .find_map(|ext| media.lookup(net, &att.fetch_ref, ext))
+            .ok_or_else(|| "The demo no longer has that sticker.".to_string()),
         "demo:voice" => cache_file(media, net, &att.fetch_ref, "ogg", DEMO_VOICE),
         // A note recorded in the demo was put in the cache when it was sent.
         r if r.starts_with("demo:sent:") => media
@@ -988,6 +1083,57 @@ async fn backend(
                                     total,
                                 });
                             }
+                            let _ = events.send(Event::MessageConfirmed { client_id, message });
+                        });
+                    }
+                    // A picture from the window's sticker library: made to fit the network like the
+                    // real backend does (so a refusal can be seen), kept in the media cache, and
+                    // shown back as a sticker (WhatsApp) or an inline picture (Teams).
+                    Command::SendSticker { chat_id, client_id, path } => {
+                        let events = events.clone();
+                        let whatsapp = net == Network::WhatsApp;
+                        let made = if whatsapp {
+                            chatcli_core::sticker::prepare_whatsapp(&path)
+                        } else {
+                            chatcli_core::sticker::prepare_inline(&path)
+                        };
+                        next_id += 1;
+                        let fetch_ref = FetchRef::new(format!("demo:sent-sticker:{next_id}"));
+                        let ext = if whatsapp { "webp" } else { "png" };
+                        let cached = made.and_then(|p| {
+                            cache_file(&media, net, &fetch_ref, ext, &p.bytes).map(|_| p)
+                        });
+                        let image = match cached {
+                            Ok(p) if chat_id != REFUSING_CHAT => p,
+                            other => {
+                                let error = other.err().unwrap_or_else(|| "demo: this chat refuses messages".to_string());
+                                send(Event::MessageFailed { network: net, chat_id, client_id, error });
+                                continue;
+                            }
+                        };
+                        let message = ChatMessage {
+                            network: net,
+                            chat_id: chat_id.clone(),
+                            id: format!("demo-out-{next_id}"),
+                            ts: now_ms(),
+                            sender: "You".to_string(),
+                            sender_id: demo_id("You"),
+                            from_me: true,
+                            text: if whatsapp { "[sticker]" } else { "[image]" }.to_string(),
+                            state: MessageState::Sent,
+                            attachments: vec![Attachment {
+                                kind: if whatsapp { MediaKind::Sticker } else { MediaKind::Image },
+                                name: None,
+                                mime: Some(image.mime.to_string()),
+                                size: Some(image.bytes.len() as u64),
+                                fetch_ref,
+                                open_url: None,
+                            }],
+                            ..ChatMessage::blank(net)
+                        };
+                        held.entry(chat_id).or_default().push(message.clone());
+                        tokio::spawn(async move {
+                            sleep(Duration::from_millis(350)).await;
                             let _ = events.send(Event::MessageConfirmed { client_id, message });
                         });
                     }

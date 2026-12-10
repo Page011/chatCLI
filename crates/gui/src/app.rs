@@ -53,12 +53,14 @@ mod record;
 mod record_tests;
 mod relay;
 mod settings;
+mod stickers;
 
 pub use keys::{chord, context, KeyLine};
 pub use media::{CardItem, Decode, DecodeJob, InspectJob, OpenJob};
 pub use message::MsgAction;
 pub use relay::RelayView;
 pub use settings::{Files, TeamsView};
+pub use stickers::PickerTab;
 
 use chatlist::{ChatMenu, SwitcherState};
 use message::{Picker, Target};
@@ -283,6 +285,9 @@ pub struct GuiApp {
     find_reader: Option<chatcli_core::store::Store>,
     /// Emoji used lately, newest first (the store keeps them for both front ends).
     recents: Vec<String>,
+    /// The sticker library, and folders the driver is to open in the file manager.
+    library: crate::stickers::Library,
+    open_dirs: Vec<PathBuf>,
     menu: Option<ChatMenu>,
     switcher: Option<SwitcherState>,
     /// The terminal app's keys with the user's `[keys]` over them: one keymap for both apps.
@@ -387,6 +392,8 @@ impl GuiApp {
             find_worker: false,
             find_reader: None,
             recents: Vec::new(),
+            library: crate::stickers::Library::new(None),
+            open_dirs: Vec::new(),
             menu: None,
             switcher: None,
             keys,
@@ -449,6 +456,11 @@ impl GuiApp {
             Arc::new(crate::relay::Live::new())
         };
         let mut app = app.with_relay(ops);
+        app.library = crate::stickers::Library::new(
+            ctx.settings
+                .gui
+                .sticker_folder(ctx.settings_path.as_deref()),
+        );
         app.demo = ctx.demo;
         app.media_root = Some(ctx.media.root().to_path_buf());
         app.media_cache = Some(ctx.media.clone());
@@ -1253,6 +1265,9 @@ impl GuiApp {
             chat_id, client_id, ..
         }
         | Command::SendVoice {
+            chat_id, client_id, ..
+        }
+        | Command::SendSticker {
             chat_id, client_id, ..
         } = cmd
         {

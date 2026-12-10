@@ -282,7 +282,45 @@ fn messages() -> Vec<MsgRow> {
             ]),
             ..msg("m12", true, "Sam", "")
         },
+        // Stickers: one received, one of yours and one not loaded yet (its placeholder). No
+        // bubble, the time under the picture.
+        MsgRow {
+            sticker: true,
+            has_text: false,
+            files: model(vec![sticker_card("thumb")]),
+            ..msg("m13", true, "Sam", "")
+        },
+        MsgRow {
+            sticker: true,
+            has_text: false,
+            mine: true,
+            state: s("sent"),
+            files: model(vec![sticker_card("thumb")]),
+            ..msg("m14", true, "Me", "")
+        },
+        MsgRow {
+            sticker: true,
+            has_text: false,
+            files: model(vec![sticker_card("idle")]),
+            ..msg("m15", true, "Sam", "")
+        },
     ]
+}
+
+/// A sticker as the app builds it: loaded (`thumb`, 280 px square, drawn at half that) or the
+/// placeholder card (`idle`).
+fn sticker_card(state: &str) -> FileCard {
+    FileCard {
+        name: s("Sticker"),
+        meta: s("9 KB"),
+        state: s(state),
+        note: s(if state == "idle" { "Click to load" } else { "" }),
+        picture: true,
+        thumb_w: if state == "thumb" { 280 } else { 0 },
+        thumb_h: if state == "thumb" { 280 } else { 0 },
+        sticker: true,
+        ..Default::default()
+    }
 }
 
 /// A one-to-one chat, mostly yours: every send state, a picture of your own, a failed send.
@@ -863,6 +901,7 @@ fn scenes() -> Vec<Scene> {
                         detail: s(LONG_URL),
                         index: i,
                         selected: i == 1,
+                        ..Default::default()
                     })
                     .collect(),
             ));
@@ -960,6 +999,66 @@ fn scenes() -> Vec<Scene> {
             w.set_picker_heading(s("Common"));
             w.set_picker_name(s(
                 "family: man, woman, girl, boy, a long name for one emoji",
+            ));
+        }),
+        ("the emoji picker with tabs", |w| {
+            base(w);
+            w.set_picker_open(true);
+            w.set_picker_tabs(true);
+            w.set_picker_hint(s("insert"));
+            let cell = |i: i32| EmojiRow {
+                emoji: s(FAMILY),
+                name: s("family"),
+                index: i,
+                selected: i == 3,
+            };
+            w.set_picker_recent(model((0..10).map(cell).collect()));
+            w.set_picker_rest(model((10..90).map(cell).collect()));
+            w.set_picker_heading(s("Common"));
+        }),
+        ("the sticker picker", |w| {
+            base(w);
+            w.set_picker_open(true);
+            w.set_picker_tabs(true);
+            w.set_picker_tab(s("stickers"));
+            w.set_picker_hint(s("send"));
+            w.set_picker_name(s(&format!(":{}", long_word())));
+            w.set_picker_stickers(model(
+                (0..60)
+                    .map(|i| StickerRow {
+                        name: s(&format!("sticker {i}")),
+                        index: i,
+                        selected: i == 7,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+        }),
+        ("an empty sticker picker", |w| {
+            base(w);
+            w.set_picker_open(true);
+            w.set_picker_tabs(true);
+            w.set_picker_tab(s("stickers"));
+            w.set_picker_hint(s("send"));
+            w.set_picker_empty(s(
+                "No stickers yet. Add copies a picture into the sticker folder.",
+            ));
+        }),
+        ("the : list with stickers", |w| {
+            base(w);
+            w.set_popup_open(true);
+            w.set_popup_title(s("Stickers and emoji"));
+            w.set_popup_rows(model(
+                (0..8)
+                    .map(|i| PopupRow {
+                        label: s(if i < 6 { LONG_SENDER } else { FAMILY }),
+                        detail: s(if i < 6 { "sticker" } else { ":family:" }),
+                        index: i,
+                        selected: i == 1,
+                        sticker: i < 6,
+                        ..Default::default()
+                    })
+                    .collect(),
             ));
         }),
         ("a question", |w| {
@@ -1187,6 +1286,9 @@ fn front_of(scene: &str) -> Option<&'static str> {
         "the quick switcher" => Some("Quick switcher"),
         "search" => Some("Search messages"),
         "the emoji picker" => Some("React with an emoji"),
+        "the emoji picker with tabs" => Some("Emoji"),
+        "the sticker picker" | "an empty sticker picker" => Some("Stickers"),
+        "the : list with stickers" => Some("Stickers and emoji"),
         _ => None,
     }
 }
@@ -1728,6 +1830,7 @@ fn bottom_states() -> Vec<BottomState> {
                     detail: s(""),
                     index: 0,
                     selected: true,
+                    ..Default::default()
                 }]));
             },
             None,

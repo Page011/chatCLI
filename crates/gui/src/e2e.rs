@@ -124,6 +124,12 @@ enum Phase {
     VoicePlaying,
     VoiceCancel,
     VoiceCancelled,
+    // Stickers: one received, `:L` in the box, Enter, and the picker's Stickers tab.
+    StickerBox,
+    StickerList,
+    StickerSent,
+    StickerPicker,
+    StickerTab,
     /// The loop was asked to end; the timer may still fire once more.
     Finished,
 }
@@ -1623,6 +1629,104 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                     if notes != 1 {
                         return fail(format!("a cancelled note was sent: {notes} notes"));
                     }
+                    go(Phase::StickerBox);
+                }
+                Phase::StickerBox => {
+                    // The demo's chat holds two stickers from the other side: they load by
+                    // themselves and draw with no bubble.
+                    let got = win
+                        .get_messages()
+                        .iter()
+                        .filter(|r| r.kind == "msg" && r.sticker && !r.mine)
+                        .filter(|r| r.files.iter().all(|f| f.sticker && f.state == "thumb"))
+                        .count();
+                    if got < 2 {
+                        if timed_out(8) {
+                            fail(format!("the received stickers did not load: {got} of 2"));
+                        }
+                        return;
+                    }
+                    if !win.get_draft().is_empty() {
+                        return fail("the box is not empty".into());
+                    }
+                    // The box reports its text and cursor as it does when typed in (the keys
+                    // may belong to a selected message at this point of the run).
+                    win.set_draft(":L".into());
+                    win.invoke_draft_edited(":L".into());
+                    win.invoke_draft_cursor_moved(2);
+                    go(Phase::StickerList);
+                }
+                Phase::StickerList => {
+                    if !win.get_popup_open() {
+                        if timed_out(4) {
+                            fail(format!(":L opened no list: draft {:?}", win.get_draft()));
+                        }
+                        return;
+                    }
+                    let rows = win.get_popup_rows();
+                    let first = rows.row_data(0);
+                    if !first.as_ref().is_some_and(|r| r.sticker && r.label == "L") {
+                        return fail("the first line of :L is not the L sticker".into());
+                    }
+                    if win.get_popup_title() != "Stickers and emoji" {
+                        return fail(format!("the list is {:?}", win.get_popup_title()));
+                    }
+                    win.window().take_snapshot().expect("the list draws");
+                    win.invoke_popup_accept();
+                    go(Phase::StickerSent);
+                }
+                Phase::StickerSent => {
+                    let sticker = win
+                        .get_messages()
+                        .iter()
+                        .find(|r| r.kind == "msg" && r.sticker && r.mine);
+                    match sticker {
+                        Some(r)
+                            if r.state != "pending"
+                                && r.files.iter().all(|f| f.state == "thumb") =>
+                        {
+                            if !win.get_draft().is_empty() || win.get_popup_open() {
+                                return fail(format!(
+                                    "Enter left {:?} in the box",
+                                    win.get_draft()
+                                ));
+                            }
+                            win.window().take_snapshot().expect("the row draws");
+                            go(Phase::StickerPicker);
+                        }
+                        _ if timed_out(8) => fail("the sticker never showed as sent".into()),
+                        _ => {}
+                    }
+                }
+                Phase::StickerPicker => {
+                    if !waited(300) {
+                        return;
+                    }
+                    win.invoke_emoji_compose();
+                    go(Phase::StickerTab);
+                }
+                Phase::StickerTab => {
+                    if !win.get_picker_open() {
+                        if timed_out(4) {
+                            fail("Ctrl+E opened no picker".into());
+                        }
+                        return;
+                    }
+                    if !win.get_picker_tabs() {
+                        return fail("the picker of the box has no tabs".into());
+                    }
+                    if win.get_picker_tab() == "emoji" {
+                        win.invoke_picker_tab_set("stickers".into());
+                        return;
+                    }
+                    if win.get_picker_stickers().row_count() != 5 {
+                        return fail(format!(
+                            "the Stickers tab lists {} stickers",
+                            win.get_picker_stickers().row_count()
+                        ));
+                    }
+                    win.window().take_snapshot().expect("the picker draws");
+                    win.invoke_picker_close();
                     go(Phase::Finished);
                     let _ = slint::quit_event_loop();
                 }

@@ -497,6 +497,14 @@ impl Backend {
                 self.mark_read(&chat_id);
                 self.send_voice(chat_id, client_id, path, seconds, waveform);
             }
+            Command::SendSticker {
+                chat_id,
+                client_id,
+                path,
+            } => {
+                self.mark_read(&chat_id);
+                self.send_sticker(chat_id, client_id, path);
+            }
             Command::React {
                 chat_id,
                 message_id,

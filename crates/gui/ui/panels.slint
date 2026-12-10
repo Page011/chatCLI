@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icon, Avatar, Chip, IconButton, Kbd, PrimaryButton, SecondaryButton, TextField, Toggle, Slider, Segmented, NumberField, ColourField, ZoomField, Entrance } from "parts.slint";
-import { NetTab, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
+import { NetTab, SwitchRow, EmojiRow, StickerRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, MemberRow, FindRow, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { RelaySetup } from "relay.slint";
 import { AboutSlint, ListView } from "std-widgets.slint";
 
@@ -685,12 +685,22 @@ export component EmojiPicker inherits Rectangle {
     in property <[EmojiRow]> rest;
     in property <string> rest-heading;
     in property <string> name;
+    // The picker of the message box has the Emoji and Stickers tabs; the one over a message does not.
+    in property <string> tab: "emoji";
+    in property <bool> tabs;
+    in property <[StickerRow]> stickers;
+    in property <string> hint: "react";
+    in property <string> sticker-empty;
     callback query-edited(string);
     callback step(int, int);
     callback chosen();
     callback pick(int);
     callback close();
+    callback tab-picked(string);
+    callback add-sticker();
+    callback open-folder();
     property <length> cell: 38px * Theme.zoom;
+    property <length> sticker-cell: 60px * Theme.zoom;
     background: #00000080;
     appear := Entrance {}
     opacity: appear.shown ? 1 : 0;
@@ -700,7 +710,8 @@ export component EmojiPicker inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: 64px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
-        width: min(8 * root.cell + 2 * Theme.s3, parent.width - 32px * Theme.zoom);
+        // The tabs row (Add and Open folder beside the tabs) needs a little more than the grid.
+        width: min(8 * root.cell + 2 * Theme.s3 + (root.tabs ? 40px * Theme.zoom : 0px), parent.width - 32px * Theme.zoom);
         height: min(col.preferred-height, parent.height - 80px * Theme.zoom);
         border-radius: Theme.radius;
         background: Theme.raised;
@@ -710,9 +721,33 @@ export component EmojiPicker inherits Rectangle {
         drop-shadow-color: #00000066;
         drop-shadow-offset-y: 8px * Theme.zoom;
         accessible-role: groupbox;
-        accessible-label: "React with an emoji";
+        accessible-label: root.tabs ? (root.tab == "stickers" ? "Stickers" : "Emoji") : "React with an emoji";
         TouchArea {}
         col := VerticalLayout {
+            // Emoji and Stickers: two tabs, the chosen one marked by a tint and a full border.
+            if root.tabs: HorizontalLayout {
+                height: 40px * Theme.zoom;
+                padding: 4px * Theme.zoom;
+                spacing: 4px * Theme.zoom;
+                for t in [{ key: "emoji", label: "Emoji" }, { key: "stickers", label: "Stickers" }]: Rectangle {
+                    width: 84px * Theme.zoom;
+                    border-radius: Theme.radius;
+                    background: root.tab == t.key ? Theme.selected : tt.has-hover ? Theme.hover : transparent;
+                    border-width: 1px;
+                    border-color: root.tab == t.key ? Theme.border-strong : transparent;
+                    animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                    accessible-role: AccessibleRole.tab;
+                    accessible-label: t.label;
+                    accessible-checked: root.tab == t.key;
+                    accessible-action-default => { root.tab-picked(t.key); }
+                    Text { text: t.label; font-size: Theme.fs-md; font-weight: root.tab == t.key ? 600 : 500; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    tt := TouchArea { clicked => { root.tab-picked(t.key); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.tab == "stickers": SecondaryButton { label: "Add"; clicked => { root.add-sticker(); } }
+                if root.tab == "stickers": SecondaryButton { label: "Open folder"; clicked => { root.open-folder(); } }
+            }
+            if root.tabs: Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout {
                 height: 44px * Theme.zoom;
                 padding-left: Theme.s3;
@@ -727,10 +762,11 @@ export component EmojiPicker inherits Rectangle {
                         color: Theme.text;
                         vertical-alignment: center;
                         single-line: true;
-                        accessible-label: "Search emoji";
+                        accessible-label: root.tab == "stickers" ? "Search stickers" : "Search emoji";
                         init => { self.focus(); }
                         edited => { root.query-edited(self.text); }
                         key-pressed(e) => {
+                            if (e.text == Key.Tab && root.tabs) { root.tab-picked(root.tab == "stickers" ? "emoji" : "stickers"); return accept; }
                             // With text in the box the side arrows move its cursor instead.
                             if (e.text == Key.LeftArrow && self.text == "") { root.step(-1, 0); return accept; }
                             if (e.text == Key.RightArrow && self.text == "") { root.step(1, 0); return accept; }
@@ -744,7 +780,7 @@ export component EmojiPicker inherits Rectangle {
                     if input.text == "": Text {
                         x: 0px;
                         width: parent.width;
-                        text: "Search emoji";
+                        text: root.tab == "stickers" ? "Search stickers" : "Search emoji";
                         font-size: Theme.fs-body;
                         color: Theme.text-faint;
                         vertical-alignment: center;
@@ -761,8 +797,35 @@ export component EmojiPicker inherits Rectangle {
                 width: parent.width;
                 padding: Theme.s3;
                 spacing: Theme.s2;
-                if root.recent.length > 0: Text { text: "Recent"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
-                if root.recent.length > 0: Rectangle {
+                if root.tab == "stickers" && root.stickers.length == 0: Text {
+                    text: root.sticker-empty;
+                    font-size: Theme.fs-md;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                    min-height: 30px * Theme.zoom;
+                }
+                if root.tab == "stickers" && root.stickers.length > 0: Rectangle {
+                    height: ceil(root.stickers.length / 5) * root.sticker-cell;
+                    for s[i] in root.stickers: Rectangle {
+                        x: mod(i, 5) * root.sticker-cell;
+                        y: floor(i / 5) * root.sticker-cell;
+                        width: root.sticker-cell;
+                        height: root.sticker-cell;
+                        border-radius: Theme.radius;
+                        background: s.selected ? Theme.selected : st.has-hover ? Theme.hover : transparent;
+                        border-width: 1px;
+                        border-color: s.selected ? Theme.border-strong : transparent;
+                        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                        accessible-role: button;
+                        accessible-label: "Sticker " + s.name;
+                        accessible-action-default => { root.pick(s.index); }
+                        if s.has-thumb: Image { x: 4px * Theme.zoom; y: 4px * Theme.zoom; width: parent.width - 8px * Theme.zoom; height: parent.height - 8px * Theme.zoom; source: s.thumb; image-fit: contain; }
+                        if !s.has-thumb: Icon { kind: "image"; tint: Theme.text-faint; }
+                        st := TouchArea { clicked => { root.pick(s.index); } }
+                    }
+                }
+                if root.tab != "stickers" && root.recent.length > 0: Text { text: "Recent"; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
+                if root.tab != "stickers" && root.recent.length > 0: Rectangle {
                     height: ceil(root.recent.length / 8) * root.cell;
                     for e[i] in root.recent: Rectangle {
                         x: mod(i, 8) * root.cell;
@@ -780,9 +843,9 @@ export component EmojiPicker inherits Rectangle {
                         et := TouchArea { clicked => { root.pick(e.index); } }
                     }
                 }
-                Text { text: root.rest-heading; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
-                if root.rest.length == 0: Text { text: "No emoji match."; font-size: Theme.fs-md; color: Theme.text-faint; height: 30px * Theme.zoom; }
-                if root.rest.length > 0: Rectangle {
+                if root.tab != "stickers": Text { text: root.rest-heading; font-size: Theme.fs-sm; font-weight: 500; color: Theme.text-faint; }
+                if root.tab != "stickers" && root.rest.length == 0: Text { text: "No emoji match."; font-size: Theme.fs-md; color: Theme.text-faint; height: 30px * Theme.zoom; }
+                if root.tab != "stickers" && root.rest.length > 0: Rectangle {
                     height: ceil(root.rest.length / 8) * root.cell;
                     for e[i] in root.rest: Rectangle {
                         x: mod(i, 8) * root.cell;
@@ -809,7 +872,8 @@ export component EmojiPicker inherits Rectangle {
                 spacing: Theme.s5;
                 alignment: start;
                 Text { text: root.name != "" ? root.name : "Arrows move"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
-                Text { text: "Enter react"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                if root.tabs: Text { text: "Tab switches"; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
+                Text { text: "Enter " + root.hint; font-size: Theme.fs-xs; color: Theme.text-faint; vertical-alignment: center; }
             }
         }
     }
