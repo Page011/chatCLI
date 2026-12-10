@@ -368,6 +368,7 @@ impl GuiApp {
             network: n,
             chat_id,
             message: Some(id.to_string()),
+            list: false,
             x,
             y,
         });
@@ -394,8 +395,9 @@ impl GuiApp {
 
     /// What the open menu is for, for the screen reader.
     pub fn menu_label(&self) -> &'static str {
-        match self.menu.as_ref().map(|m| m.message.is_some()) {
-            Some(true) => "Message actions",
+        match self.menu.as_ref() {
+            Some(m) if m.list => "Chat list actions",
+            Some(m) if m.message.is_some() => "Message actions",
             _ => "Chat actions",
         }
     }

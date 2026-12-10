@@ -233,8 +233,71 @@ fn chat_item(
     }
 }
 
-/// The chat list: pinned chats under their own heading when there are any, hidden chats left
-/// out unless `show_hidden`. The data is already in order (`chats::sort_chats`).
+/// Which chats the list shows, besides the hidden ones the setting leaves out. Kept for the
+/// session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListFilter {
+    #[default]
+    All,
+    Unread,
+    Groups,
+}
+
+impl ListFilter {
+    pub fn key(self) -> &'static str {
+        match self {
+            ListFilter::All => "all",
+            ListFilter::Unread => "unread",
+            ListFilter::Groups => "groups",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ListFilter> {
+        [ListFilter::All, ListFilter::Unread, ListFilter::Groups]
+            .into_iter()
+            .find(|f| f.key() == key)
+    }
+
+    /// What the list says when the filter leaves nothing.
+    pub fn empty_text(self) -> &'static str {
+        match self {
+            ListFilter::All => "",
+            ListFilter::Unread => "No unread chats",
+            ListFilter::Groups => "No group chats",
+        }
+    }
+
+    /// Whether the list keeps `c`. The open chat stays under Unread, so reading a chat does not
+    /// make it vanish from under you.
+    pub fn keeps(self, c: &ChatSummary, open: Option<&str>) -> bool {
+        match self {
+            ListFilter::All => true,
+            ListFilter::Unread => is_unread(c) || open == Some(c.id.as_str()),
+            ListFilter::Groups => c.kind == ChatKind::Group,
+        }
+    }
+}
+
+/// A chat with unread messages. A mention is one of them (`mentions` is a subset of `unread`),
+/// and marking the chat read zeroes the count, so the count alone decides.
+pub fn is_unread(c: &ChatSummary) -> bool {
+    c.unread > 0
+}
+
+/// The chats the list can show before a filter: hidden ones only when `show_hidden`.
+pub fn listed(data: &NetData, show_hidden: bool) -> impl Iterator<Item = &ChatSummary> {
+    data.chats
+        .iter()
+        .filter(move |c| show_hidden || !c.flags.hidden)
+}
+
+/// How many chats of the list are unread: the number on the Unread chip.
+pub fn unread_chats(data: &NetData, show_hidden: bool) -> usize {
+    listed(data, show_hidden).filter(|c| is_unread(c)).count()
+}
+
+/// The chat list with nothing filtered.
+#[cfg(test)]
 pub fn chat_items(
     data: &NetData,
     clock: &Clock,
@@ -242,10 +305,23 @@ pub fn chat_items(
     show_hidden: bool,
     media: &NetMedia,
 ) -> Vec<ChatItem> {
-    let shown: Vec<&ChatSummary> = data
-        .chats
-        .iter()
-        .filter(|c| show_hidden || !c.flags.hidden)
+    chat_items_in(data, clock, fmt, show_hidden, ListFilter::All, None, media)
+}
+
+/// The chat list: pinned chats under their own heading when there are any, hidden chats left
+/// out unless `show_hidden`, then the filter applied (`open` is the chat that stays). The data
+/// is already in order (`chats::sort_chats`). A heading with no rows under it is not drawn.
+pub fn chat_items_in(
+    data: &NetData,
+    clock: &Clock,
+    fmt: Fmt,
+    show_hidden: bool,
+    filter: ListFilter,
+    open: Option<&str>,
+    media: &NetMedia,
+) -> Vec<ChatItem> {
+    let shown: Vec<&ChatSummary> = listed(data, show_hidden)
+        .filter(|c| filter.keeps(c, open))
         .collect();
     let pinned = shown.iter().filter(|c| c.flags.pinned).count();
     let heading = |section| ChatItem {

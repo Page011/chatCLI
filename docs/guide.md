@@ -542,6 +542,12 @@ From the keyboard, in any pane: `Ctrl++` (or `Ctrl+=`) zooms in, `Ctrl+-` out an
 zoom = 120                  # 80 to 200 in steps of 10. Default 100
 ```
 
+### Window app chat list filters
+
+Under the "Find a chat" box the window app (`chatcli-gui`) has three chips: **All**, **Unread** and **Groups**. One is chosen; the choice is kept until you quit and is not written to `settings.toml`. **Unread** shows the chats with unread messages, muted ones included (dimmed as in the full list), and the chat that is open, so reading it does not make it vanish; the number on the chip is how many chats are unread. **Groups** shows group chats. The counts on the network buttons stay the network total, a heading such as Pinned is left out when nothing is under it, and an empty filter says `No unread chats` or `No group chats`. A filter never closes or moves the open chat. `j`, `k`, `n` and `N` in the chat list move through the filtered list; `n` and `N` skip muted chats, as in the terminal app.
+
+The `...` button in the list's header has **Mark all as read** for the network you are on. It asks `Mark N chats read?` and then sends the same read mark as **Mark as read** on one chat, once for each chat with unread messages and none for chats already read, so on WhatsApp read receipts go out only when `[whatsapp] send_read_receipts` is on. The terminal app has the same on `mark_all_read` and `next_unread`.
+
 ### Window app side panel
 
 The window app (`chatcli-gui`) has a panel on the right of the open chat. Open it with the button at the right of the chat header, or with Ctrl+K and "Show side panel"; the close button, Esc and the same button put it away. It stays open when you switch chats, and it keeps its tab and its width.

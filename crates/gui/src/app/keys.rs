@@ -4,6 +4,7 @@
 //! do not edit text are taken, so typing, the cursor keys and the clipboard stay the box's own.
 //! Keys only the window has (Ctrl+K, Ctrl+O, the pickers' own keys) stay in the `.slint` files.
 
+use chatcli_client::chats;
 use chatcli_client::keymap::{Action, Context, KeyChord, KeyCode, KeyModifiers, Step};
 use chatcli_core::model::{Command, Network};
 use chatcli_core::settings::{SettingsProblem, Severity};
@@ -12,6 +13,7 @@ use super::chatlist::ChatAction;
 use super::{idx, GuiApp, MsgAction, Out};
 use crate::markup;
 use crate::prefs::Page;
+use crate::view;
 
 /// Chats a page key moves through the list.
 const LIST_PAGE: usize = 10;
@@ -314,12 +316,9 @@ impl GuiApp {
 
     /// The chats of `n` in list order, as the list shows them.
     fn list_ids(&self, n: Network) -> Vec<String> {
-        let show_hidden = self.show_hidden;
-        self.ns(n)
-            .data
-            .chats
-            .iter()
-            .filter(|c| show_hidden || !c.flags.hidden)
+        let ns = self.ns(n);
+        view::listed(&ns.data, self.show_hidden)
+            .filter(|c| self.list_filter.keeps(c, ns.open.as_deref()))
             .map(|c| c.id.clone())
             .collect()
     }
@@ -339,7 +338,18 @@ impl GuiApp {
             Action::Top => Some(0),
             Action::Bottom => last,
             Action::NextUnread | Action::PrevUnread => {
-                self.unread_after(n, &ids, at, action == Action::NextUnread)
+                let to = self.unread_after(n, &ids, at, action == Action::NextUnread);
+                if to.is_none() {
+                    // As in the terminal: say why nothing moved.
+                    let any = self.ns(n).data.chats.iter().any(|c| c.unread > 0);
+                    let words = if any {
+                        "Only muted chats have unread messages."
+                    } else {
+                        "No unread chats."
+                    };
+                    self.push_notice(n, words, false);
+                }
+                to
             }
             _ => return self.list_verb(n, action, open),
         };
@@ -351,6 +361,7 @@ impl GuiApp {
     }
 
     /// The next (or previous) chat with unread messages after `at`, round the end of the list.
+    /// Muted chats are skipped, as in the terminal: you muted them to stop being told.
     fn unread_after(
         &self,
         n: Network,
@@ -363,7 +374,7 @@ impl GuiApp {
                 .data
                 .chats
                 .iter()
-                .any(|c| &c.id == id && c.unread > 0)
+                .any(|c| &c.id == id && c.unread > 0 && !chats::is_muted(c, self.now_ms))
         };
         let len = ids.len();
         let start = at.unwrap_or(if forward { len.saturating_sub(1) } else { 0 });
@@ -690,6 +701,35 @@ mod tests {
         assert_eq!(open(&a), Some("b"));
         press(&mut a, Context::List, "N");
         assert_eq!(open(&a), Some("b"), "b is the only unread chat");
+        // A muted chat is skipped, as in the terminal, and the notice says why nothing moved.
+        press(&mut a, Context::List, "g");
+        let b = a
+            .ns_mut(N)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "b")
+            .unwrap();
+        b.flags.muted_until = Some(chatcli_core::model::MUTE_FOREVER);
+        press(&mut a, Context::List, "n");
+        assert_ne!(open(&a), Some("b"));
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("Only muted chats have unread messages.")
+        );
+        let b = a
+            .ns_mut(N)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "b")
+            .unwrap();
+        b.unread = 0;
+        press(&mut a, Context::List, "n");
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("No unread chats.")
+        );
     }
 
     #[test]

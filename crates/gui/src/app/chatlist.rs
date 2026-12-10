@@ -9,7 +9,7 @@ use chatcli_core::settings::GuiTheme;
 use super::{GuiApp, Out, Prompt};
 use crate::prefs;
 use crate::switcher::{self, Action, Cmd, Entry};
-use crate::view::{self, SwitchItem};
+use crate::view::{self, ListFilter, SwitchItem};
 
 /// The rows of the chat menu: (action word, label).
 pub type MenuRows = Vec<(&'static str, &'static str)>;
@@ -42,6 +42,8 @@ pub(super) struct ChatMenu {
     pub network: Network,
     pub chat_id: String,
     pub message: Option<String>,
+    /// The chat list's own menu (the header's), not a chat's.
+    pub list: bool,
     pub x: f32,
     pub y: f32,
 }
@@ -71,6 +73,7 @@ impl GuiApp {
                 network: n,
                 chat_id: chat_id.to_string(),
                 message: None,
+                list: false,
                 x,
                 y,
             });
@@ -81,11 +84,89 @@ impl GuiApp {
         self.menu = None;
     }
 
+    /// The header's menu of the chat list, for the active network.
+    pub fn list_menu_open(&mut self, x: f32, y: f32) {
+        self.switcher = None;
+        self.picker = None;
+        self.menu = Some(ChatMenu {
+            network: self.active,
+            chat_id: String::new(),
+            message: None,
+            list: true,
+            x,
+            y,
+        });
+    }
+
+    /// The chip chosen under "Find a chat".
+    pub fn list_filter(&self) -> ListFilter {
+        self.list_filter
+    }
+
+    /// A chip click. The open chat is not touched: it stays open, and shown under Unread.
+    pub fn set_list_filter(&mut self, f: ListFilter) {
+        self.list_filter = f;
+    }
+
+    /// The number on the Unread chip: chats of the active network with unread messages or a
+    /// mention.
+    pub fn unread_chats(&self) -> usize {
+        view::unread_chats(&self.ns(self.active).data, self.show_hidden)
+    }
+
+    /// What the list says when the chosen chip leaves nothing; empty when it left rows, or
+    /// when the chip is All.
+    pub fn list_empty_text(&self) -> &'static str {
+        let ns = self.ns(self.active);
+        let any = view::listed(&ns.data, self.show_hidden)
+            .any(|c| self.list_filter.keeps(c, ns.open.as_deref()));
+        if any {
+            ""
+        } else {
+            self.list_filter.empty_text()
+        }
+    }
+
+    /// Chats of `n` with unread messages: what "Mark all as read" marks.
+    fn unread_ids(&self, n: Network) -> Vec<String> {
+        self.ns(n)
+            .data
+            .chats
+            .iter()
+            .filter(|c| c.unread > 0)
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// "Mark all as read" asks first, with the count.
+    pub(super) fn ask_mark_all_read(&mut self, n: Network) {
+        if !self.unread_ids(n).is_empty() {
+            self.prompt = Some(Prompt::MarkAllRead(n));
+        }
+    }
+
+    /// The question's words: how many chats, counted as the list stands now.
+    pub(super) fn mark_all_read_count(&self, n: Network) -> usize {
+        self.unread_ids(n).len()
+    }
+
+    /// The yes: the same mark one chat's "Mark as read" sends, one per unread chat and none
+    /// for a read one. Whether read receipts go out is the backend's setting, as for one chat.
+    pub(super) fn mark_all_read(&mut self, n: Network) -> Out {
+        let ids = self.unread_ids(n);
+        ids.iter()
+            .map(|id| (n, self.ns_mut(n).data.mark_read(id)))
+            .collect()
+    }
+
     /// The menu's place and rows: (action word, label). A row exists only when the network can
     /// do it (pin, mute and hide are whatever the backend reported; mark as read needs unread
     /// messages). Labels flip with the chat's state: Pin / Unpin, Mute / Unmute, Hide / Unhide.
     pub fn menu_view(&self) -> Option<(f32, f32, MenuRows)> {
         let m = self.menu.as_ref()?;
+        if m.list {
+            return Some((m.x, m.y, vec![("readall", "Mark all as read")]));
+        }
         if let Some(id) = &m.message {
             return Some((m.x, m.y, self.message_menu_rows(m.network, id)));
         }
@@ -376,6 +457,13 @@ impl GuiApp {
         let Some(m) = self.menu.clone() else {
             return Vec::new();
         };
+        if m.list {
+            self.menu = None;
+            if word == "readall" {
+                self.ask_mark_all_read(m.network);
+            }
+            return Vec::new();
+        }
         if let Some(id) = &m.message {
             return self.message_menu_pick(m.network, id, word);
         }
@@ -590,6 +678,7 @@ mod tests {
     #[test]
     fn mark_as_read_zeroes_the_badge_and_asks_once_and_only_when_unread() {
         let mut a = app();
+        a.ns_mut(Network::Teams).data.chats[0].mentions = 1;
         let out = a.chat_action(Network::Teams, "t1", ChatAction::MarkRead);
         assert_eq!(
             out,
@@ -601,6 +690,11 @@ mod tests {
             )]
         );
         assert_eq!(a.ns(Network::Teams).data.chats[0].unread, 0);
+        assert_eq!(
+            a.ns(Network::Teams).data.chats[0].mentions,
+            0,
+            "a mention is an unread message: it goes too"
+        );
         assert!(a
             .chat_action(Network::Teams, "t1", ChatAction::MarkRead)
             .is_empty());
@@ -816,5 +910,222 @@ mod tests {
             .commands()
             .iter()
             .any(|c| c.name == "Switch to dark theme"));
+    }
+
+    // ---- the filter chips and "Mark all as read" ----
+
+    const W: Network = Network::WhatsApp;
+
+    /// WhatsApp, newest first: p (pinned, read), g1 (group, read), g2 (group, 3 unread, muted),
+    /// d1 (direct, 2 unread), d2 (direct, 1 unread, a mention), d3 (direct, read).
+    fn mixed() -> GuiApp {
+        let mut a = app();
+        let mut p = chat(W, "p", "Pinned One", 0, T0 - 1);
+        p.flags.pinned = true;
+        let mut g1 = chat(W, "g1", "Group One", 0, T0 - 2);
+        g1.kind = chatcli_core::model::ChatKind::Group;
+        let mut g2 = chat(W, "g2", "Group Two", 3, T0 - 3);
+        g2.kind = chatcli_core::model::ChatKind::Group;
+        g2.flags.muted_until = Some(MUTE_FOREVER);
+        let d1 = chat(W, "d1", "Direct One", 2, T0 - 4);
+        let mut d2 = chat(W, "d2", "Direct Two", 1, T0 - 5);
+        d2.mentions = 1;
+        let d3 = chat(W, "d3", "Direct Three", 0, T0 - 6);
+        online(&mut a, W, vec![p, g1, g2, d1, d2, d3]);
+        a.set_active(W);
+        a
+    }
+
+    fn listed(a: &GuiApp) -> Vec<(&'static str, String)> {
+        let ns = a.ns(W);
+        crate::view::chat_items_in(
+            &ns.data,
+            &a.clock(),
+            a.fmt(),
+            a.show_hidden(),
+            a.list_filter(),
+            ns.open.as_deref(),
+            &ns.media,
+        )
+        .into_iter()
+        .map(|c| (c.section, c.id))
+        .collect()
+    }
+
+    fn ids(a: &GuiApp) -> Vec<String> {
+        listed(a)
+            .into_iter()
+            .filter(|(s, _)| s.is_empty())
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    #[test]
+    fn unread_hides_read_chats_and_all_brings_them_back_without_a_reload() {
+        let mut a = mixed();
+        assert_eq!(ids(&a), ["p", "g1", "g2", "d1", "d2", "d3"]);
+        a.set_list_filter(ListFilter::Unread);
+        assert_eq!(
+            ids(&a),
+            ["g2", "d1", "d2"],
+            "an unread count, a mention included"
+        );
+        a.set_list_filter(ListFilter::All);
+        assert_eq!(ids(&a).len(), 6);
+    }
+
+    #[test]
+    fn the_unread_count_is_the_number_of_unread_chats_and_muted_chats_are_in_it() {
+        let a = mixed();
+        assert_eq!(
+            a.unread_chats(),
+            3,
+            "g2 (muted), d1, d2: chats, not messages"
+        );
+        let mut a = a;
+        a.set_list_filter(ListFilter::Unread);
+        let ns = a.ns(W);
+        let item = crate::view::chat_items_in(
+            &ns.data,
+            &a.clock(),
+            a.fmt(),
+            false,
+            ListFilter::Unread,
+            None,
+            &ns.media,
+        );
+        assert!(
+            item.iter().any(|c| c.id == "g2" && c.muted),
+            "dimmed as today"
+        );
+    }
+
+    #[test]
+    fn the_open_chat_stays_under_unread_and_a_filter_never_closes_it() {
+        let mut a = mixed();
+        a.open_chat(W, "d3");
+        a.set_list_filter(ListFilter::Unread);
+        assert_eq!(ids(&a), ["g2", "d1", "d2", "d3"]);
+        assert_eq!(a.ns(W).open.as_deref(), Some("d3"));
+        a.set_list_filter(ListFilter::Groups);
+        assert_eq!(
+            a.ns(W).open.as_deref(),
+            Some("d3"),
+            "still open, only not listed"
+        );
+        assert_eq!(a.unread_chats(), 3, "the open chat is not counted");
+    }
+
+    #[test]
+    fn groups_lists_group_chats_and_headings_hide_when_empty() {
+        let mut a = mixed();
+        assert_eq!(listed(&a)[0], ("Pinned", String::new()));
+        a.set_list_filter(ListFilter::Groups);
+        assert_eq!(ids(&a), ["g1", "g2"]);
+        assert!(
+            listed(&a).iter().all(|(s, _)| s.is_empty()),
+            "the pinned chat is not a group: no Pinned or Chats heading"
+        );
+        a.set_list_filter(ListFilter::Unread);
+        assert!(listed(&a).iter().all(|(s, _)| s.is_empty()));
+    }
+
+    #[test]
+    fn an_empty_filter_says_so() {
+        let mut a = app();
+        a.set_active(Network::WhatsApp);
+        assert_eq!(a.list_empty_text(), "");
+        a.set_list_filter(ListFilter::Unread);
+        assert_eq!(a.list_empty_text(), "No unread chats");
+        a.set_list_filter(ListFilter::Groups);
+        assert_eq!(a.list_empty_text(), "No group chats");
+        a.set_list_filter(ListFilter::All);
+        assert_eq!(a.list_empty_text(), "");
+    }
+
+    #[test]
+    fn mark_all_read_asks_with_the_count_then_sends_one_mark_per_unread_chat_only() {
+        let mut a = mixed();
+        a.list_menu_open(1.0, 2.0);
+        assert_eq!(a.menu_label(), "Chat list actions");
+        assert_eq!(
+            a.menu_view().map(|(_, _, r)| r),
+            Some(vec![("readall", "Mark all as read")])
+        );
+        assert!(a.menu_pick("readall").is_empty(), "it asks first");
+        assert!(a.menu_view().is_none());
+        let q = a.prompt_view().expect("a question");
+        assert_eq!(
+            q.title, "Mark 3 chats read?",
+            "g2, d1 and d2: the chats with a count"
+        );
+        let out = a.prompt_yes();
+        let mark = |id: &str| (W, Command::MarkRead { chat_id: id.into() });
+        assert_eq!(
+            out,
+            vec![mark("g2"), mark("d1"), mark("d2")],
+            "none for the read chats"
+        );
+        assert!(a.ns(W).data.chats.iter().all(|c| c.unread == 0));
+        assert!(a.prompt_view().is_none());
+        // Nothing unread now: no question, nothing sent.
+        a.list_menu_open(1.0, 2.0);
+        a.menu_pick("readall");
+        assert!(a.prompt_view().is_none());
+        // The other network is not touched.
+        assert_eq!(a.ns(Network::Teams).data.chats[0].unread, 2);
+    }
+
+    #[test]
+    fn mark_all_read_sends_what_one_chat_sends_whatever_the_receipt_setting() {
+        // Whether a receipt goes out is the backend's call on the setting, so the command is
+        // the same as the single-chat one, with the setting on or off.
+        for receipts in [true, false] {
+            let mut s = Settings::default();
+            s.whatsapp.send_read_receipts = receipts;
+            let mut a = GuiApp::new(Arc::new(s), None, Arc::new(NoNotifier), T0);
+            online(
+                &mut a,
+                W,
+                vec![chat(W, "x", "X", 1, T0), chat(W, "y", "Y", 1, T0 - 1)],
+            );
+            a.set_active(W);
+            let one = a.chat_action(W, "x", ChatAction::MarkRead);
+            a.ask_mark_all_read(W);
+            let all = a.prompt_yes();
+            assert_eq!(
+                all,
+                vec![(
+                    W,
+                    Command::MarkRead {
+                        chat_id: "y".into()
+                    }
+                )],
+                "x was already read by the single mark"
+            );
+            assert_eq!(
+                one[0].1,
+                Command::MarkRead {
+                    chat_id: "x".into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn n_and_capital_n_walk_the_unread_chats_of_the_list_as_it_is_filtered() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = mixed();
+        a.set_list_filter(ListFilter::Unread);
+        let press = |a: &mut GuiApp, k: &str| a.key(Context::List, parse_key(k).unwrap());
+        // g2 is unread but muted: skipped, as in the terminal.
+        press(&mut a, "n");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d1"));
+        press(&mut a, "n");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d2"));
+        press(&mut a, "n");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d1"), "wraps round");
+        press(&mut a, "N");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d2"), "and back");
     }
 }

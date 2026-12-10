@@ -889,6 +889,7 @@ async fn backend(
                     Command::MarkRead { chat_id } => {
                         if let Some(chat) = chats.iter_mut().find(|c| c.id == chat_id && c.unread > 0) {
                             chat.unread = 0;
+                            chat.mentions = 0;
                             send(Event::ChatUpdated(chat.clone()));
                         }
                     }

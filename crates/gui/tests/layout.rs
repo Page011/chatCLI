@@ -1101,6 +1101,23 @@ fn scenes() -> Vec<Scene> {
             w.set_prompt_body(s(LONG_URL));
             w.set_prompt_yes(s("Make new secrets"));
         }),
+        ("the list on Unread", |w| {
+            base(w);
+            w.set_list_filter(s("unread"));
+            w.set_list_unread(12_345);
+        }),
+        ("the list on Unread with nothing unread", |w| {
+            base(w);
+            w.set_chats(model(Vec::new()));
+            w.set_list_filter(s("unread"));
+            w.set_list_empty(s("No unread chats"));
+        }),
+        ("a question for mark all read", |w| {
+            base(w);
+            w.set_prompt_open(true);
+            w.set_prompt_title(s("Mark 12345 chats read?"));
+            w.set_prompt_yes(s("Mark read"));
+        }),
         ("sign in", |w| {
             base(w);
             w.set_screen(s("signin"));
@@ -1314,6 +1331,7 @@ fn front_of(scene: &str) -> Option<&'static str> {
             Some("Chat actions")
         }
         "a question" => Some("Live Teams stops"),
+        "a question for mark all read" => Some("Mark 12345 chats read?"),
         "the quick switcher" => Some("Quick switcher"),
         "search" | "search in a chat" | "search with the switch on all chats" => {
             Some("Search messages")
