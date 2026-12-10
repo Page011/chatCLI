@@ -574,6 +574,51 @@ fn pref_rows(page: &str) -> Vec<PrefRow> {
         ],
         "Layout" => vec![
             pref(
+                "gui.preset",
+                "Preset",
+                "Sets the rows below. Change one and this reads Custom.",
+                "choice",
+                "Custom",
+                &["Classic", "Compact", "Grouped"],
+                "",
+            ),
+            pref(
+                "gui.chat_sections",
+                "Chat sections",
+                "On: the list in groups (Pinned, Unread, Groups, Direct) that fold.",
+                "choice",
+                "Off",
+                &["Off", "On"],
+                "",
+            ),
+            pref(
+                "gui.side_panel",
+                "Side panel",
+                "Open: beside every chat when the window is wide enough.",
+                "choice",
+                "Closed",
+                &["Closed", "Open"],
+                "",
+            ),
+            pref(
+                "gui.top_bar",
+                "Top bar",
+                "On: a search field across the top. Hides Find a chat.",
+                "choice",
+                "Off",
+                &["Off", "On"],
+                "",
+            ),
+            pref(
+                "gui.density",
+                "Density",
+                "Compact: one-line chats, tighter messages, small avatars.",
+                "choice",
+                "Comfortable",
+                &["Comfortable", "Compact"],
+                "",
+            ),
+            pref(
                 "layout.time_format",
                 "Time format",
                 "24h or 12h.",
@@ -1739,6 +1784,313 @@ at!(
     SIZES[2],
     1.5
 );
+
+// ---- the layout choices: every preset, and each setting alone ----
+
+/// One arrangement of the window: the settings of Settings > Layout that change what is drawn.
+#[derive(Clone, Copy)]
+struct Arrangement {
+    name: &'static str,
+    thin: bool,
+    sections: bool,
+    panel: bool,
+    top_bar: bool,
+    compact: bool,
+    /// The message layout the preset names; None runs both.
+    bubbles: Option<bool>,
+}
+
+const NONE: Arrangement = Arrangement {
+    name: "",
+    thin: false,
+    sections: false,
+    panel: false,
+    top_bar: false,
+    compact: false,
+    bubbles: None,
+};
+
+/// The three presets, then each setting alone.
+const ARRANGEMENTS: [Arrangement; 7] = [
+    Arrangement {
+        name: "preset Classic",
+        ..NONE
+    },
+    Arrangement {
+        name: "preset Compact",
+        thin: true,
+        top_bar: true,
+        compact: true,
+        ..NONE
+    },
+    Arrangement {
+        name: "preset Grouped",
+        thin: true,
+        sections: true,
+        panel: true,
+        bubbles: Some(true),
+        ..NONE
+    },
+    Arrangement {
+        name: "chat sections alone",
+        sections: true,
+        ..NONE
+    },
+    Arrangement {
+        name: "the side panel open alone",
+        panel: true,
+        ..NONE
+    },
+    Arrangement {
+        name: "the top bar alone",
+        top_bar: true,
+        ..NONE
+    },
+    Arrangement {
+        name: "compact density alone",
+        compact: true,
+        ..NONE
+    },
+];
+
+/// The scenes the arrangements are tried on: the chat, a direct one, the side panel's tabs, the
+/// list filtered, the switcher (under the top bar), search, the screens without a chat and the
+/// settings page that holds the rows.
+const ARRANGED: [&str; 14] = [
+    "chat",
+    "one-to-one chat of your own messages",
+    "chat with the side panel on Members",
+    "chat with the side panel on Media",
+    "chat with the side panel on Docs",
+    "chat with a reply bar and a message selected",
+    "chat with a banner and a notice",
+    "the list on Unread",
+    "the quick switcher",
+    "search",
+    "sign in",
+    "no chat picked",
+    "Layout",
+    "a chat menu near the bottom right corner",
+];
+
+fn section_head(key: &str, label: &str, count: i32, folded: bool, unread: i32) -> ChatRow {
+    ChatRow {
+        section: s(label),
+        section_key: s(key),
+        foldable: true,
+        folded,
+        count,
+        unread,
+        mention: unread > 100,
+        ..Default::default()
+    }
+}
+
+/// The chat list grouped: one section folded with a number that needs several digits, one
+/// with the keys on its heading, the others open.
+fn section_chats() -> Vec<ChatRow> {
+    let mut v = vec![section_head("pinned", "Pinned", 1, false, 0)];
+    v.push(chat("c1", LONG_TITLE, LONG_URL, 120));
+    v.push(section_head("unread", "Unread", 2, false, 0));
+    v.push(chat("c2", &long_word(), &long_word(), 3));
+    v.push(chat("c3", LONG_SENDER, "Short", 5));
+    v.push(section_head("groups", "Groups", 20, true, 12_345));
+    let mut direct = section_head("direct", "Direct", 12, false, 0);
+    direct.cursor = true;
+    v.push(direct);
+    for i in 0..12 {
+        v.push(chat(
+            &format!("d{i}"),
+            &format!("Chat number {i} {FAMILY}"),
+            "An ordinary preview of the last message in this chat",
+            0,
+        ));
+    }
+    v
+}
+
+fn run_arrangement(
+    name: &str,
+    setup: fn(&MainWindow),
+    size: (f32, f32),
+    bubbles: bool,
+    arr: Arrangement,
+) -> Vec<String> {
+    let (w, h) = size;
+    let win = MainWindow::new().expect("a window");
+    win.global::<Theme>().set_bubbles(bubbles);
+    win.global::<Theme>().set_compact(arr.compact);
+    win.set_rail_thin(arr.thin);
+    win.set_list_width(280.0);
+    win.set_top_bar(arr.top_bar);
+    setup(&win);
+    use slint::Model;
+    if arr.sections && win.get_chats().row_count() > 0 {
+        win.set_chats(model(section_chats()));
+    }
+    if arr.panel && !win.get_panel_open() {
+        win.set_panel_open(true);
+        win.set_panel_tab(s("members"));
+        win.set_panel_state(s("ready"));
+        win.set_panel_summary(s("40 people"));
+        win.set_members(model(members(40)));
+    }
+    win.window().set_size(LogicalSize::new(w, h));
+    win.show().expect("shown");
+    win.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for _ in 0..2 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+    }
+    if !PAGES.contains(&name) {
+        win.window().take_snapshot().expect("a headless frame");
+    }
+    let tag = format!(
+        "[{name} {} {} @ {w:.0}x{h:.0}]",
+        arr.name,
+        layout_name(bubbles)
+    );
+    let mut found: Vec<String> = broken(&win, w, h, front_of(name))
+        .into_iter()
+        .map(|m| format!("{tag} {m}"))
+        .collect();
+    // The conversation (when one is drawn) keeps its 424 px, whatever sits beside it.
+    if let Some(pane) = ElementQuery::from_root(&win)
+        .match_type_name("Conversation")
+        .find_all()
+        .first()
+        .map(El::of)
+    {
+        if pane.w + SLACK < 424.0 {
+            found.push(format!("{tag} the conversation is {:.1} px wide", pane.w));
+        }
+    }
+    found
+}
+
+fn check_arrangements(size: (f32, f32)) {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut found: Vec<String> = Vec::new();
+    for (name, setup) in scenes().into_iter().filter(|(n, _)| ARRANGED.contains(n)) {
+        for arr in ARRANGEMENTS {
+            for bubbles in [false, true] {
+                if arr.bubbles.is_some_and(|b| b != bubbles) {
+                    continue;
+                }
+                found.extend(run_arrangement(name, setup, size, bubbles, arr));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "{} problems:\n{}",
+        found.len(),
+        found
+            .iter()
+            .take(80)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
+fn every_preset_and_each_layout_setting_alone_fits_at_the_smallest_window() {
+    check_arrangements(SIZES[0]);
+}
+
+#[test]
+fn every_preset_and_each_layout_setting_alone_fits_at_1280x800() {
+    check_arrangements(SIZES[1]);
+}
+
+/// With the top bar on, the chat list's Find box is gone and the field across the top takes its
+/// place; with it off the box is there and the field is not drawn.
+#[test]
+fn the_top_bar_replaces_the_find_box() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    for top_bar in [false, true] {
+        let win = MainWindow::new().expect("a window");
+        win.set_top_bar(top_bar);
+        base(&win);
+        win.window().set_size(LogicalSize::new(1280.0, 800.0));
+        win.show().expect("shown");
+        for _ in 0..2 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+            slint::platform::update_timers_and_animations();
+        }
+        let boxes = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::TextInput)
+            .match_accessible_label("Find a chat or a command")
+            .find_all()
+            .len();
+        assert_eq!(boxes, usize::from(top_bar), "top bar {top_bar}");
+        let texts = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all()
+            .into_iter()
+            .filter(|e| e.accessible_label().is_some_and(|l| l == "Find a chat"))
+            .count();
+        assert_eq!(texts, usize::from(!top_bar), "top bar {top_bar}");
+    }
+}
+
+/// A section heading reads as its name, how many chats it holds, and folded or open.
+#[test]
+fn a_section_heading_reads_its_name_its_count_and_whether_it_is_folded() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let win = MainWindow::new().expect("a window");
+    base(&win);
+    win.set_chats(model(section_chats()));
+    win.window().set_size(LogicalSize::new(1280.0, 800.0));
+    win.show().expect("shown");
+    for _ in 0..2 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+    }
+    win.window().take_snapshot().expect("a headless frame");
+    let heads: Vec<String> = ElementQuery::from_root(&win)
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all()
+        .iter()
+        .filter_map(|e| e.accessible_label())
+        .map(|l| l.to_string())
+        .filter(|l| l.contains(", open") || l.contains(", folded"))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "Pinned, 1 chat, open",
+            "Unread, 2 chats, open",
+            "Groups, 20 chats, folded",
+            "Direct, 12 chats, open",
+        ]
+    );
+}
 
 // ---- the bottom of the message list, and the toolbar on the rows at its edges ----
 

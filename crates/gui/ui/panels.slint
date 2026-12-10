@@ -526,8 +526,83 @@ export component Settings inherits Rectangle {
 
 // Ctrl+K: jump to any chat on any network, or run a command. Sections, the typed letters in
 // bold, the chosen row tinted with a full border. The app owns the query and the chosen row.
+// The search and command field across the top of the window (the setting [gui] top_bar). It
+// types into the Ctrl+K list, which opens under it; the app owns the query and the chosen row.
+export component TopBar inherits Rectangle {
+    // False while nothing can be searched (sign-in, settings): the field is dimmed.
+    in property <bool> active: true;
+    in-out property <string> text;
+    callback edited(string);
+    callback move(int);
+    callback chosen();
+    callback close();
+    // The field took the focus: the list opens.
+    callback engaged();
+    public function engage() { input.focus(); }
+    height: 40px * Theme.zoom;
+    background: Theme.sidebar;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: min(560px * Theme.zoom, root.width - 2 * Theme.s4);
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px * Theme.zoom;
+                    border-radius: Theme.radius;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: input.has-focus ? Theme.focus : Theme.border;
+                    opacity: root.active ? 1 : 0.5;
+                    HorizontalLayout {
+                        padding-left: Theme.s2;
+                        padding-right: 6px * Theme.zoom;
+                        spacing: Theme.s2;
+                        Icon { kind: "search"; y: (parent.height - self.height) / 2; width: 14px * Theme.zoom; height: 14px * Theme.zoom; tint: Theme.text-faint; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            input := TextInput {
+                                width: parent.width;
+                                text <=> root.text;
+                                enabled: root.active;
+                                font-size: Theme.fs-md;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accessible-label: "Find a chat or a command";
+                                accessible-placeholder-text: "Find a chat or a command";
+                                changed has-focus => { if (self.has-focus && root.active) { root.engaged(); } }
+                                edited => { root.edited(self.text); }
+                                key-pressed(e) => {
+                                    if (e.text == Key.UpArrow) { root.move(-1); return accept; }
+                                    if (e.text == Key.DownArrow) { root.move(1); return accept; }
+                                    if (e.text == Key.Return) { root.chosen(); return accept; }
+                                    if (e.text == Key.Escape) { root.close(); return accept; }
+                                    reject
+                                }
+                            }
+                            if input.text == "": Text {
+                                x: 0px;
+                                width: parent.width;
+                                text: "Find a chat or a command";
+                                font-size: Theme.fs-md;
+                                color: Theme.text-faint;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout { alignment: center; Kbd { keys: "Ctrl K"; } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component Switcher inherits Rectangle {
     in property <[SwitchRow]> rows;
+    // The top bar types into the list: no field of its own, and the list sits right under it.
+    in property <bool> anchored;
     callback query-edited(string);
     callback move(int);
     callback chosen();
@@ -540,7 +615,7 @@ export component Switcher inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 64px * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
+        y: (root.anchored ? 4px : 64px) * Theme.zoom + (appear.shown ? 0px : 6px * Theme.zoom);
         animate y { duration: Theme.normal; easing: ease-out; }
         width: min(560px * Theme.zoom, parent.width - 32px * Theme.zoom);
         height: min(col.preferred-height, parent.height - 80px * Theme.zoom);
@@ -555,7 +630,7 @@ export component Switcher inherits Rectangle {
         accessible-label: "Quick switcher";
         TouchArea {}
         col := VerticalLayout {
-            HorizontalLayout {
+            if !root.anchored: HorizontalLayout {
                 height: 48px * Theme.zoom;
                 padding-left: Theme.s4;
                 padding-right: Theme.s3;
@@ -592,7 +667,7 @@ export component Switcher inherits Rectangle {
                 }
                 VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
             }
-            Rectangle { height: 1px; background: Theme.border; }
+            if !root.anchored: Rectangle { height: 1px; background: Theme.border; }
             if root.rows.length == 0: Text {
                 height: 52px * Theme.zoom;
                 text: "Nothing matches.";

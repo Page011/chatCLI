@@ -555,7 +555,12 @@ mod tests {
             Some(Config::default()),
         );
         a.set_page(Page::Layout);
-        assert_eq!(a.page_rows()[0].value, "12h", "the page shows the file");
+        let time = a.page_rows().into_iter().find(|r| r.id == Id::TimeFormat);
+        assert_eq!(
+            time.map(|r| r.value).as_deref(),
+            Some("12h"),
+            "the page shows the file"
+        );
         a.set_pref("layout.date_order", "YYYY-MM-DD");
         a.set_pref("gui.theme", "Light");
         a.set_pref("gui.radius", "6");

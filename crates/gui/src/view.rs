@@ -165,8 +165,18 @@ pub struct ChatItem {
     pub group: bool,
     /// Hidden from the list unless "show hidden chats" is on.
     pub hidden: bool,
-    /// A heading row when not empty; every other field is then empty.
+    /// A heading row when not empty; every other field is then empty, except on a section's
+    /// heading (`foldable`), which carries its count and unread number.
     pub section: &'static str,
+    /// The section's name as `folded_sections` spells it; empty on every other row.
+    pub section_key: &'static str,
+    /// A heading of the sections: a click folds it. The plain list's headings are not.
+    pub foldable: bool,
+    pub folded: bool,
+    /// How many chats the section holds (a folded one shows none of them).
+    pub count: usize,
+    /// The keys are on this heading: Enter folds or opens it.
+    pub cursor: bool,
     /// Whose profile photo the row can show: a one-to-one WhatsApp chat is its person's id.
     pub person: String,
     /// The photo is loaded: it covers the initials.
@@ -229,7 +239,99 @@ fn chat_item(
         pinned: c.flags.pinned,
         group: c.kind == ChatKind::Group,
         hidden: c.flags.hidden,
-        section: "",
+        ..ChatItem::default()
+    }
+}
+
+/// The groups of the chat list when `chat_sections` is on. A chat is in the first that fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Pinned,
+    Unread,
+    Groups,
+    Direct,
+}
+
+impl Section {
+    pub const ALL: [Section; 4] = [
+        Section::Pinned,
+        Section::Unread,
+        Section::Groups,
+        Section::Direct,
+    ];
+
+    /// The name `folded_sections` spells it with.
+    pub fn key(self) -> &'static str {
+        match self {
+            Section::Pinned => "pinned",
+            Section::Unread => "unread",
+            Section::Groups => "groups",
+            Section::Direct => "direct",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Pinned => "Pinned",
+            Section::Unread => "Unread",
+            Section::Groups => "Groups",
+            Section::Direct => "Direct",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    pub fn of(c: &ChatSummary) -> Section {
+        if c.flags.pinned {
+            Section::Pinned
+        } else if is_unread(c) {
+            Section::Unread
+        } else if c.kind == ChatKind::Group {
+            Section::Groups
+        } else {
+            Section::Direct
+        }
+    }
+}
+
+/// The chats in their sections, in the order the sections are drawn; a section with none is left
+/// out. The order inside a section is the list's own.
+pub fn sectioned<'a>(shown: &[&'a ChatSummary]) -> Vec<(Section, Vec<&'a ChatSummary>)> {
+    Section::ALL
+        .into_iter()
+        .map(|s| {
+            (
+                s,
+                shown
+                    .iter()
+                    .copied()
+                    .filter(|c| Section::of(c) == s)
+                    .collect(),
+            )
+        })
+        .filter(|(_, v): &(Section, Vec<&ChatSummary>)| !v.is_empty())
+        .collect()
+}
+
+/// How the list is grouped: the folded sections and the heading the keys are on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sections {
+    pub folded: Vec<Section>,
+    pub cursor: Option<Section>,
+}
+
+impl Sections {
+    /// The sections the settings fold (a name that is no section is ignored).
+    pub fn of(folded_names: &[String], cursor: Option<Section>) -> Sections {
+        Sections {
+            folded: folded_names
+                .iter()
+                .filter_map(|n| Section::from_key(n))
+                .collect(),
+            cursor,
+        }
     }
 }
 
@@ -305,7 +407,16 @@ pub fn chat_items(
     show_hidden: bool,
     media: &NetMedia,
 ) -> Vec<ChatItem> {
-    chat_items_in(data, clock, fmt, show_hidden, ListFilter::All, None, media)
+    chat_items_in(data, clock, fmt, show_hidden, ListQuery::default(), media)
+}
+
+/// What narrows and groups the chat list: the chip chosen, the chat that stays (`open`), and the
+/// sections when `chat_sections` is on.
+#[derive(Clone, Copy, Default)]
+pub struct ListQuery<'a> {
+    pub filter: ListFilter,
+    pub open: Option<&'a str>,
+    pub sections: Option<&'a Sections>,
 }
 
 /// The chat list: pinned chats under their own heading when there are any, hidden chats left
@@ -316,13 +427,39 @@ pub fn chat_items_in(
     clock: &Clock,
     fmt: Fmt,
     show_hidden: bool,
-    filter: ListFilter,
-    open: Option<&str>,
+    query: ListQuery,
     media: &NetMedia,
 ) -> Vec<ChatItem> {
+    let ListQuery {
+        filter,
+        open,
+        sections,
+    } = query;
     let shown: Vec<&ChatSummary> = listed(data, show_hidden)
         .filter(|c| filter.keeps(c, open))
         .collect();
+    if let Some(sections) = sections {
+        let mut out = Vec::with_capacity(shown.len() + 4);
+        for (section, chats) in sectioned(&shown) {
+            let folded = sections.folded.contains(&section);
+            let counted = |c: &&&ChatSummary| chats::counts_toward_total(c, clock.now_ms);
+            out.push(ChatItem {
+                section: section.label(),
+                section_key: section.key(),
+                foldable: true,
+                folded,
+                count: chats.len(),
+                cursor: sections.cursor == Some(section),
+                unread: chats.iter().filter(counted).map(|c| c.unread).sum(),
+                mention: chats.iter().filter(counted).any(|c| c.mentions > 0),
+                ..ChatItem::default()
+            });
+            if !folded {
+                out.extend(chats.iter().map(|c| chat_item(c, clock, fmt, media, data)));
+            }
+        }
+        return out;
+    }
     let pinned = shown.iter().filter(|c| c.flags.pinned).count();
     let heading = |section| ChatItem {
         section,

@@ -507,7 +507,7 @@ component MessageItem inherits VerticalLayout {
         // which one it is.
         if !Theme.bubbles: Rectangle {
             x: Theme.s2;
-            y: m.head ? 6px * Theme.zoom : 0px;
+            y: m.head ? Theme.run-gap / 2 : 0px;
             width: parent.width - 2 * Theme.s2;
             height: parent.height - self.y;
             background: m.selected ? root.ink.selected : row-ta.has-hover || mrow.bar-over ? root.ink.hover : root.tinted ? root.ink.fill : transparent;
@@ -532,14 +532,14 @@ component MessageItem inherits VerticalLayout {
             if !Theme.bubbles: HorizontalLayout {
                 padding-left: Theme.s4;
                 padding-right: Theme.s6;
-                padding-top: m.head ? 12px * Theme.zoom : 1px;
+                padding-top: m.head ? Theme.run-gap : 1px;
                 padding-bottom: 2px * Theme.zoom;
                 spacing: Theme.s3;
                 // Avatar column: the avatar on the first message of a run, the time on the rest.
                 Rectangle {
-                    width: 32px * Theme.zoom;
+                    width: Theme.avatar;
                     horizontal-stretch: 0;
-                    if m.head: Avatar { y: 2px * Theme.zoom; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px * Theme.zoom; }
+                    if m.head: Avatar { y: 2px * Theme.zoom; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: Theme.avatar; }
                     // The time of a continuation row shows while the row is hovered or selected.
                     if !m.head && mrow.hot: Text {
                         x: -6px * Theme.zoom;
@@ -649,16 +649,16 @@ component MessageItem inherits VerticalLayout {
             if Theme.bubbles: HorizontalLayout {
                 padding-left: Theme.s4;
                 padding-right: Theme.s4;
-                padding-top: m.head ? Theme.s2 : 1px;
+                padding-top: m.head ? Theme.bubble-gap : 1px;
                 padding-bottom: m.reactions.length > 0 ? 2px * Theme.zoom : 0px;
                 spacing: Theme.s2;
                 // Yours hug the right edge: the spare room goes on the left.
                 if m.mine: Rectangle { horizontal-stretch: 1; min-width: 0px; }
                 // In a group the others' runs start with their avatar.
                 if !m.mine && root.group: Rectangle {
-                    width: 32px * Theme.zoom;
+                    width: Theme.avatar;
                     horizontal-stretch: 0;
-                    if m.head: Avatar { y: 0px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: 32px * Theme.zoom; }
+                    if m.head: Avatar { y: 0px; initials: m.initials; tint: m.tint; photo: m.photo; has-photo: m.has-photo; size: Theme.avatar; }
                 }
                 VerticalLayout {
                     horizontal-stretch: 0;
