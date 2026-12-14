@@ -3,6 +3,7 @@
 **/node_modules
 relay/.wrangler
 /result
+__pycache__/
 
 # Local secrets and data: never commit
 .dev.vars
