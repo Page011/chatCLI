@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Nix: `nix build` failed on the window app's layout tests, which need a font the build sandbox does not have. The build no longer runs the tests (`nix flake check` does, with a font), and it builds the terminal app alone, in about a quarter of the time; `nix build .#gui` adds the window app.
 - Window app: Ctrl+V in the message box could close the app on Windows with no error. The check for a copied picture read the clipboard on a second thread while the box pasted the text, and the clipboard hook Windows loads into the process (`wtdccm.dll`) corrupted the heap when the two reads overlapped. The clipboard is now read on the window's thread only, and the run of the window app checks it.
 - Window app: the mouse wheel did not scroll a conversation whose messages differ in height: the list jumped straight back to the newest message. Rows coming into view change the list's height in the same frame as the wheel, and that was taken for a layout change rather than the reader scrolling. Whether the list follows the newest message is now decided only when the reader moves it.
 - Window app: a second click on the same reply quote, after scrolling away, goes to the quoted message again; a quote of a deleted message says "That message was deleted." instead of "not loaded". A long list of keys on the Keys page wraps inside its box instead of squeezing out the words beside it.
