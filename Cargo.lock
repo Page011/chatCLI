@@ -1033,7 +1033,7 @@ dependencies = [
  "slint-build",
  "tokio",
  "unicode-segmentation",
- "windows 0.58.0",
+ "windows 0.62.2",
  "wsola",
 ]
 
@@ -1048,7 +1048,7 @@ dependencies = [
  "chrono",
  "dbus",
  "tokio",
- "windows 0.58.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
