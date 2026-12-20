@@ -392,10 +392,25 @@ impl GuiApp {
                     .and_then(|o| ids.iter().position(|i| i == o));
                 let to = self.unread_after(n, &ids, at_id, action == Action::NextUnread);
                 if to.is_none() {
-                    // As in the terminal: say why nothing moved.
-                    let any = self.ns(n).data.chats.iter().any(|c| c.unread > 0);
-                    let words = if any {
+                    // As in the terminal: say why nothing moved. Only the chats the list shows
+                    // can be reached, so a filter or a folded section is said too.
+                    let shown: std::collections::HashSet<&str> =
+                        ids.iter().map(String::as_str).collect();
+                    let (here, elsewhere) =
+                        self.ns(n).data.chats.iter().filter(|c| c.unread > 0).fold(
+                            (false, false),
+                            |(here, elsewhere), c| {
+                                if shown.contains(c.id.as_str()) {
+                                    (true, elsewhere)
+                                } else {
+                                    (here, true)
+                                }
+                            },
+                        );
+                    let words = if here {
                         "Only muted chats have unread messages."
+                    } else if elsewhere {
+                        "No unread chats in this list."
                     } else {
                         "No unread chats."
                     };
@@ -792,6 +807,41 @@ mod tests {
         assert_eq!(
             a.notice().map(|n| n.text.clone()).as_deref(),
             Some("No unread chats.")
+        );
+    }
+
+    #[test]
+    fn n_with_a_filter_names_only_the_chats_the_list_shows() {
+        let mut a = app();
+        // c is a group with nothing unread; b, the only unread chat, is not a group.
+        a.ns_mut(N)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "c")
+            .unwrap()
+            .kind = chatcli_core::model::ChatKind::Group;
+        a.set_list_filter(view::ListFilter::Groups);
+        press(&mut a, Context::List, "n");
+        assert_ne!(open(&a), Some("b"), "b is not in the list");
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("No unread chats in this list.")
+        );
+        // A muted unread group in the list: that is why nothing moved.
+        let c = a
+            .ns_mut(N)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "c")
+            .unwrap();
+        c.unread = 1;
+        c.flags.muted_until = Some(chatcli_core::model::MUTE_FOREVER);
+        press(&mut a, Context::List, "n");
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("Only muted chats have unread messages.")
         );
     }
 
