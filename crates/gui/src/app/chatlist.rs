@@ -115,10 +115,14 @@ impl GuiApp {
 
     /// How the list is grouped: None for the plain list (`chat_sections` off).
     pub fn sections(&self) -> Option<view::Sections> {
-        self.settings
-            .gui
-            .chat_sections
-            .then(|| view::Sections::of(&self.settings.gui.folded_sections, self.list_cursor))
+        self.settings.gui.chat_sections.then(|| view::Sections {
+            stay: self
+                .section_stay
+                .as_ref()
+                .filter(|(n, ..)| *n == self.active)
+                .map(|(_, id, s)| (id.clone(), *s)),
+            ..view::Sections::of(&self.settings.gui.folded_sections, self.list_cursor)
+        })
     }
 
     /// The heading the keys are on, by its name; None when they are on a chat.
@@ -1294,7 +1298,7 @@ mod tests {
         assert!(a.menu_view().is_none());
         let q = a.prompt_view().expect("a question");
         assert_eq!(
-            q.title, "Mark 3 chats read?",
+            q.title, "Mark 3 WhatsApp chats read?",
             "g2, d1 and d2: the chats with a count"
         );
         let out = a.prompt_yes();
@@ -1413,6 +1417,36 @@ mod tests {
             listed(&a).iter().filter(|(s, _)| !s.is_empty()).count(),
             1,
             "only Unread has chats"
+        );
+    }
+
+    #[test]
+    fn a_chat_read_on_screen_stays_in_its_section_until_another_is_shown() {
+        let mut a = sectioned();
+        a.open_chat(W, "d1");
+        // Read while on screen: it would be Direct now, but it stays under Unread.
+        a.ns_mut(W)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "d1")
+            .unwrap()
+            .unread = 0;
+        let under = |a: &GuiApp, id: &str| {
+            let rows = listed(a);
+            let at = rows.iter().position(|(_, c)| c == id).expect("listed");
+            rows[..at]
+                .iter()
+                .rev()
+                .find(|(s, _)| !s.is_empty())
+                .map(|(s, _)| *s)
+        };
+        assert_eq!(under(&a, "d1"), Some("Unread"), "no jump while it is read");
+        a.open_chat(W, "d3");
+        assert_eq!(
+            under(&a, "d1"),
+            Some("Direct"),
+            "it moves once another chat is shown"
         );
     }
 

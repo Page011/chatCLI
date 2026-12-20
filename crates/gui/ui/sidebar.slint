@@ -298,15 +298,16 @@ component ChatItem inherits Rectangle {
                     }
                     if chat.hidden: Text { text: "hidden"; font-size: Theme.fs-xs; color: Theme.text-faint; }
                     if chat.muted: Icon { kind: "mute"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: Theme.text-faint; y: 2px * Theme.zoom; }
-                    // One line: the badges sit beside the title, with no preview under it.
-                    if Theme.compact && chat.mention: MentionBadge {}
-                    if Theme.compact: CountBadge { count: chat.unread; quiet: chat.muted; }
                     Text {
                         text: chat.time;
                         font-size: Theme.fs-xs;
                         color: chat.unread > 0 ? Theme.text-dim : Theme.text-faint;
                         horizontal-stretch: 0;
                     }
+                    // One line, no preview: the badges go at the end, after the time, so a count
+                    // never reads as part of it.
+                    if Theme.compact && chat.mention: MentionBadge {}
+                    if Theme.compact: CountBadge { count: chat.unread; quiet: chat.muted; }
                 }
                 if !Theme.compact: HorizontalLayout {
                     spacing: Theme.s1;

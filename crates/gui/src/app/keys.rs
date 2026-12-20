@@ -332,7 +332,7 @@ impl GuiApp {
         let Some(sections) = self.sections() else {
             return shown.iter().map(|c| Stop::Chat(c.id.clone())).collect();
         };
-        view::sectioned(&shown)
+        view::sectioned(&shown, &sections)
             .into_iter()
             .flat_map(|(s, chats)| {
                 if sections.folded.contains(&s) {

@@ -309,6 +309,8 @@ pub struct GuiApp {
     list_filter: view::ListFilter,
     /// The section heading the list's keys are on, if any (Enter folds or opens it).
     list_cursor: Option<view::Section>,
+    /// The chat on screen and its section when it was shown (see `Sections::stay`).
+    section_stay: Option<(Network, String, view::Section)>,
     /// The colours are dark now (the setting, or the system's when the setting follows it).
     dark: bool,
     page: Page,
@@ -415,6 +417,7 @@ impl GuiApp {
             show_hidden: false,
             list_filter: view::ListFilter::All,
             list_cursor: None,
+            section_stay: None,
             dark: true,
             page: Page::Appearance,
             pref_errors: HashMap::new(),
@@ -1055,6 +1058,13 @@ impl GuiApp {
         if first_open {
             // A note being recorded stays with the chat it was started in.
             self.record_leave();
+            self.section_stay = self
+                .ns(n)
+                .data
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (n, id.to_string(), view::Section::of(c)));
             let store = self.store.clone();
             let ns = self.ns_mut(n);
             let unread = ns

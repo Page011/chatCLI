@@ -18,7 +18,8 @@ component ReactionChip inherits Rectangle {
     // colour is checked against (the wash over a chosen colour is not).
     background: r.mine ? (root.ink.set ? root.ink.selected : Theme.accent-soft) : ta.has-hover && root.clickable ? root.ink.hover : transparent;
     border-width: 1px;
-    border-color: r.mine ? root.ink.mark : Theme.border;
+    // On a chosen chat background the theme's border can vanish: the background's own line.
+    border-color: r.mine ? root.ink.mark : Theme.back.set ? Theme.back.line : Theme.border;
     animate background, border-color { duration: Theme.fast; easing: ease-out; }
     accessible-role: button;
     accessible-enabled: root.clickable;
@@ -429,9 +430,9 @@ component MessageItem inherits VerticalLayout {
         padding-left: Theme.s4;
         padding-right: Theme.s4;
         spacing: Theme.s3;
-        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
+        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.back.set ? Theme.back.line : Theme.border; horizontal-stretch: 1; }
         Text { text: m.label; font-size: Theme.fs-xs; font-weight: 500; color: Theme.back.faint; vertical-alignment: center; }
-        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.border; horizontal-stretch: 1; }
+        Rectangle { height: 1px; y: (parent.height - 1px) / 2; background: Theme.back.set ? Theme.back.line : Theme.border; horizontal-stretch: 1; }
     }
     // First unread: an accent rule with NEW on the right.
     if m.kind == "new": Rectangle {
@@ -683,7 +684,7 @@ component MessageItem inherits VerticalLayout {
                             border-width: 1px;
                             // Selected: the focus colour on its edge (the list layout tints the
                             // row instead).
-                            border-color: m.state == "failed" ? Theme.danger : m.selected ? (root.ink.set ? root.ink.text : Theme.focus) : m.sticker ? transparent : Theme.border;
+                            border-color: m.state == "failed" ? Theme.danger : m.selected ? (root.ink.set ? root.ink.text : Theme.focus) : m.sticker ? transparent : Theme.back.set ? Theme.back.line : Theme.border;
                             animate border-color { duration: Theme.fast; easing: ease-out; }
                             border-radius: Theme.radius;
                             // Inside a run the corners that touch the next bubble are square.
@@ -1633,9 +1634,12 @@ export component Conversation inherits Rectangle {
                     }
                 }
                 // The recording strip covers the box while a note is made.
+                // Inside the box's 1 px border, so the frame stays.
                 if root.recording: Rectangle {
-                    width: parent.width;
-                    height: parent.height;
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
                     border-radius: Theme.radius;
                     background: Theme.composer;
                     accessible-role: groupbox;
@@ -1689,7 +1693,7 @@ export component Conversation inherits Rectangle {
                     min-width: 0px;
                 }
                 Text {
-                    text: "Enter send   Shift+Enter new line   Up select a message";
+                    text: root.recording ? "Enter send   Esc cancel" : "Enter send   Shift+Enter new line   Up select a message";
                     font-size: Theme.fs-xs;
                     color: Theme.text-faint;
                     vertical-alignment: center;

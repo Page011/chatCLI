@@ -1185,7 +1185,7 @@ fn scenes() -> Vec<Scene> {
         ("a question for mark all read", |w| {
             base(w);
             w.set_prompt_open(true);
-            w.set_prompt_title(s("Mark 12345 chats read?"));
+            w.set_prompt_title(s("Mark 12345 WhatsApp chats read?"));
             w.set_prompt_yes(s("Mark read"));
         }),
         ("sign in", |w| {
@@ -1402,7 +1402,7 @@ fn front_of(scene: &str) -> Option<&'static str> {
         }
         "the mute choice" => Some("Mute for"),
         "a question" => Some("Live Teams stops"),
-        "a question for mark all read" => Some("Mark 12345 chats read?"),
+        "a question for mark all read" => Some("Mark 12345 WhatsApp chats read?"),
         "the quick switcher" => Some("Quick switcher"),
         "search" | "search in a chat" | "search with the switch on all chats" => {
             Some("Search messages")

@@ -413,7 +413,8 @@ impl GuiApp {
                 let count = self.mark_all_read_count(*n);
                 PromptView {
                     title: format!(
-                        "Mark {count} {} read?",
+                        "Mark {count} {} {} read?",
+                        n.label(),
                         if count == 1 { "chat" } else { "chats" }
                     ),
                     body: String::new(),
