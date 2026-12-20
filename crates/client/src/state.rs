@@ -118,11 +118,13 @@ impl NetData {
         self.chats.iter().any(|c| c.id == chat_id && c.unread > 0)
     }
 
-    /// Zeroes the badge. The caller sends the returned command to the backend.
+    /// Zeroes the badge, and the mention mark with it (mentions are unread messages). The caller
+    /// sends the returned command to the backend.
     #[must_use]
     pub fn mark_read(&mut self, chat_id: &str) -> Command {
         if let Some(c) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             c.unread = 0;
+            c.mentions = 0;
         }
         Command::MarkRead {
             chat_id: chat_id.to_string(),

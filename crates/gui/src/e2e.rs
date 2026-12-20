@@ -366,6 +366,16 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                             unread(&shell)
                         ));
                     }
+                    // The Unread chip narrows the list, and All brings every chat back.
+                    let all = win.get_chats().row_count();
+                    win.invoke_filter_picked("unread".into());
+                    if win.get_list_filter() != "unread" || win.get_chats().row_count() >= all {
+                        return fail("the Unread chip did not narrow the list".into());
+                    }
+                    win.invoke_filter_picked("all".into());
+                    if win.get_list_filter() != "all" || win.get_chats().row_count() != all {
+                        return fail("the All chip did not bring the list back".into());
+                    }
                     // The list holds the keys from the start: j j shows the second chat.
                     if !win.get_list_keys() {
                         return fail("the list does not hold the keys at the start".into());

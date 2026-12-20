@@ -409,6 +409,18 @@ impl GuiApp {
                 yes: "Sign out",
                 danger: false,
             },
+            Prompt::MarkAllRead(n) => {
+                let count = self.mark_all_read_count(*n);
+                PromptView {
+                    title: format!(
+                        "Mark {count} {} read?",
+                        if count == 1 { "chat" } else { "chats" }
+                    ),
+                    body: String::new(),
+                    yes: "Mark read",
+                    danger: false,
+                }
+            }
             Prompt::TeamsSetup { .. } => PromptView {
                 title: "Saving signs you out of Teams. Continue?".to_string(),
                 body: String::new(),
@@ -451,6 +463,7 @@ impl GuiApp {
                 ..
             } => self.deliver_cards(network, &chat_id, &caption),
             Prompt::SignOut(n) => vec![(n, Command::Logout)],
+            Prompt::MarkAllRead(n) => self.mark_all_read(n),
             Prompt::RelayRotate => {
                 self.relay_rotate_yes();
                 Vec::new()
