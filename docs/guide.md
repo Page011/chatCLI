@@ -175,7 +175,7 @@ Microsoft allows polling the Teams APIs at most once a day. Live messages come f
 
 The release has only the apps. The `relay` folder is in the source: run `git clone https://github.com/Page011/chatCLI.git`, or use **Code > Download ZIP** on GitHub and unzip it. Every command in this section runs from that `chatCLI` folder.
 
-You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up), [Bun](https://bun.sh), [Node.js](https://nodejs.org) 22.12 or newer (wrangler needs it), and the `relay` folder from the source.
+You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up), [Bun](https://bun.sh), [Node.js](https://nodejs.org) 22.19 or newer (wrangler needs it), and the `relay` folder from the source.
 
 ### From the window app
 

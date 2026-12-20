@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Releases have each app on its own: `chatcli-v<version>-x86_64-pc-windows-msvc.exe` (terminal) and `chatcli-gui-v<version>-x86_64-pc-windows-msvc.exe` (window), each with its `.sha256`, so you download only the one you want. The zip with both stays for winget and Scoop.
+- Relay setup needs Node.js 22.19 or newer: the wrangler it uses now refuses older versions.
 
 ### Fixed
 
