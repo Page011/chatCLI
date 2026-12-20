@@ -60,7 +60,7 @@ pub use media::{CardItem, Decode, DecodeJob, InspectJob, OpenJob};
 pub use message::MsgAction;
 pub use relay::RelayView;
 pub use settings::{Files, TeamsView};
-pub use stickers::PickerTab;
+pub use stickers::{ImportJob, PickerTab};
 
 use chatlist::{ChatMenu, SwitcherState};
 use message::{Picker, Target};
@@ -292,6 +292,7 @@ pub struct GuiApp {
     /// The sticker library, and folders the driver is to open in the file manager.
     library: crate::stickers::Library,
     open_dirs: Vec<PathBuf>,
+    sticker_imports: Vec<stickers::ImportJob>,
     menu: Option<ChatMenu>,
     switcher: Option<SwitcherState>,
     /// The terminal app's keys with the user's `[keys]` over them: one keymap for both apps.
@@ -403,6 +404,7 @@ impl GuiApp {
             recents: Vec::new(),
             library: crate::stickers::Library::new(None),
             open_dirs: Vec::new(),
+            sticker_imports: Vec::new(),
             menu: None,
             switcher: None,
             keys,

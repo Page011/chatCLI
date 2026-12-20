@@ -864,7 +864,7 @@ export component EmojiPicker inherits Rectangle {
                 VerticalLayout { alignment: center; Kbd { keys: "Esc"; } }
             }
             Rectangle { height: 1px; background: Theme.border; }
-            Flickable {
+            gfl := Flickable {
                 preferred-height: grids.preferred-height;
                 content-height: grids.preferred-height;
                 grids := VerticalLayout {
@@ -882,6 +882,17 @@ export component EmojiPicker inherits Rectangle {
                 if root.tab == "stickers" && root.stickers.length > 0: Rectangle {
                     height: ceil(root.stickers.length / 5) * root.sticker-cell;
                     for s[i] in root.stickers: Rectangle {
+                        property <bool> chosen: s.selected;
+                        // The arrow keys move the choice: the grid scrolls to keep it in view.
+                        function show() {
+                            if (self.absolute-position.y < gfl.absolute-position.y) {
+                                gfl.content-y = min(0px, gfl.content-y + gfl.absolute-position.y - self.absolute-position.y);
+                            } else if (self.absolute-position.y + self.height > gfl.absolute-position.y + gfl.height) {
+                                gfl.content-y = min(0px, gfl.content-y - (self.absolute-position.y + self.height - gfl.absolute-position.y - gfl.height));
+                            }
+                        }
+                        init => { if (self.chosen) { self.show(); } }
+                        changed chosen => { if (self.chosen) { self.show(); } }
                         x: mod(i, 5) * root.sticker-cell;
                         y: floor(i / 5) * root.sticker-cell;
                         width: root.sticker-cell;

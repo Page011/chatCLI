@@ -3895,3 +3895,66 @@ async fn a_member_list_from_a_stopped_session_is_dropped() {
         "asked again next time"
     );
 }
+
+#[tokio::test]
+async fn a_send_that_finishes_after_the_session_stopped_is_reported_but_not_stored() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("late-send");
+    let path = dir.join("late.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 99, 199, 255]))
+        .save(&path)
+        .unwrap();
+    // A text send (the queue), a sticker and a picture (their own tasks) are all in flight.
+    b.on_command(send_cmd(ALEX, "late", "t1", None, vec![]))
+        .await;
+    b.on_command(Command::SendSticker {
+        chat_id: ALEX.into(),
+        client_id: "s1".into(),
+        path: path.clone(),
+    })
+    .await;
+    b.on_command(Command::SendMedia {
+        chat_id: ALEX.into(),
+        client_id: "p1".into(),
+        path: path.clone(),
+        kind: MediaKind::Image,
+        caption: String::new(),
+    })
+    .await;
+    drain(&mut erx);
+    // The session stops (sign-out, another account) before the answers come back.
+    b.gen += 1;
+    for _ in 0..3 {
+        pump(&mut b, &mut rx).await;
+    }
+    // The window still hears how each went, so nothing waits for ever...
+    let evs = drain(&mut erx);
+    for id in ["t1", "s1", "p1"] {
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == id)),
+            "{id}: {evs:?}"
+        );
+    }
+    // ...but nothing of the old session is stored.
+    assert!(
+        b.store
+            .messages(NET, ALEX, 10)
+            .unwrap()
+            .iter()
+            .all(|m| !m.id.starts_with("WA")),
+        "no message of the old session under a new id"
+    );
+    assert!(!fake.calls().is_empty(), "the sends did go out");
+    // One that starts and ends in the new session (its queue is made when the session starts) is
+    // stored.
+    linked(&mut b);
+    b.on_command(send_cmd(ALEX, "now", "t2", None, vec![]))
+        .await;
+    pump(&mut b, &mut rx).await;
+    assert!(drain(&mut erx)
+        .iter()
+        .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == "t2")));
+    let _ = std::fs::remove_dir_all(dir);
+}

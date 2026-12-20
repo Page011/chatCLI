@@ -159,7 +159,7 @@ impl GuiApp {
         self.settings.media.max_file_mb.saturating_mul(MIB)
     }
 
-    fn inline(&self) -> bool {
+    pub(super) fn inline(&self) -> bool {
         self.settings.media.inline_images
     }
 

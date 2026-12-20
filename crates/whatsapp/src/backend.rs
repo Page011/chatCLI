@@ -142,6 +142,9 @@ pub(crate) enum Msg {
 /// A finished send (text or media). `draft` is the message as it will be stored: its id is the
 /// client id until the network's id replaces it.
 pub(crate) struct Sent {
+    /// The session generation the send started under: a result from an older one (sign-out,
+    /// another account, a reconnect) is never stored as the new session's.
+    gen: u64,
     chat_id: String,
     client_id: String,
     draft: ChatMessage,
@@ -668,6 +671,35 @@ impl Backend {
         Ok(rich::quote_context(q, &participant, &preview))
     }
 
+    /// A send that ended after its session stopped: the window still learns how it went, so the
+    /// message does not wait for ever, but nothing goes into the store, which may be another
+    /// account's by now.
+    fn on_stale_sent(&self, s: Sent) {
+        match s.result {
+            Ok(id) => self.emit(Out::MessageConfirmed {
+                client_id: s.client_id,
+                message: ChatMessage {
+                    id,
+                    ts: now_ms(),
+                    state: MessageState::Sent,
+                    ..s.draft
+                },
+            }),
+            Err(error) => {
+                log::error(
+                    AREA,
+                    &format!("send failed after its session ended: {error}"),
+                );
+                self.emit(Out::MessageFailed {
+                    network: NET,
+                    chat_id: s.chat_id,
+                    client_id: s.client_id,
+                    error,
+                });
+            }
+        }
+    }
+
     async fn on_sent(&mut self, s: Sent) {
         match s.result {
             Ok(id) => {
@@ -908,6 +940,7 @@ impl Backend {
         let (jobs, mut job_rx) = mpsc::unbounded_channel::<Job>();
         let sender = wa.clone();
         let out = self.tx.clone();
+        let gen = self.gen;
         tokio::spawn(async move {
             while let Some(job) = job_rx.recv().await {
                 // A send that waits on a dead connection must not hold every later message in
@@ -921,6 +954,7 @@ impl Backend {
                     Err(_) => Err("WhatsApp did not answer in 15 s. Check the phone's connection, then send again.".to_string()),
                 };
                 let _ = out.send(Msg::Sent(Box::new(Sent {
+                    gen,
                     chat_id: job.chat_id,
                     client_id: job.client_id,
                     draft: job.draft,
@@ -1056,7 +1090,11 @@ impl Backend {
         match m {
             Msg::Sent(s) => {
                 self.reap();
-                self.on_sent(*s).await
+                if s.gen == self.gen {
+                    self.on_sent(*s).await
+                } else {
+                    self.on_stale_sent(*s);
+                }
             }
             Msg::Done(d) => {
                 self.reap();

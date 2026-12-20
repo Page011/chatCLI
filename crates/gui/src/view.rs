@@ -785,7 +785,7 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
         .media
         .thumbs
         .get(&key)
-        .filter(|_| item.is_some_and(|i| i.view == View::Shown))
+        .filter(|_| look.inline && item.is_some_and(|i| i.view == View::Shown))
         .map(|p| (key.clone(), p.w, p.h));
     let (state, note, browser) = match item {
         Some(i) => match (&i.fetch, &i.view) {
@@ -1968,6 +1968,10 @@ mod tests {
         let v = card(&sticker, &media, true);
         assert_eq!((v.state, v.sticker), ("thumb", true));
         assert_eq!(v.thumb.map(|t| (t.1, t.2)), Some((280, 280)));
+        // Pictures off: a picture that is held is not drawn; the card opens it in its app.
+        let v = card(&sticker, &media, false);
+        assert_eq!(v.state, "ready");
+        assert!(v.thumb.is_none());
         // A photo is not a sticker.
         let photo = att(MediaKind::Image, "p.png", "r");
         assert!(!card(&photo, &NetMedia::default(), true).sticker);

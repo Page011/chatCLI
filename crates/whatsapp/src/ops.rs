@@ -745,12 +745,14 @@ impl Backend {
         }
         let events = self.events.clone();
         let tx = self.tx.clone();
+        let gen = self.gen;
         self.tasks.spawn(async move {
             let (draft, result) = media_job(
                 wa, events, jid, path, kind, name, caption, draft, limit, None,
             )
             .await;
             let _ = tx.send(Msg::Sent(Box::new(Sent {
+                gen,
                 chat_id: draft.chat_id.clone(),
                 client_id,
                 draft,
@@ -782,6 +784,7 @@ impl Backend {
         }
         let events = self.events.clone();
         let tx = self.tx.clone();
+        let gen = self.gen;
         let voice = Voice { seconds, waveform };
         self.tasks.spawn(async move {
             let (draft, result) = media_job(
@@ -798,6 +801,7 @@ impl Backend {
             )
             .await;
             let _ = tx.send(Msg::Sent(Box::new(Sent {
+                gen,
                 chat_id: draft.chat_id.clone(),
                 client_id,
                 draft,
@@ -823,9 +827,11 @@ impl Backend {
         }
         let events = self.events.clone();
         let tx = self.tx.clone();
+        let gen = self.gen;
         self.tasks.spawn(async move {
             let (draft, result) = sticker_job(wa, events, jid, path, draft).await;
             let _ = tx.send(Msg::Sent(Box::new(Sent {
+                gen,
                 chat_id: draft.chat_id.clone(),
                 client_id,
                 draft,

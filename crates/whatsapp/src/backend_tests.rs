@@ -314,6 +314,7 @@ async fn send_outcomes() {
     );
 
     let ok = Sent {
+        gen: b.gen,
         chat_id: ALEX.into(),
         client_id: "c2".into(),
         draft: b.draft(ALEX, "c2", "yes"),
@@ -333,6 +334,7 @@ async fn send_outcomes() {
         .any(|m| m.id == "REALID"));
 
     let bad = Sent {
+        gen: b.gen,
         chat_id: ALEX.into(),
         client_id: "c3".into(),
         draft: b.draft(ALEX, "c3", "no"),

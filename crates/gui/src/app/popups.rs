@@ -91,13 +91,17 @@ impl GuiApp {
             if self.same_popup(Kind::Emoji, &query) {
                 return Vec::new();
             }
-            self.library.refresh();
-            let stickers: Vec<_> = self
-                .library
-                .matching(&query, crate::stickers::SUGGESTIONS)
-                .into_iter()
-                .cloned()
-                .collect();
+            // An edit waiting in the box takes no sticker: emoji only.
+            let stickers: Vec<_> = if self.editing_open(n) {
+                Vec::new()
+            } else {
+                self.refresh_library();
+                self.library
+                    .matching(&query, crate::stickers::SUGGESTIONS)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            };
             self.queue_sticker_thumbs(&stickers);
             // Sticker rows first, then the emoji.
             let mut items: Vec<_> = stickers.iter().map(compose::sticker_item).collect();
@@ -200,6 +204,9 @@ impl GuiApp {
             compose::replace_before(&text, self.box_cursor, p.replace, &item.insert);
         // A sticker goes at once, and the typed `:name` leaves the box.
         if let Some(sticker) = &item.sticker {
+            if self.editing_open(n) {
+                return Vec::new();
+            }
             self.draft_set(n, new, cursor);
             self.focus_epoch += 1;
             return self.send_sticker(n, sticker);

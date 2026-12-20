@@ -658,7 +658,7 @@ impl GuiApp {
     /// The picker as the window draws it: the recents, then the common set or the matches.
     pub fn picker_view(&self) -> Option<PickerView> {
         let p = self.picker.as_ref()?;
-        let tabs = p.message_id.is_none();
+        let tabs = p.message_id.is_none() && !self.editing_open(p.network);
         if p.tab == PickerTab::Stickers {
             let sel = p.sel.min(self.picker_stickers().len().saturating_sub(1));
             let (stickers, empty) = self.sticker_cells(sel);
