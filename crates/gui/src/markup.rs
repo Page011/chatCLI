@@ -320,6 +320,7 @@ pub fn human_size(bytes: u64) -> String {
 fn kind_word(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Image => "Image",
+        MediaKind::Sticker => "Sticker",
         MediaKind::Video => "Video",
         MediaKind::Audio => "Audio",
         MediaKind::Document | MediaKind::Other => "File",

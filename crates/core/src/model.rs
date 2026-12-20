@@ -106,6 +106,9 @@ pub enum MediaKind {
     Video,
     Audio,
     Document,
+    /// A sticker: a small picture drawn with no bubble. Stored rows from before this existed
+    /// carry another key and read as they did.
+    Sticker,
     Other,
 }
 
@@ -117,8 +120,14 @@ impl MediaKind {
             MediaKind::Video => "video",
             MediaKind::Audio => "audio",
             MediaKind::Document => "document",
+            MediaKind::Sticker => "sticker",
             MediaKind::Other => "other",
         }
+    }
+
+    /// Kinds shown as a picture (a photo or a sticker).
+    pub fn is_picture(self) -> bool {
+        matches!(self, MediaKind::Image | MediaKind::Sticker)
     }
 
     /// Unknown keys map to Other.
@@ -128,6 +137,7 @@ impl MediaKind {
             "video" => MediaKind::Video,
             "audio" => MediaKind::Audio,
             "document" => MediaKind::Document,
+            "sticker" => MediaKind::Sticker,
             _ => MediaKind::Other,
         }
     }
@@ -554,6 +564,14 @@ pub enum Command {
         seconds: u32,
         waveform: Vec<u8>,
     },
+    /// Send a picture from the window app's sticker library as a sticker. The backend reads the
+    /// file and makes it fit the network (WhatsApp: a 512 x 512 WebP under 100 KB; Teams: a
+    /// small inline picture), or refuses with a reason and sends nothing. Answered like `Send`.
+    SendSticker {
+        chat_id: String,
+        client_id: String,
+        path: PathBuf,
+    },
     /// Set (remove=false) or remove the signed-in user's reaction. One reaction per user per
     /// message: setting a different emoji replaces the old one.
     React {
@@ -656,6 +674,14 @@ pub fn unsupported(network: Network, cmd: &Command) -> Vec<Event> {
             client_id: client_id.clone(),
             error: no("Voice notes"),
         }],
+        Command::SendSticker {
+            chat_id, client_id, ..
+        } => vec![Event::MessageFailed {
+            network,
+            chat_id: chat_id.clone(),
+            client_id: client_id.clone(),
+            error: no("Stickers"),
+        }],
         Command::React { .. } => vec![notice("Reactions")],
         Command::Edit { .. } => vec![notice("Editing")],
         Command::Delete { .. } => vec![notice("Deleting")],
@@ -748,11 +774,15 @@ mod tests {
             MediaKind::Video,
             MediaKind::Audio,
             MediaKind::Document,
+            MediaKind::Sticker,
             MediaKind::Other,
         ] {
             assert_eq!(MediaKind::from_key(k.key()), k);
         }
-        assert_eq!(MediaKind::from_key("sticker"), MediaKind::Other);
+        assert_eq!(MediaKind::from_key("sticker"), MediaKind::Sticker);
+        assert_eq!(MediaKind::from_key("something new"), MediaKind::Other);
+        assert!(MediaKind::Image.is_picture() && MediaKind::Sticker.is_picture());
+        assert!(!MediaKind::Document.is_picture() && !MediaKind::Video.is_picture());
     }
 
     #[test]
@@ -837,6 +867,11 @@ mod tests {
                 path: PathBuf::from("x"),
                 seconds: 3,
                 waveform: vec![0; 64],
+            },
+            Command::SendSticker {
+                chat_id: chat_id(),
+                client_id: "k".into(),
+                path: PathBuf::from("x"),
             },
         ];
         for cmd in &answered {

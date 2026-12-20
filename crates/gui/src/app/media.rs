@@ -47,6 +47,8 @@ pub enum Decode {
     /// A small square for the side panel's Media tab.
     Cell(MediaKey),
     Photo(String),
+    /// The small picture of a sticker of the library, by its key.
+    Sticker(String),
 }
 
 /// A picture file to read and scale off the window thread.
@@ -373,7 +375,7 @@ impl GuiApp {
             idx: u32::try_from(idx).unwrap_or(u32::MAX),
         };
         let item = self.ns(n).media.get(&key).cloned().unwrap_or_default();
-        let picture = att.kind == MediaKind::Image && self.inline();
+        let picture = att.kind.is_picture() && self.inline();
         self.ns_mut(n).msgs_rev += 1;
         // A picture not shown yet loads. One that was tried and cannot be previewed (too large,
         // not a picture the viewer reads) opens in its app instead, as any file does.
@@ -533,7 +535,7 @@ impl GuiApp {
                 m.attachments
                     .iter()
                     .enumerate()
-                    .filter(|(_, a)| a.kind == MediaKind::Image)
+                    .filter(|(_, a)| a.kind.is_picture())
                     .map(|(i, a)| {
                         let key = MediaKey {
                             chat: chat.clone(),
@@ -546,7 +548,11 @@ impl GuiApp {
             // Never more pictures than the thumbnail cache holds: a picture pushed out for room
             // would come back as a wanted one and push another out, for as long as the chat is open.
             .take(pics::THUMBS_KEPT)
-            .filter(|(_, a, from_me)| !from_me && !a.fetch_ref.is_empty())
+            // Our own pictures are not fetched back, our own stickers are: they have no file
+            // here to show once the pending copy is replaced by the sent one.
+            .filter(|(_, a, from_me)| {
+                (!from_me || a.kind == MediaKind::Sticker) && !a.fetch_ref.is_empty()
+            })
             .map(|(key, a, _)| (key, a.clone()))
             .collect();
         let media = &ns.media;
@@ -598,7 +604,7 @@ impl GuiApp {
                 m.attachments
                     .iter()
                     .enumerate()
-                    .filter(|(_, a)| a.kind == MediaKind::Image)
+                    .filter(|(_, a)| a.kind.is_picture())
                     .map(|(i, _)| MediaKey {
                         chat: chat.clone(),
                         msg: m.id.clone(),
@@ -1250,6 +1256,38 @@ mod tests {
         assert_eq!(fetches(&out).len(), 1);
         assert!(!fetches(&out).contains(&first), "never asked twice");
         assert_eq!(a.take_decodes().len(), 1, "the arrived one is decoded");
+    }
+
+    #[test]
+    fn a_sticker_loads_like_a_picture_and_waits_for_a_click_when_downloads_are_off() {
+        let sticker =
+            |id: &str, from_me| msg(id, from_me, vec![att(MediaKind::Sticker, "", 9_000, "r")]);
+        // Someone else's, and your own after it was sent (its pending copy is replaced).
+        let mut a = app();
+        hold(&mut a, vec![sticker("s1", false), sticker("s2", true)]);
+        let got = fetches(&a.media_followups());
+        assert_eq!(got.len(), 2, "{got:?}");
+        // With "Download images" off nothing is fetched by itself ...
+        let mut s = Settings::default();
+        s.whatsapp.download_images = false;
+        let mut a = app_with(s);
+        hold(&mut a, vec![sticker("s1", false)]);
+        assert!(fetches(&a.media_followups()).is_empty());
+        assert!(a.take_decodes().is_empty());
+        // ... and a click loads it, as it loads a photo.
+        let out = a.file_clicked(WA, "s1", 0);
+        assert_eq!(fetches(&out), ["s1"]);
+        // A pending sticker has nothing to fetch.
+        let mut a = app();
+        hold(
+            &mut a,
+            vec![msg(
+                "p",
+                true,
+                vec![att(MediaKind::Sticker, "L", 9_000, "")],
+            )],
+        );
+        assert!(fetches(&a.media_followups()).is_empty());
     }
 
     #[test]

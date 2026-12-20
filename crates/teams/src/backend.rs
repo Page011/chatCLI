@@ -928,6 +928,11 @@ impl Backend {
             } => self.load_older(&chat_id, before_ts, &before_id).await,
             Command::LoadMembers { chat_id } => self.load_members(&chat_id).await,
             Command::Typing { .. } | Command::Recording { .. } => {}
+            Command::SendSticker {
+                chat_id,
+                client_id,
+                path,
+            } => self.send_sticker(chat_id, client_id, path).await,
             // No voice-note type in Teams (`caps.voice_note` is off): the contract's answer.
             cmd @ Command::SendVoice { .. } => {
                 for event in unsupported(NET, &cmd) {
@@ -1204,6 +1209,43 @@ impl Backend {
                     e.message
                 }
             });
+            finish_send(
+                &store, &events, &me, &chat_id, &client_id, &fallback, None, result,
+            );
+        });
+    }
+
+    /// A sticker from the window app's library goes out as a small inline picture.
+    async fn send_sticker(&mut self, chat_id: String, client_id: String, path: PathBuf) {
+        let me = self.me_id.clone().unwrap_or_default();
+        let fallback = "[image]".to_string();
+        let graph = if path.is_file() {
+            self.task_graph().await
+        } else {
+            Err("STICKER REFUSED - file not found".to_string())
+        };
+        let graph = match graph {
+            Ok(g) => g,
+            Err(reason) => {
+                finish_send(
+                    &self.store,
+                    &self.events,
+                    &me,
+                    &chat_id,
+                    &client_id,
+                    &fallback,
+                    None,
+                    Err(reason),
+                );
+                return;
+            }
+        };
+        let (store, events) = (self.store.clone(), self.events.clone());
+        log::info("teams", "sending a sticker as a picture in the background");
+        self.tasks.spawn(async move {
+            let result = transfer::send_sticker(&graph, &chat_id, &path)
+                .await
+                .map_err(|e| e.message);
             finish_send(
                 &store, &events, &me, &chat_id, &client_id, &fallback, None, result,
             );

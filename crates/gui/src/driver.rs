@@ -21,7 +21,7 @@ use slint::{
 use tokio::time::{timeout_at, Instant};
 
 use crate::app::{
-    CardItem, Decode, DecodeJob, GuiApp, InspectJob, KeyLine, MsgAction, OpenJob, Out,
+    CardItem, Decode, DecodeJob, GuiApp, InspectJob, KeyLine, MsgAction, OpenJob, Out, PickerTab,
 };
 use crate::audio::input::{self, Mic, Tone};
 use crate::audio::output::{Device, Factory, Null};
@@ -43,11 +43,11 @@ use crate::room;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FindRow, Look as UiLook, MainWindow, MemberRow,
     MenuRow, MsgRow, NetTab, PanelDocRow, PanelLinkRow, PanelMediaRow, PopupRow, PrefRow,
-    RelayLine, SwitchRow, Theme,
+    RelayLine, StickerRow, SwitchRow, Theme,
 };
 use crate::view::{
     self, BodyCache, ChatItem, DocItem, EmojiItem, FindItem, Kind, LinkItem, Look, MediaLine,
-    MemberItem, MsgItem, PopupLine, SwitchItem, TabView,
+    MemberItem, MsgItem, PopupLine, StickerCell, SwitchItem, TabView,
 };
 use crate::winstate::{self, Change, Drag};
 
@@ -214,6 +214,7 @@ struct Shown {
     switch: Vec<SwitchItem>,
     picker_recent: Vec<EmojiItem>,
     picker_rest: Vec<EmojiItem>,
+    picker_stickers: Vec<StickerCell>,
     menu: Vec<(&'static str, &'static str)>,
     popup: Vec<PopupLine>,
     members: Vec<MemberItem>,
@@ -253,6 +254,7 @@ pub struct Shell {
     switch: Rc<VecModel<SwitchRow>>,
     picker_recent: Rc<VecModel<EmojiRow>>,
     picker_rest: Rc<VecModel<EmojiRow>>,
+    picker_stickers: Rc<VecModel<StickerRow>>,
     menu: Rc<VecModel<MenuRow>>,
     popup: Rc<VecModel<PopupRow>>,
     members: Rc<VecModel<MemberRow>>,
@@ -317,6 +319,7 @@ impl Shell {
             switch: Rc::new(VecModel::default()),
             picker_recent: Rc::new(VecModel::default()),
             picker_rest: Rc::new(VecModel::default()),
+            picker_stickers: Rc::new(VecModel::default()),
             menu: Rc::new(VecModel::default()),
             popup: Rc::new(VecModel::default()),
             members: Rc::new(VecModel::default()),
@@ -354,6 +357,7 @@ impl Shell {
         window.set_switch_rows(ModelRc::from(shell.switch.clone()));
         window.set_picker_recent(ModelRc::from(shell.picker_recent.clone()));
         window.set_picker_rest(ModelRc::from(shell.picker_rest.clone()));
+        window.set_picker_stickers(ModelRc::from(shell.picker_stickers.clone()));
         window.set_menu_rows(ModelRc::from(shell.menu.clone()));
         window.set_popup_rows(ModelRc::from(shell.popup.clone()));
         window.set_members(ModelRc::from(shell.members.clone()));
@@ -444,7 +448,7 @@ impl Shell {
     /// on workers, hands files to their app on one, copies text, deletes clipboard pictures that
     /// are no longer needed. The answers go back to the app.
     fn drain_queues(&self) {
-        let (decodes, inspects, opens, copy, trash, demo, paste_root, audio) = {
+        let (decodes, inspects, opens, copy, trash, demo, paste_root, audio, dirs) = {
             let Ok(mut app) = self.app.try_borrow_mut() else {
                 return;
             };
@@ -457,8 +461,13 @@ impl Shell {
                 app.is_demo(),
                 app.paste_root(),
                 app.take_audio(),
+                app.take_open_dirs(),
             )
         };
+        // The sticker folder opens in the file manager (the demo says it would).
+        if !dirs.is_empty() {
+            spawn_open_dirs(dirs, demo);
+        }
         if !audio.is_empty() {
             let mut slot = self.player.borrow_mut();
             let player = slot.get_or_insert_with(|| Player::spawn(audio_factory(demo)));
@@ -767,6 +776,37 @@ impl Shell {
             if !paths.is_empty() {
                 shell.run(|app| {
                     app.attach_paths(paths);
+                    Vec::new()
+                });
+            }
+        });
+    }
+
+    /// The picker's Add button: the system's file dialog, then each file copied into the sticker
+    /// folder. Without a file dialog the folder is opened to copy into by hand.
+    fn add_stickers(&self) {
+        if !dialog::available() {
+            self.run(|app| {
+                app.stickers_open_folder();
+                Vec::new()
+            });
+            return;
+        }
+        if self.picking.replace(true) {
+            return;
+        }
+        let weak = self.me.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some(win) = shell.window.upgrade() else {
+                shell.picking.set(false);
+                return;
+            };
+            let paths = dialog::pick_files(&win);
+            shell.picking.set(false);
+            if !paths.is_empty() {
+                shell.run(|app| {
+                    app.stickers_add(paths);
                     Vec::new()
                 });
             }
@@ -1217,6 +1257,19 @@ impl Shell {
         on!(on_picker_pick, |s, i| s.run(|app| {
             app.picker_pick(usize::try_from(i).unwrap_or(usize::MAX))
         }));
+        on!(on_picker_tab_set, |s, k| s.run(|app| {
+            app.picker_set_tab(if k.as_str() == "stickers" {
+                PickerTab::Stickers
+            } else {
+                PickerTab::Emoji
+            });
+            Vec::new()
+        }));
+        on!(on_picker_add, |s| s.add_stickers());
+        on!(on_picker_folder, |s| s.run(|app| {
+            app.stickers_open_folder();
+            Vec::new()
+        }));
         on!(on_picker_close, |s| s.run(|app| {
             app.picker_close();
             Vec::new()
@@ -1612,15 +1665,27 @@ impl Shell {
                     p.rest,
                     bind::emoji_row,
                 );
+                bind::sync(
+                    &self.picker_stickers,
+                    &mut shown.picker_stickers,
+                    p.stickers,
+                    |c| bind::sticker_row(c, app.library()),
+                );
                 win.set_picker_heading(p.heading.into());
                 win.set_picker_name(p.name.as_str().into());
+                win.set_picker_tab(p.tab.into());
+                win.set_picker_tabs(p.tabs);
+                win.set_picker_hint(p.hint.into());
+                win.set_picker_empty(p.empty.as_str().into());
                 win.set_picker_open(true);
             }
             None => win.set_picker_open(false),
         }
         match app.popup_view() {
             Some(p) => {
-                bind::sync(&self.popup, &mut shown.popup, p.rows, bind::popup_row);
+                bind::sync(&self.popup, &mut shown.popup, p.rows, |l| {
+                    bind::popup_row(l, app.library())
+                });
                 win.set_popup_title(p.title.into());
                 win.set_popup_open(true);
             }
@@ -1755,6 +1820,38 @@ fn spawn_opens(jobs: Vec<OpenJob>, demo: bool) {
     });
 }
 
+/// Opens folders in the system's file manager, off the window thread.
+fn spawn_open_dirs(dirs: Vec<std::path::PathBuf>, demo: bool) {
+    std::thread::spawn(move || {
+        for dir in dirs {
+            let result = if demo {
+                Ok(())
+            } else {
+                chatcli_core::open::open_folder(&dir)
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.run(|app| {
+                            let n = app.active();
+                            match result {
+                                Err(e) => app.push_notice(n, &e, true),
+                                Ok(()) if demo => app.push_notice(
+                                    n,
+                                    "Demo: a real run opens the sticker folder here.",
+                                    false,
+                                ),
+                                Ok(()) => {}
+                            }
+                            Vec::new()
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
 /// Looks at the chosen files in the order they came and hands each batch of cards to the window
 /// thread. A path on a drive that is not there can take as long as the network does to give up:
 /// only this thread waits.
@@ -1792,6 +1889,7 @@ fn deliver_decoded(app: &mut GuiApp, job: DecodeJob, result: Result<Picture, Str
         Decode::Thumb(key) => app.thumb_ready(job.network, key, result),
         Decode::Cell(key) => app.cell_ready(job.network, key, result),
         Decode::Photo(person) => app.photo_ready(job.network, person, result),
+        Decode::Sticker(key) => app.sticker_thumb_ready(key, result),
     }
 }
 
@@ -1811,6 +1909,12 @@ fn decode_loop(jobs: mpsc::Receiver<DecodeJob>) {
             Decode::Photo(_) => {
                 pics::decode(&job.path, job.max_bytes, pics::AVATAR_PX, pics::AVATAR_PX)
             }
+            Decode::Sticker(_) => pics::decode(
+                &job.path,
+                job.max_bytes,
+                crate::stickers::THUMB_PX,
+                crate::stickers::THUMB_PX,
+            ),
         })
         .unwrap_or_else(|_| {
             log::error("gui", "the picture worker panicked on a file");

@@ -3,7 +3,7 @@
 //! for each scene (the chat, the pane with no chat open, the same chats in the bubble layout, a message selected a few up,
 //! its pictures and files, files waiting in the message box, a file dragged over the window, the
 //! Teams settings, Appearance, Appearance with a custom accent, message colours and a patterned
-//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the switcher, the side panel of a group on each tab (members, media, docs, links), the
+//! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the stickers a WhatsApp chat holds (in both layouts), the `:` list with stickers and the picker's Stickers tab, the switcher, the side panel of a group on each tab (members, media, docs, links), the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
 //! hidden, the open chat at 200% and at 80% zoom, and the bubble layout at 200%), then quits.
@@ -35,14 +35,14 @@ const WA_CHAT: &str = "demo-whatsapp-0";
 const SETTLE: Duration = Duration::from_millis(1_200);
 /// Time for a scene to draw, and for the colours to change.
 const DRAW: Duration = Duration::from_millis(700);
-const GIVE_UP: Duration = Duration::from_secs(120);
+const GIVE_UP: Duration = Duration::from_secs(240);
 /// The search scene types this into the open box, once the panel is up.
 const FIND_QUERY: &str = "page two";
 /// The path scene types this into the open path box.
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 46] = [
+const SCENES: [&str; 50] = [
     "chat",
     "empty",
     "networks-thin",
@@ -77,6 +77,10 @@ const SCENES: [&str; 46] = [
     "panel-links",
     "mention",
     "emoji",
+    "stickers",
+    "bubbles-stickers",
+    "sticker-list",
+    "sticker-picker",
     "find",
     "path",
     "relay-none",
@@ -103,7 +107,11 @@ const ZOOMED: (f32, f32) = (1520.0, 960.0);
 const RELAY_URL: &str = "https://chatcli-relay.example.workers.dev";
 
 /// The scenes that wait for a download first (the demo answers after 0.7 s).
-const SLOW: [&str; 9] = [
+const SLOW: [&str; 13] = [
+    "stickers",
+    "bubbles-stickers",
+    "sticker-list",
+    "sticker-picker",
     "recording",
     "bubbles-recording",
     "audio",
@@ -172,6 +180,7 @@ fn clear(app: &mut GuiApp) {
     app.set_pref("gui.zoom", "100");
     // An empty box, with no list over it.
     app.fill_draft(Network::Teams, "");
+    app.fill_draft(Network::WhatsApp, "");
     app.audio_stop();
     app.audio_set_speed(Network::Teams, 10);
     // A note being recorded stops, and the scenes go back to the Teams tab.
@@ -461,6 +470,36 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             out.extend(app.open_chat(Network::Teams, GROUP));
             out.extend(app.fill_draft(Network::Teams, "Thanks :sm"));
         }
+        // Stickers (WhatsApp only): two received ones, loaded as a click loads them; the list
+        // that `:L` opens, and the picker's Stickers tab. The demo's library has five.
+        "stickers" | "bubbles-stickers" => {
+            app.set_active(Network::WhatsApp);
+            out.extend(app.open_chat(Network::WhatsApp, WA_CHAT));
+            // A sticker an earlier scene showed already is left alone: a click would open it in its
+            // app.
+            for i in 0..2 {
+                let key = MediaKey {
+                    chat: WA_CHAT.to_string(),
+                    msg: format!("{WA_CHAT}-sticker{i}"),
+                    idx: 0,
+                };
+                let item = app.ns(Network::WhatsApp).media.get(&key);
+                if item.is_none_or(|m| m.view == View::Hidden) {
+                    out.extend(app.file_clicked(Network::WhatsApp, &key.msg, 0));
+                }
+            }
+        }
+        "sticker-list" => {
+            app.set_active(Network::WhatsApp);
+            out.extend(app.open_chat(Network::WhatsApp, WA_CHAT));
+            out.extend(app.fill_draft(Network::WhatsApp, "Thanks :o"));
+        }
+        "sticker-picker" => {
+            app.set_active(Network::WhatsApp);
+            out.extend(app.open_chat(Network::WhatsApp, WA_CHAT));
+            app.compose_emoji(Network::WhatsApp);
+            app.picker_set_tab(crate::app::PickerTab::Stickers);
+        }
         // The query is typed into the box by `start`, as a person would, so the box shows it.
         "find" => app.find_open(),
         _ => {}
@@ -497,18 +536,14 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
         let theme = win.global::<Theme>();
         match step.get() {
             Step::SignIn => {
-                // WhatsApp too: the recording scenes need its voice notes.
                 shell.sign_in(Network::Teams);
+                // WhatsApp too: the sticker and recording scenes are WhatsApp chats.
                 shell.sign_in(Network::WhatsApp);
                 next(Step::WaitChats);
             }
             Step::WaitChats => {
-                let app = shell.app();
-                let ready = !app.ns(Network::Teams).data.chats.is_empty()
-                    && app.ns(Network::WhatsApp).data.caps.voice_note
-                    && !app.ns(Network::WhatsApp).data.chats.is_empty();
-                drop(app);
-                if ready {
+                let signed_in = |n| !shell.app().ns(n).data.chats.is_empty();
+                if signed_in(Network::Teams) && signed_in(Network::WhatsApp) {
                     shell.pick_chat(CHAT);
                     next(Step::WaitMessages);
                 }

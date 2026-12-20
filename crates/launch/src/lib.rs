@@ -219,7 +219,14 @@ impl Session {
         std::fs::write(&copy, demo_settings_text(tour, real))
             .map_err(|e| format!("cannot write {}: {e}", copy.display()))?;
         let report = settings::load_from(&copy);
-        let settings = Arc::new(report.settings.clone());
+        let mut shown = report.settings.clone();
+        // The demo's sticker library is its own: a few made-up pictures in the temp folder, never
+        // the folder the user's own settings name.
+        shown.gui.sticker_dir = String::new();
+        if let Err(e) = chatcli_client::demo::write_demo_stickers(&dir.join("stickers")) {
+            log::error("app", &format!("demo stickers not written: {e}"));
+        }
+        let settings = Arc::new(shown);
         let cache = MediaCache::open(&dir.join("media"), &settings.media)?;
         let store = Store::open_in_memory()?;
         let (events, commands) = chatcli_client::demo::spawn(store.clone(), cache.clone());

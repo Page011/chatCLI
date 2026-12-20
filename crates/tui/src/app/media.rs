@@ -353,7 +353,7 @@ impl App {
             .iter()
             .enumerate()
             .skip(from)
-            .find(|(_, a)| !image || a.kind == MediaKind::Image)
+            .find(|(_, a)| !image || a.kind.is_picture())
         {
             Some((i, a)) => Ok((chat, m.id.clone(), i as u32, a.clone())),
             None if m.attachments.is_empty() => Err("No attachment in this message.".to_string()),
@@ -553,7 +553,7 @@ impl App {
                 m.attachments
                     .iter()
                     .enumerate()
-                    .filter(|(_, a)| a.kind == MediaKind::Image && !a.fetch_ref.is_empty())
+                    .filter(|(_, a)| a.kind.is_picture() && !a.fetch_ref.is_empty())
                     .map(|(i, a)| {
                         let key = MediaKey {
                             chat: chat.clone(),
@@ -2209,6 +2209,23 @@ mod tests {
         // ... nor by the next incoming message.
         let out = app.handle_event(Event::Message(wa_message("p4", 5000, vec![])));
         assert!(fetched(&out).is_empty());
+    }
+
+    #[test]
+    fn a_received_sticker_is_fetched_like_a_picture() {
+        let sticker = |size: u64| Attachment {
+            size: Some(size),
+            ..attachment(MediaKind::Sticker, "")
+        };
+        let mut app = wa_closed(
+            &Settings::default(),
+            Capabilities::all(),
+            vec![wa_message("s1", 1000, vec![sticker(8_000)])],
+        );
+        let out = press(&mut app, KeyCode::Enter);
+        assert_eq!(fetched(&out), ["s1"]);
+        let out = app.handle_event(Event::Message(wa_message("s2", 3000, vec![sticker(8_000)])));
+        assert_eq!(fetched(&out), ["s2"]);
     }
 
     #[test]

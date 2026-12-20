@@ -85,21 +85,41 @@ impl GuiApp {
         }
         let text = self.ns(n).draft().to_string();
         let before = &text[..edge(&text, self.box_cursor)];
-        if let Some(query) = emoji::shortcode_query(before) {
+        // One character after the colon asks for stickers (`:L`), two also for emoji.
+        if let Some(query) = emoji::colon_query(before, 1) {
             let query = query.to_string();
             if self.same_popup(Kind::Emoji, &query) {
                 return Vec::new();
             }
-            let items = compose::emoji_items(&query);
-            self.popup = (!items.is_empty()).then(|| Popup {
-                kind: Kind::Emoji,
-                items,
-                sel: 0,
-                // The colon plus what was typed after it: all ASCII.
-                replace: 1 + query.len(),
-                query,
-            });
-            return Vec::new();
+            self.library.refresh();
+            let stickers: Vec<_> = self
+                .library
+                .matching(&query, crate::stickers::SUGGESTIONS)
+                .into_iter()
+                .cloned()
+                .collect();
+            self.queue_sticker_thumbs(&stickers);
+            // Sticker rows first, then the emoji.
+            let mut items: Vec<_> = stickers.iter().map(compose::sticker_item).collect();
+            if query.chars().count() >= 2 {
+                items.extend(compose::emoji_items(&query));
+            }
+            if !items.is_empty() {
+                self.popup = Some(Popup {
+                    kind: Kind::Emoji,
+                    items,
+                    sel: 0,
+                    // The colon plus what was typed after it: all ASCII.
+                    replace: 1 + query.len(),
+                    query,
+                });
+                return Vec::new();
+            }
+            // Nothing for a single character: the `@name` rule below still applies.
+            if query.chars().count() >= 2 {
+                self.popup = None;
+                return Vec::new();
+            }
         }
         self.refresh_mention(n, before)
     }
@@ -178,6 +198,12 @@ impl GuiApp {
         let text = self.ns(n).draft().to_string();
         let (new, cursor) =
             compose::replace_before(&text, self.box_cursor, p.replace, &item.insert);
+        // A sticker goes at once, and the typed `:name` leaves the box.
+        if let Some(sticker) = &item.sticker {
+            self.draft_set(n, new, cursor);
+            self.focus_epoch += 1;
+            return self.send_sticker(n, sticker);
+        }
         match item.person {
             Some(person) => self
                 .ns_mut(n)
@@ -226,8 +252,13 @@ impl GuiApp {
 
     pub fn popup_view(&self) -> Option<PopupView> {
         let p = self.popup.as_ref()?;
+        let with_stickers = p.items.iter().any(|i| i.sticker.is_some());
         Some(PopupView {
-            title: p.kind.title(),
+            title: if with_stickers {
+                "Stickers and emoji"
+            } else {
+                p.kind.title()
+            },
             rows: p
                 .items
                 .iter()
@@ -237,6 +268,11 @@ impl GuiApp {
                     detail: item.detail.clone(),
                     index: i as i32,
                     selected: i == p.sel,
+                    sticker: item.sticker.as_ref().map(|s| s.key.clone()),
+                    has_thumb: item
+                        .sticker
+                        .as_ref()
+                        .is_some_and(|s| self.library.thumb(&s.key).is_some()),
                 })
                 .collect(),
         })

@@ -8,6 +8,7 @@ use chatcli_core::model::{ChatMessage, Command, MessageState, Network, QuotedRef
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::chatlist::{ChatMenu, MenuRows};
+use super::stickers::{PickerTab, STICKER_COLS};
 use super::{media, too_long, GuiApp, Out, Prompt};
 use crate::emoji::{self, Pick};
 use crate::markup;
@@ -66,6 +67,8 @@ pub(super) struct Picker {
     pub query: String,
     /// Index into the items the query gives.
     pub sel: usize,
+    /// The tab shown: only the picker of the message box has more than the emoji.
+    pub tab: PickerTab,
 }
 
 /// A message the selection may stop on: one the network has confirmed and nobody deleted.
@@ -534,7 +537,7 @@ impl GuiApp {
         }
     }
 
-    fn open_picker(&mut self, n: Network, chat_id: &str, message_id: Option<&str>) {
+    pub(super) fn open_picker(&mut self, n: Network, chat_id: &str, message_id: Option<&str>) {
         self.menu = None;
         self.popup = None;
         self.picker = Some(Picker {
@@ -543,6 +546,7 @@ impl GuiApp {
             message_id: message_id.map(str::to_string),
             query: String::new(),
             sel: 0,
+            tab: PickerTab::Emoji,
         });
     }
 
@@ -581,12 +585,24 @@ impl GuiApp {
             p.query = text.to_string();
             p.sel = 0;
         }
+        if self.picker_tab() == PickerTab::Stickers {
+            let shown = self.picker_stickers();
+            self.queue_sticker_thumbs(&shown);
+        }
+    }
+
+    /// How many cells the open tab shows, and how many it has to a row.
+    fn picker_grid(&self) -> (usize, usize) {
+        match self.picker_tab() {
+            PickerTab::Emoji => (self.picker_items().len(), PICKER_COLS),
+            PickerTab::Stickers => (self.picker_stickers().len(), STICKER_COLS),
+        }
     }
 
     /// An arrow key in the picker, on a grid `PICKER_COLS` wide. Left and right wrap across
     /// rows; up and down stop at the edges.
     pub fn picker_step(&mut self, dx: isize, dy: isize) {
-        let len = self.picker_items().len();
+        let (len, cols) = self.picker_grid();
         let Some(p) = self.picker.as_mut() else {
             return;
         };
@@ -596,7 +612,7 @@ impl GuiApp {
         }
         let last = (len - 1) as isize;
         let cur = p.sel.min(len - 1) as isize;
-        let mut sel = cur + dx + dy * PICKER_COLS as isize;
+        let mut sel = cur + dx + dy * cols as isize;
         if dy != 0 && (sel < 0 || sel > last) {
             sel = cur;
         }
@@ -612,10 +628,17 @@ impl GuiApp {
     /// Enter, or a click on cell `index`: reacts with that emoji and closes the picker.
     pub fn picker_pick(&mut self, index: usize) -> Out {
         let items = self.picker_items();
+        let stickers = self.picker_stickers();
         let Some(p) = self.picker.take() else {
             return Vec::new();
         };
         self.focus_epoch += 1;
+        if p.tab == PickerTab::Stickers {
+            return match stickers.get(index) {
+                Some(s) => self.send_sticker(p.network, s),
+                None => Vec::new(),
+            };
+        }
         let Some(pick) = items.get(index) else {
             return Vec::new();
         };
@@ -631,6 +654,24 @@ impl GuiApp {
     /// The picker as the window draws it: the recents, then the common set or the matches.
     pub fn picker_view(&self) -> Option<PickerView> {
         let p = self.picker.as_ref()?;
+        let tabs = p.message_id.is_none();
+        if p.tab == PickerTab::Stickers {
+            let sel = p.sel.min(self.picker_stickers().len().saturating_sub(1));
+            let (stickers, empty) = self.sticker_cells(sel);
+            return Some(PickerView {
+                recent: Vec::new(),
+                rest: Vec::new(),
+                heading: "",
+                name: stickers
+                    .get(sel)
+                    .map_or_else(String::new, |s| format!(":{}", s.name)),
+                tab: p.tab.word(),
+                tabs,
+                stickers,
+                hint: "send",
+                empty,
+            });
+        }
         let items = emoji::items(&self.recents, &p.query);
         let sel = p.sel.min(items.len().saturating_sub(1));
         let cell = |i: usize, pick: &Pick| EmojiItem {
@@ -657,6 +698,11 @@ impl GuiApp {
                 "Results"
             },
             name: items.get(sel).map_or(String::new(), |p| p.name.clone()),
+            tab: p.tab.word(),
+            tabs,
+            stickers: Vec::new(),
+            hint: if tabs { "insert" } else { "react" },
+            empty: String::new(),
         })
     }
 

@@ -298,14 +298,36 @@ pub struct EmojiItem {
     pub selected: bool,
 }
 
+/// One cell of the picker's Stickers tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickerCell {
+    pub name: String,
+    /// What the small picture is kept under.
+    pub key: String,
+    pub index: i32,
+    pub selected: bool,
+    /// The small picture is loaded.
+    pub has_thumb: bool,
+}
+
 /// The reaction picker as drawn: the recents, then the rest (the common set or the matches).
+/// Opened from the message box it has two tabs, and the Stickers tab lists the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerView {
     pub recent: Vec<EmojiItem>,
     pub rest: Vec<EmojiItem>,
     pub heading: &'static str,
-    /// The name of the chosen emoji.
+    /// The name of the chosen emoji or sticker.
     pub name: String,
+    /// "emoji" or "stickers".
+    pub tab: &'static str,
+    /// The Emoji and Stickers tabs show (the picker is for the message box, not a reaction).
+    pub tabs: bool,
+    pub stickers: Vec<StickerCell>,
+    /// What Enter does: "react", "insert" or "send".
+    pub hint: &'static str,
+    /// The words for an empty Stickers tab.
+    pub empty: String,
 }
 
 /// One line of the `@name` or `:shortcode` list above the message box.
@@ -315,6 +337,9 @@ pub struct PopupLine {
     pub detail: String,
     pub index: i32,
     pub selected: bool,
+    /// A sticker: the key its small picture is kept under.
+    pub sticker: Option<String>,
+    pub has_thumb: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -480,6 +505,8 @@ pub struct FileView {
     pub browser: bool,
     /// An audio file or voice note: the card has a play button and a seek bar.
     pub audio: Option<AudioView>,
+    /// A sticker: drawn small, with no frame.
+    pub sticker: bool,
 }
 
 /// The player part of an audio card.
@@ -529,7 +556,7 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
         idx: u32::try_from(idx).unwrap_or(u32::MAX),
     };
     let item = look.media.get(&key);
-    let picture = a.kind == MediaKind::Image && look.inline;
+    let picture = a.kind.is_picture() && look.inline;
     let downloadable = !a.fetch_ref.is_empty() || a.open_url.is_some();
     let thumb = look
         .media
@@ -588,13 +615,19 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
     };
     FileView {
         name,
-        meta: markup::file_meta(a),
+        // A sticker has no type to name: only its size.
+        meta: if a.kind == MediaKind::Sticker {
+            a.size.map(markup::human_size).unwrap_or_default()
+        } else {
+            markup::file_meta(a)
+        },
         picture,
         state,
         note,
         thumb,
         browser,
         audio,
+        sticker: a.kind == MediaKind::Sticker,
     }
 }
 
@@ -688,6 +721,8 @@ pub struct MsgItem {
     pub photo: bool,
     /// Arrived a moment ago (live, or sent by you): the row fades in. Set by the shell.
     pub fresh: bool,
+    /// A sticker on its own: drawn with no bubble and its time under it.
+    pub sticker: bool,
 }
 
 fn row(kind: Kind, label: &str) -> MsgItem {
@@ -871,6 +906,11 @@ fn message_item(
         person: m.sender_id.clone(),
         photo: !m.sender_id.is_empty() && look.media.photos.get(&m.sender_id).is_some(),
         fresh: false,
+        // Only a sticker with nothing around it loses its bubble: a quote or a caption keeps it.
+        sticker: !deleted
+            && m.reply_to.is_none()
+            && text.trim().is_empty()
+            && matches!(m.attachments.as_slice(), [a] if a.kind == MediaKind::Sticker),
     }
 }
 
@@ -1668,6 +1708,92 @@ mod tests {
             h,
             px: slint::SharedPixelBuffer::new(w, h),
         }
+    }
+
+    #[test]
+    fn a_sticker_is_a_picture_without_a_frame_and_its_placeholder_says_so() {
+        let sticker = Attachment {
+            kind: MediaKind::Sticker,
+            name: None,
+            mime: Some("image/webp".into()),
+            size: Some(9_000),
+            fetch_ref: chatcli_core::model::FetchRef::new("r"),
+            open_url: None,
+        };
+        let mut media = NetMedia::default();
+        // Not loaded yet: the placeholder card, named for what it is.
+        let v = card(&sticker, &media, true);
+        assert_eq!(
+            (v.picture, v.sticker, v.state, v.name.as_str()),
+            (true, true, "idle", "Sticker")
+        );
+        assert_eq!(
+            (v.note.as_str(), v.meta.as_str()),
+            ("Click to load", "9 KB")
+        );
+        // Pictures switched off in the settings: still a card that names a sticker.
+        let v = card(&sticker, &media, false);
+        assert_eq!(
+            (v.picture, v.sticker, v.name.as_str()),
+            (false, true, "Sticker")
+        );
+        // Loaded: the picture, with its decoded size.
+        let k = key();
+        media.entry(k.clone()).fetch = Fetch::Ready("x.webp".into());
+        media.entry(k.clone()).view = View::Shown;
+        media.thumbs.insert(k, picture(280, 280));
+        let v = card(&sticker, &media, true);
+        assert_eq!((v.state, v.sticker), ("thumb", true));
+        assert_eq!(v.thumb.map(|t| (t.1, t.2)), Some((280, 280)));
+        // A photo is not a sticker.
+        let photo = att(MediaKind::Image, "p.png", "r");
+        assert!(!card(&photo, &NetMedia::default(), true).sticker);
+    }
+
+    #[test]
+    fn a_lone_sticker_has_no_bubble_but_a_quote_or_a_caption_keeps_it() {
+        let sticker = Attachment {
+            kind: MediaKind::Sticker,
+            name: None,
+            mime: None,
+            size: Some(9_000),
+            fetch_ref: chatcli_core::model::FetchRef::new("r"),
+            open_url: None,
+        };
+        let mut d = data();
+        d.chats = vec![chat("c", 1)];
+        let mut plain = msg("s1", "Alex", T0 + 1);
+        plain.text = "[sticker]".into();
+        plain.attachments = vec![sticker.clone()];
+        let mut quoting = plain.clone();
+        quoting.id = "s2".into();
+        quoting.reply_to = Some(chatcli_core::model::QuotedRef {
+            id: "x".into(),
+            sender: "Sam".into(),
+            sender_id: String::new(),
+            preview: "hi".into(),
+        });
+        let mut caption = plain.clone();
+        caption.id = "s3".into();
+        caption.text = "[sticker] look at this".into();
+        let mut photo = plain.clone();
+        photo.id = "s4".into();
+        photo.attachments[0].kind = MediaKind::Image;
+        photo.text = "[image]".into();
+        d.messages
+            .insert("c".into(), vec![plain, quoting, caption, photo]);
+        let rows = rows_with(&d, None, &NetMedia::default());
+        let flags: Vec<bool> = rows
+            .iter()
+            .filter(|r| r.kind == Kind::Msg)
+            .map(|r| r.sticker)
+            .collect();
+        assert_eq!(flags, [true, false, false, false]);
+        let first = rows.iter().find(|r| r.id == "s1").unwrap();
+        assert!(
+            first.body.is_none(),
+            "no text of its own: the marker is dropped"
+        );
     }
 
     #[test]

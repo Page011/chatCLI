@@ -3634,6 +3634,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sticker_attachment_round_trips_and_rows_stored_before_read_as_they_did() {
+        let s = Store::open_in_memory().unwrap();
+        let t = Network::Teams;
+        let mut m = msg("c", "m1", 1_000, MessageState::Sent);
+        m.attachments = vec![
+            file_of(MediaKind::Sticker, "s.webp"),
+            file_of(MediaKind::Image, "a.png"),
+            file_of(MediaKind::Document, "c.pdf"),
+        ];
+        s.upsert_messages(&[m]).unwrap();
+        // A row written by a build that did not know the kind has some other key.
+        s.lock()
+            .unwrap()
+            .execute(
+                "UPDATE attachments SET kind = 'hologram' WHERE name = 'c.pdf'",
+                [],
+            )
+            .unwrap();
+        let got = s.message(t, "c", "m1").unwrap().unwrap();
+        let kinds: Vec<MediaKind> = got.attachments.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [MediaKind::Sticker, MediaKind::Image, MediaKind::Other]
+        );
+        // The stored key is the plain word, and a sticker is neither a picture nor a file of
+        // the side panel's lists.
+        let stored: String = s
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT kind FROM attachments WHERE name = 's.webp'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "sticker");
+        let pics = [MediaKind::Image, MediaKind::Video];
+        assert_eq!(s.count_files(t, "c", &pics).unwrap(), 1);
+    }
+
+    #[test]
     fn a_deleted_or_unsent_message_has_no_files_or_links() {
         let s = files_store();
         let t = Network::Teams;

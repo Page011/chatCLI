@@ -75,6 +75,14 @@ pub fn open_file(path: &Path) -> Result<()> {
     })
 }
 
+/// Opens a folder in the system's file manager. A path that is not a folder is refused.
+pub fn open_folder(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        return Err("FOLDER NOT FOUND".to_string());
+    }
+    opener::open(path).map_err(|e| format!("Could not open the folder ({e})."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -263,6 +263,7 @@ pub fn make_thumb(path: &Path, depth: Depth, max_bytes: u64) -> Result<Thumb, St
 pub fn kind_label(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Image => "image",
+        MediaKind::Sticker => "sticker",
         MediaKind::Video => "video",
         MediaKind::Audio => "audio",
         MediaKind::Document | MediaKind::Other => "file",

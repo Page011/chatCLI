@@ -127,6 +127,11 @@ pub fn context_of(base: &wa::Message) -> Option<&wa::ContextInfo> {
                 .as_option()
                 .and_then(|m| m.context_info.as_option())
         })
+        .or_else(|| {
+            base.sticker_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
 }
 
 pub fn mentioned_jids(ctx: &wa::ContextInfo) -> Vec<String> {
@@ -191,6 +196,26 @@ pub fn attachments(base: &wa::Message) -> Vec<Attachment> {
     if let Some(m) = base.image_message.as_option() {
         out.push(attachment(
             MediaKind::Image,
+            None,
+            m.mimetype.as_deref(),
+            m.file_length,
+            Keys {
+                path: m.direct_path.as_deref(),
+                key: m.media_key.as_deref(),
+                enc: m.file_enc_sha256.as_deref(),
+                sha: m.file_sha256.as_deref(),
+            },
+        ));
+    }
+    // An animated sticker is a WebP too: the window shows its first frame. A Lottie sticker has
+    // no picture to show and keeps only its text marker.
+    if let Some(m) = base
+        .sticker_message
+        .as_option()
+        .filter(|m| m.is_lottie != Some(true))
+    {
+        out.push(attachment(
+            MediaKind::Sticker,
             None,
             m.mimetype.as_deref(),
             m.file_length,
@@ -538,6 +563,27 @@ pub fn document_message(up: &Uploaded, name: &str, mime: &str, caption: &str) ->
     }
 }
 
+/// A sticker: the picture the library made, as WhatsApp wants it (a 512 x 512 WebP).
+pub fn sticker_message(up: &Uploaded, mime: &str, width: u32, height: u32) -> wa::Message {
+    wa::Message {
+        sticker_message: MessageField::some(wa::message::StickerMessage {
+            url: Some(up.url.clone()),
+            mimetype: Some(mime.to_string()),
+            file_sha256: Some(up.file_sha256.to_vec()),
+            file_length: Some(up.file_length),
+            height: Some(height),
+            width: Some(width),
+            media_key: Some(up.media_key.to_vec()),
+            file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
+            direct_path: Some(up.direct_path.clone()),
+            media_key_timestamp: Some(up.media_key_timestamp),
+            is_animated: Some(false),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 /// What a voice note goes out as: Opus in an OGG container.
 pub const VOICE_MIME: &str = "audio/ogg; codecs=opus";
 
@@ -591,6 +637,7 @@ pub fn sent_attachment(
 pub fn media_marker(kind: MediaKind, name: &str, caption: &str) -> String {
     let marker = match kind {
         MediaKind::Image => "[image]".to_string(),
+        MediaKind::Sticker => "[sticker]".to_string(),
         _ if name.is_empty() => "[document]".to_string(),
         _ => format!("[document: {name}]"),
     };
@@ -798,12 +845,52 @@ mod tests {
         assert_eq!(a.len(), 1);
         assert!(a[0].fetch_ref.is_empty());
         assert!(attachments(&wa::Message::default()).is_empty());
-        // Stickers and the like carry no attachment: their text marker is enough.
+        // A Lottie sticker has no picture to show: its text marker is enough.
+        let lottie = wa::Message {
+            sticker_message: MessageField::some(wa::message::StickerMessage {
+                is_lottie: Some(true),
+                direct_path: Some("/v/l".into()),
+                media_key: Some(vec![3; 32]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(attachments(&lottie).is_empty());
+    }
+
+    #[test]
+    fn a_received_sticker_gets_a_sticker_attachment_that_can_be_fetched() {
         let sticker = wa::Message {
+            sticker_message: MessageField::some(wa::message::StickerMessage {
+                mimetype: Some("image/webp".into()),
+                file_length: Some(8_000),
+                direct_path: Some("/v/s".into()),
+                media_key: Some(vec![5; 32]),
+                file_enc_sha256: Some(vec![6; 32]),
+                file_sha256: Some(vec![7; 32]),
+                is_animated: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let a = attachments(&sticker);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, MediaKind::Sticker);
+        assert_eq!(a[0].mime.as_deref(), Some("image/webp"));
+        assert_eq!(a[0].size, Some(8_000));
+        let fetch = parse_fetch_ref(&a[0].fetch_ref).expect("a ref that downloads");
+        assert_eq!(fetch.kind, MediaKind::Sticker);
+        assert_eq!(fetch.direct_path, "/v/s");
+        // The text of the message is still the marker, so the pane has something to show.
+        assert_eq!(content(&sticker), Content::Text("[sticker]".into()));
+        // One with no download details still gets its entry, with an empty ref.
+        let bare = wa::Message {
             sticker_message: MessageField::some(Default::default()),
             ..Default::default()
         };
-        assert!(attachments(&sticker).is_empty());
+        let b = attachments(&bare);
+        assert_eq!((b.len(), b[0].kind), (1, MediaKind::Sticker));
+        assert!(b[0].fetch_ref.is_empty());
     }
 
     #[test]

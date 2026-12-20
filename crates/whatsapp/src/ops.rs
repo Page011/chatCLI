@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use chatcli_core::limits;
 use chatcli_core::media::{kind_for_path, prepare_image, safe_extension, AvatarLookup};
 use chatcli_core::model::{MediaKind, MUTE_FOREVER};
+use chatcli_core::sticker;
 use chatcli_core::store::REACTOR_ME;
 use sha2::{Digest, Sha256};
 use whatsapp_rust::wacore::types::events::ChatPresenceUpdate;
@@ -804,6 +805,34 @@ impl Backend {
         });
     }
 
+    /// Sends a picture from the window app's sticker library as a sticker. The file is made
+    /// into a 512 x 512 WebP under 100 KB on a worker thread; one that cannot be made a valid
+    /// sticker is refused and nothing goes to the network.
+    pub(super) fn send_sticker(&mut self, chat_id: String, client_id: String, path: PathBuf) {
+        let draft = self.draft(&chat_id, &client_id, STICKER_MARKER);
+        let Some(wa) = self.wa() else {
+            return self.send_failed(draft, NOT_CONNECTED.into());
+        };
+        let Ok(jid) = chat_id.parse::<Jid>() else {
+            return self.send_failed(draft, NO_ADDRESS.into());
+        };
+        // Only that it is a file: the picture is checked, and sized, by `prepare_whatsapp`.
+        if let Err(error) = check_file(&path, MediaKind::Image, 0) {
+            return self.send_failed(draft, error);
+        }
+        let events = self.events.clone();
+        let tx = self.tx.clone();
+        self.tasks.spawn(async move {
+            let (draft, result) = sticker_job(wa, events, jid, path, draft).await;
+            let _ = tx.send(Msg::Sent(Box::new(Sent {
+                chat_id: draft.chat_id.clone(),
+                client_id,
+                draft,
+                result,
+            })));
+        });
+    }
+
     // -- older history from the phone -------------------------------------------------------
 
     fn older_failed(&self, chat_id: String, error: String) {
@@ -1036,8 +1065,12 @@ impl Backend {
             }
             self.typing_sent.insert(chat_id.clone(), (now, on));
             self.typing_open.insert(chat_id);
-        } else if !self.typing_open.remove(&chat_id) {
-            return;
+        } else {
+            if !self.typing_open.remove(&chat_id) {
+                return;
+            }
+            // "Paused" ends the state: the next composing or recording is new, not a repeat.
+            self.typing_sent.remove(&chat_id);
         }
         let sent = if on == Some(true) {
             tokio::time::timeout(TYPING_TIMEOUT, wa.recording(jid)).await
@@ -1646,6 +1679,46 @@ pub(super) async fn media_job(
             kind,
             shown_name.as_deref(),
             &mime,
+            &up,
+        )];
+        within(NETWORK_TIMEOUT, wa.send(jid, message)).await
+    }
+    .await;
+    (draft, result)
+}
+
+/// The text a sticker has in the chat: the one an incoming sticker gets.
+const STICKER_MARKER: &str = "[sticker]";
+
+/// Makes, uploads and sends one sticker. Returns the message as it will be stored and the
+/// network id, or the reason it was refused or failed.
+pub(super) async fn sticker_job(
+    wa: Arc<dyn Wa>,
+    events: EventTx,
+    jid: Jid,
+    path: PathBuf,
+    mut draft: ChatMessage,
+) -> (ChatMessage, Result<String, String>) {
+    let result = async {
+        let image = tokio::task::spawn_blocking(move || sticker::prepare_whatsapp(&path))
+            .await
+            .map_err(|e| format!("Preparing the sticker failed ({e})."))??;
+        let progress = progress_to(events.clone(), draft.chat_id.clone(), draft.id.clone());
+        let input = UploadInput::Bytes(image.bytes);
+        let up = match tokio::time::timeout(
+            TRANSFER_TIMEOUT,
+            wa.upload(input, MediaKind::Sticker, progress),
+        )
+        .await
+        {
+            Ok(r) => r?,
+            Err(_) => return Err("The upload took too long. Try again.".to_string()),
+        };
+        let message = rich::sticker_message(&up, image.mime, image.width, image.height);
+        draft.attachments = vec![rich::sent_attachment(
+            MediaKind::Sticker,
+            None,
+            image.mime,
             &up,
         )];
         within(NETWORK_TIMEOUT, wa.send(jid, message)).await

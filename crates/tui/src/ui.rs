@@ -668,11 +668,8 @@ fn select_items(app: &App) -> Vec<HintItem> {
     let can_open = ns.data.caps.fetch_media
         || ns.data.caps.fetch_files
         || atts.iter().any(|a| a.open_url.is_some());
-    let can_view = ns.data.caps.fetch_media
-        && app.inline_images()
-        && atts
-            .iter()
-            .any(|a| a.kind == chatcli_core::model::MediaKind::Image);
+    let can_view =
+        ns.data.caps.fetch_media && app.inline_images() && atts.iter().any(|a| a.kind.is_picture());
     let head: [(&[Action], &str, bool); 4] = [
         (&[Up, Down], "move", true),
         (&[Reply], "reply", ns.data.caps.reply),
@@ -1488,6 +1485,10 @@ const CHIP_NAME_MAX: usize = 30;
 
 /// `[image sunset.png 240 KB]`: what the attachment is, never its content.
 fn chip_label(a: &chatcli_core::model::Attachment) -> String {
+    // A sticker has no name and its size says nothing: just the word.
+    if a.kind == chatcli_core::model::MediaKind::Sticker {
+        return "[sticker]".to_string();
+    }
     let mut parts = vec![kind_label(a.kind).to_string()];
     if let Some(name) = a.name.as_deref().filter(|n| !n.trim().is_empty()) {
         parts.push(truncate(name, CHIP_NAME_MAX));
@@ -3317,6 +3318,22 @@ fn draw_search(f: &mut Frame, app: &App, body: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sticker_chip_is_just_the_word() {
+        use chatcli_core::model::{Attachment, FetchRef, MediaKind};
+        let mut a = Attachment {
+            kind: MediaKind::Sticker,
+            name: None,
+            mime: Some("image/webp".into()),
+            size: Some(8_000),
+            fetch_ref: FetchRef::default(),
+            open_url: None,
+        };
+        assert_eq!(chip_label(&a), "[sticker]");
+        a.kind = MediaKind::Image;
+        assert_eq!(chip_label(&a), "[image 8 KB]");
+    }
 
     #[test]
     fn initials_and_avatars() {

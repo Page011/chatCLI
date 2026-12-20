@@ -202,6 +202,7 @@ impl Wa for RealWa {
             MediaKind::Image => MediaType::Image,
             MediaKind::Video => MediaType::Video,
             MediaKind::Audio => MediaType::Audio,
+            MediaKind::Sticker => MediaType::Sticker,
             MediaKind::Document | MediaKind::Other => MediaType::Document,
         };
         // Encrypting reads the whole file: off the async threads. The ciphertext is held in memory
@@ -261,6 +262,7 @@ impl Wa for RealWa {
             MediaKind::Image => MediaType::Image,
             MediaKind::Video => MediaType::Video,
             MediaKind::Audio => MediaType::Audio,
+            MediaKind::Sticker => MediaType::Sticker,
             MediaKind::Document | MediaKind::Other => MediaType::Document,
         };
         let params = DownloadParams {

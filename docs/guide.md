@@ -561,6 +561,24 @@ side_panel_width = 360      # 240 to 560, in pixels at zoom 100. Default 300
 side_panel_open = true      # the panel is shown. Default false
 ```
 
+### Window app stickers
+
+On WhatsApp a sticker someone sends shows in the window app (`chatcli-gui`) as a picture with no bubble, its time under it, in the list layout and in the bubbles, and grows and shrinks with the zoom. It downloads like any other picture, under the same `[whatsapp] download_images` setting: with that off it shows a card that says `Sticker`, and a click loads it. An animated sticker shows its first frame. A screen reader hears "Sticker" and who sent it (or its name). The terminal app draws a received sticker as a picture where the terminal shows pictures, and as `[sticker]` elsewhere; it cannot send one.
+
+**Your own stickers** are the pictures in one folder: `stickers`, next to `settings.toml` (see `chatcli settings path`), or the folder `[gui] sticker_dir` names (a relative path is read from the folder of `settings.toml`). Each PNG, JPEG, WebP or GIF (the first frame) in it is one sticker, and its file name without the ending is its short name: `L.png` is `:L`. Two files with one name list once.
+
+- **`:name`:** type `:` and a letter in the message box and the stickers whose name starts with it, then those that contain it, are listed above the emoji (two letters also list emoji, as before). Up and Down choose, **Enter** (or a click) sends the sticker at once and removes what you typed; Esc closes the list. `10:30` and `https://` never open it.
+- **The picker:** the emoji button (or Ctrl+E) opens a picker with **Emoji** and **Stickers** tabs (Tab switches). Stickers is a grid of the library with a search box; Enter or a click sends the chosen one. **Add** copies pictures you choose into the folder (it never writes over a file, a number is added), and **Open folder** opens it in the file manager. An empty library says how to fill it. The picker over a message is for reactions and has no tabs.
+- **WhatsApp:** the picture is made into a 512 x 512 WebP with its shape kept and transparent padding, and sent as a sticker (a phone shows it as one, not as a photo). It must be at most 100 KB: a larger result is shrunk until it fits, and one that cannot be made a valid sticker (not a picture, or too detailed even at the smallest size) sends nothing and shows `STICKER REFUSED - <why>`. WebP is written lossless, so a photo makes a larger sticker than a drawing; flat artwork works best. Phones enforce the sticker limits, not the server: check a new kind of picture on a phone.
+- **Teams:** Teams has no stickers, so the picture goes inline like a pasted picture, at most 160 px on its long side.
+- **Not built:** playing animated stickers, sending animated GIFs, sticker packs from WhatsApp's store, and syncing your phone's favourite stickers.
+- **Demo:** `chatcli-gui --demo` has two received stickers in the first WhatsApp chat and a library of five (`L`, `ok`, `hmm`, `party`, `wow`) in its own temporary folder, so `:L`, the picker and a send can all be tried with no account.
+
+```toml
+[gui]
+sticker_dir = "C:\\Users\\you\\Pictures\\stickers"   # default: a "stickers" folder next to settings.toml
+```
+
 ### Window app audio
 
 Voice notes and audio files (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV, and the Opus in OGG that WhatsApp uses for voice notes) play inside the message in the window app (`chatcli-gui`), from WhatsApp and from Teams. The terminal app still opens them in the default app with `o`.

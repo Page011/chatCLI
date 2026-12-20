@@ -9,14 +9,15 @@ use crate::markup;
 use crate::pics::{MediaKey, NetMedia, Picture};
 use crate::prefs;
 use crate::relay::Line;
+use crate::stickers::Library;
 use crate::ui::{
     AboutLine, Attachment, ChatRow, EmojiRow, FileCard, FindRow, KeyLine, MemberRow, MenuRow,
     MsgRow, NetTab, PanelCell, PanelDocRow, PanelLinkRow, PanelMediaRow, PopupRow, PrefRow,
-    Reaction, RelayInfo, RelayLine, SwitchRow, TeamsForm,
+    Reaction, RelayInfo, RelayLine, StickerRow, SwitchRow, TeamsForm,
 };
 use crate::view::{
     ChatItem, DocItem, EmojiItem, FindItem, LinkItem, MediaLine, MemberItem, MsgItem, PopupLine,
-    Rgb, SwitchItem, TabView,
+    Rgb, StickerCell, SwitchItem, TabView,
 };
 
 /// The picture as the window draws it.
@@ -91,12 +92,31 @@ pub fn emoji_row(e: &EmojiItem) -> EmojiRow {
     }
 }
 
-pub fn popup_row(l: &PopupLine) -> PopupRow {
+pub fn popup_row(l: &PopupLine, library: &Library) -> PopupRow {
+    let thumb = l
+        .sticker
+        .as_deref()
+        .filter(|_| l.has_thumb)
+        .and_then(|k| library.thumb(k));
     PopupRow {
         label: l.label.as_str().into(),
         detail: l.detail.as_str().into(),
         index: l.index,
         selected: l.selected,
+        sticker: l.sticker.is_some(),
+        thumb: thumb.map(image_of).unwrap_or_default(),
+        has_thumb: thumb.is_some(),
+    }
+}
+
+pub fn sticker_row(c: &StickerCell, library: &Library) -> StickerRow {
+    let thumb = library.thumb(&c.key).filter(|_| c.has_thumb);
+    StickerRow {
+        name: c.name.as_str().into(),
+        index: c.index,
+        selected: c.selected,
+        thumb: thumb.map(image_of).unwrap_or_default(),
+        has_thumb: thumb.is_some(),
     }
 }
 
@@ -302,6 +322,7 @@ pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
                 progress: f.audio.as_ref().map_or(0.0, |a| a.progress),
                 clock: f.audio.as_ref().map_or("", |a| a.clock.as_str()).into(),
                 speed: f.audio.as_ref().map_or("", |a| a.speed).into(),
+                sticker: f.sticker,
             }
         })
         .collect();
@@ -336,6 +357,7 @@ pub fn msg_row(m: &MsgItem, media: &NetMedia) -> MsgRow {
         files: ModelRc::new(VecModel::from(files)),
         photo: photo.map(image_of).unwrap_or_default(),
         has_photo: photo.is_some(),
+        sticker: m.sticker,
     }
 }
 

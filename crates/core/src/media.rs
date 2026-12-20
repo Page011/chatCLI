@@ -695,6 +695,7 @@ pub fn kind_for_path(path: &Path) -> MediaKind {
     }
 }
 
+#[derive(Debug)]
 pub struct PreparedImage {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
@@ -708,42 +709,11 @@ pub struct PreparedImage {
 /// frame). Refuses more than `MAX_PIXELS` ("IMAGE TOO LARGE") and an encoded result over
 /// `max_bytes` ("IMAGE OVER <n> MB"; Teams passes 4 MiB).
 pub fn prepare_image(path: &Path, max_bytes: u64) -> Result<PreparedImage> {
-    use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+    use image::{DynamicImage, ImageFormat};
 
-    let too_large = || "IMAGE TOO LARGE: pick a picture under 25 megapixels.".to_string();
-    let meta = std::fs::metadata(path).map_err(|e| read_error(&e))?;
-    // A compressed file this big cannot be a normal photo; do not even open it.
-    if meta.len() > 256 * MIB {
-        return Err(too_large());
-    }
-    let mut reader = ImageReader::open(path)
-        .map_err(|e| read_error(&e))?
-        .with_guessed_format()
-        .map_err(|e| read_error(&e))?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(512 * MIB);
-    reader.limits(limits);
-    let format = reader.format();
-    let not_a_picture = || "That file is not a PNG, JPEG, GIF or WebP picture.".to_string();
-    if !matches!(
-        format,
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)
-    ) {
-        return Err(not_a_picture());
-    }
-    let mut decoder = reader.into_decoder().map_err(|_| not_a_picture())?;
-    let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(too_large());
-    }
-    let orientation = decoder.orientation().ok();
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|_| not_a_picture())?;
-    if let Some(o) = orientation {
-        img.apply_orientation(o);
-    }
-
+    let (img, format) = open_picture(path)?;
     let mut bytes = Vec::new();
-    let mime = if format == Some(ImageFormat::Jpeg) {
+    let mime = if format == ImageFormat::Jpeg {
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90);
         // JPEG has no alpha channel.
         DynamicImage::ImageRgb8(img.to_rgb8())
@@ -767,6 +737,45 @@ pub fn prepare_image(path: &Path, max_bytes: u64) -> Result<PreparedImage> {
         width: img.width(),
         height: img.height(),
     })
+}
+
+/// Opens a PNG, JPEG, GIF (first frame) or WebP picture for re-encoding: refuses a file that is
+/// not one, or over `MAX_PIXELS`, from its header before any pixel is decoded, and applies the
+/// EXIF rotation. Also gives the format it was read as.
+pub(crate) fn open_picture(path: &Path) -> Result<(image::DynamicImage, image::ImageFormat)> {
+    use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+    let too_large = || "IMAGE TOO LARGE: pick a picture under 25 megapixels.".to_string();
+    let meta = std::fs::metadata(path).map_err(|e| read_error(&e))?;
+    // A compressed file this big cannot be a normal photo; do not even open it.
+    if meta.len() > 256 * MIB {
+        return Err(too_large());
+    }
+    let mut reader = ImageReader::open(path)
+        .map_err(|e| read_error(&e))?
+        .with_guessed_format()
+        .map_err(|e| read_error(&e))?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(512 * MIB);
+    reader.limits(limits);
+    let not_a_picture = || "That file is not a PNG, JPEG, GIF or WebP picture.".to_string();
+    let format = match reader.format() {
+        Some(f @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) => {
+            f
+        }
+        _ => return Err(not_a_picture()),
+    };
+    let mut decoder = reader.into_decoder().map_err(|_| not_a_picture())?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(too_large());
+    }
+    let orientation = decoder.orientation().ok();
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|_| not_a_picture())?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    Ok((img, format))
 }
 
 fn read_error(e: &std::io::Error) -> String {

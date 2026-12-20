@@ -54,6 +54,7 @@ export struct FileCard {
     progress: float,    // how far along, 0 to 1
     clock: string,      // "0:12 / 0:31", before it plays the size, or "Downloading..."
     speed: string,      // "1x", "1.5x", "2x"
+    sticker: bool,      // a sticker: drawn small and without a frame
 }
 
 export struct Reaction {
@@ -92,6 +93,7 @@ export struct MsgRow {
     files: [FileCard],
     photo: image,       // the sender's profile photo, when it is loaded
     has-photo: bool,
+    sticker: bool,      // a sticker on its own: no bubble, its time under it
 }
 
 // One row of the quick switcher: a heading, a chat or a command.
@@ -183,10 +185,22 @@ export struct KeyLine {
 
 // One line of the @name or :shortcode list above the message box.
 export struct PopupRow {
-    label: string,      // the member's name, or the emoji
+    label: string,      // the member's name, the emoji, or the sticker's name
     detail: string,     // the emoji's shortcode
     index: int,         // the line a click picks
     selected: bool,
+    sticker: bool,      // a sticker of the library: its small picture shows
+    thumb: image,
+    has-thumb: bool,
+}
+
+// One cell of the picker's Stickers tab.
+export struct StickerRow {
+    name: string,
+    index: int,         // the cell a click or Enter picks
+    selected: bool,
+    thumb: image,       // the small picture, when it is loaded
+    has-thumb: bool,
 }
 
 // One person of the members panel.
