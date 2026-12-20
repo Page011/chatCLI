@@ -1858,7 +1858,19 @@ fn spawn_opens(jobs: Vec<OpenJob>, demo: bool) {
             let result = if demo {
                 Ok(())
             } else {
-                chatcli_core::open::open_file(&job.path)
+                let late_job = job.clone();
+                chatcli_core::open::open_file(&job.path, move |notice| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        SHELL.with(|s| {
+                            if let Some(shell) = s.borrow().clone() {
+                                shell.run(|app| {
+                                    app.open_failed_late(&late_job, &notice);
+                                    Vec::new()
+                                });
+                            }
+                        });
+                    });
+                })
             };
             let _ = slint::invoke_from_event_loop(move || {
                 SHELL.with(|s| {

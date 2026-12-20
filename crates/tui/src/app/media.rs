@@ -203,6 +203,13 @@ impl App {
         }
     }
 
+    /// The system's launcher gave up after `open_done` said "Opened.": no app for the file.
+    /// The opened mark is taken back and the notice (it names the saved file) is shown.
+    pub fn open_failed_late(&mut self, job: &FileJob, notice: &str) {
+        self.ns_mut(job.network).media.entry(job.key.clone()).opened = false;
+        self.push_notice(job.network, notice, true);
+    }
+
     /// A worker finished decoding a picture. The thumbnail shows under its message; a failure
     /// is a chip line and a notice.
     pub fn thumb_ready(&mut self, job: &FileJob, result: Result<Thumb, String>) {
@@ -1150,6 +1157,13 @@ mod tests {
         app.open_done(&jobs[0], Ok(()));
         assert!(state(&app).opened);
         assert_eq!(notice(&app), "Opened.");
+        app.open_failed_late(&jobs[0], "NO APP FOR THIS FILE - saved at x.png");
+        assert!(
+            !state(&app).opened,
+            "the late failure undoes the opened mark"
+        );
+        assert_eq!(notice(&app), "NO APP FOR THIS FILE - saved at x.png");
+        app.open_done(&jobs[0], Ok(()));
 
         // The second `o` finds it in the cache: no command, the file opens at once.
         let out = press(&mut app, KeyCode::Char('o'));
