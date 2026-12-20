@@ -985,6 +985,37 @@ fn scenes() -> Vec<Scene> {
                     .collect(),
             ));
         }),
+        ("search in a chat", |w| {
+            base(w);
+            w.set_find_open(true);
+            w.set_find_state(s("results"));
+            w.set_find_note(s("12 results"));
+            w.set_find_chat_title(s(LONG_TITLE));
+            w.set_find_in_chat(true);
+            w.set_find_placeholder(s(&format!("Search {LONG_TITLE}")));
+            w.set_find_rows(model(
+                (0..12)
+                    .map(|i| FindRow {
+                        index: i,
+                        chat: s(LONG_TITLE),
+                        network: s("Teams"),
+                        sender: s(LONG_SENDER),
+                        time: s("10:42 yesterday"),
+                        rich: StyledText::from_plain_text(&format!("{} {}", long_word(), LONG_URL)),
+                        plain: s("plain"),
+                        selected: i == 1,
+                    })
+                    .collect(),
+            ));
+        }),
+        ("search with the switch on all chats", |w| {
+            base(w);
+            w.set_find_open(true);
+            w.set_find_state(s("empty"));
+            w.set_find_note(s("Type to search every saved message."));
+            w.set_find_chat_title(s(LONG_TITLE));
+            w.set_find_placeholder(s("Search every saved message"));
+        }),
         ("the emoji picker", |w| {
             base(w);
             w.set_picker_open(true);
@@ -1284,7 +1315,9 @@ fn front_of(scene: &str) -> Option<&'static str> {
         }
         "a question" => Some("Live Teams stops"),
         "the quick switcher" => Some("Quick switcher"),
-        "search" => Some("Search messages"),
+        "search" | "search in a chat" | "search with the switch on all chats" => {
+            Some("Search messages")
+        }
         "the emoji picker" => Some("React with an emoji"),
         "the emoji picker with tabs" => Some("Emoji"),
         "the sticker picker" | "an empty sticker picker" => Some("Stickers"),

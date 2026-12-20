@@ -1164,6 +1164,10 @@ impl Shell {
             app.find_step(d as isize);
             Vec::new()
         }));
+        on!(on_find_scope, |s, c| s.run(|app| {
+            app.find_scope(c);
+            Vec::new()
+        }));
         on!(on_find_accept, |s| s.run(|app| app.find_accept()));
         on!(on_find_pick, |s, i| s.run(|app| {
             app.find_pick(usize::try_from(i).unwrap_or(usize::MAX))
@@ -1730,6 +1734,9 @@ impl Shell {
                 bind::sync(&self.find, &mut shown.find, v.rows, bind::find_row);
                 win.set_find_state(v.state.into());
                 win.set_find_note(v.note.as_str().into());
+                win.set_find_chat_title(v.chat_title.as_str().into());
+                win.set_find_in_chat(v.in_chat);
+                win.set_find_placeholder(v.placeholder.as_str().into());
                 win.set_find_open(true);
             }
             None => win.set_find_open(false),

@@ -160,6 +160,9 @@ export component MainWindow inherits Window {
     in property <string> find-state: "empty";
     in property <string> find-note;
     in property <[FindRow]> find-rows;
+    in property <string> find-chat-title;
+    in property <bool> find-in-chat;
+    in property <string> find-placeholder;
 
     // The narrow network column (the setting [gui] networks), and the chat list's width as the
     // window shows it: dragged live here, the app saves it when the drag ends.
@@ -263,6 +266,7 @@ export component MainWindow inherits Window {
     callback find-move(int);
     callback find-accept();
     callback find-pick(int);
+    callback find-scope(bool);
     callback find-close();
 
     callback settings-toggle();
@@ -660,6 +664,10 @@ export component MainWindow inherits Window {
         state: root.find-state;
         note: root.find-note;
         rows: root.find-rows;
+        chat-title: root.find-chat-title;
+        in-chat: root.find-in-chat;
+        placeholder: root.find-placeholder;
+        scope(c) => { root.find-scope(c); }
         query-edited(t) => { root.find-query(t); }
         move(d) => { root.find-move(d); }
         chosen => { root.find-accept(); }

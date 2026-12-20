@@ -42,7 +42,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 50] = [
+const SCENES: [&str; 51] = [
     "chat",
     "empty",
     "networks-thin",
@@ -83,6 +83,7 @@ const SCENES: [&str; 50] = [
     "sticker-picker",
     "find",
     "path",
+    "find-chat",
     "relay-none",
     "relay-saved",
     "relay-secrets",
@@ -501,7 +502,14 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             app.picker_set_tab(crate::app::PickerTab::Stickers);
         }
         // The query is typed into the box by `start`, as a person would, so the box shows it.
-        "find" => app.find_open(),
+        "find" => {
+            app.find_open();
+            app.find_scope(false);
+        }
+        "find-chat" => {
+            app.find_open();
+            app.find_scope(true);
+        }
         _ => {}
     }
     out
@@ -592,7 +600,7 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
             }
             Step::Dark => {
                 let typing = match SCENES[scene.get()] {
-                    "find" => FIND_QUERY,
+                    "find" | "find-chat" => FIND_QUERY,
                     "path" => PATH_TEXT,
                     _ => "",
                 };

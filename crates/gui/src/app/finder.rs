@@ -43,10 +43,45 @@ impl GuiApp {
         self.picker = None;
         self.switcher = None;
         self.popup = None;
+        let n = self.active;
+        let ns = self.ns(n);
+        let chat = ns.open.clone().map(|id| {
+            let title = ns
+                .data
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.title.clone())
+                .unwrap_or_default();
+            (id, title)
+        });
+        let (title, chat) = match chat {
+            Some((id, title)) => (title, Some((n, id))),
+            None => (String::new(), None),
+        };
         self.find = Some(Find {
             id: self.find_boxes,
+            in_chat: chat.is_some() && self.find_in_chat,
+            chat,
+            title,
             ..Find::default()
         });
+    }
+
+    /// The "This chat | All chats" switch: the same text is searched again in the other scope.
+    /// With no chat open there is only All and this does nothing. The choice is kept for the
+    /// session, not saved.
+    pub fn find_scope(&mut self, in_chat: bool) {
+        let Some(f) = self.find.as_mut().filter(|f| f.chat.is_some()) else {
+            return;
+        };
+        if f.in_chat == in_chat {
+            return;
+        }
+        f.in_chat = in_chat;
+        self.find_in_chat = in_chat;
+        let text = f.query.clone();
+        self.find_query(&text);
     }
 
     #[cfg(test)]
@@ -173,7 +208,12 @@ impl GuiApp {
         let (state, note) = if let Some(e) = &f.error {
             ("error", format!("SEARCH FAILED - {e}"))
         } else if f.blank() {
-            ("empty", "Type to search every saved message.".to_string())
+            let what = if f.in_chat {
+                "this chat"
+            } else {
+                "every saved message"
+            };
+            ("empty", format!("Type to search {what}."))
         } else if rows.is_empty() && f.pending {
             ("searching", "Searching...".to_string())
         } else if rows.is_empty() {
@@ -193,7 +233,27 @@ impl GuiApp {
             };
             ("results", count)
         };
-        Some(FindView { state, note, rows })
+        let title = if f.title.is_empty() {
+            "this chat"
+        } else {
+            &f.title
+        };
+        Some(FindView {
+            state,
+            note,
+            rows,
+            chat_title: if f.chat.is_some() {
+                title.to_string()
+            } else {
+                String::new()
+            },
+            in_chat: f.in_chat,
+            placeholder: if f.in_chat {
+                format!("Search {title}")
+            } else {
+                "Search every saved message".to_string()
+            },
+        })
     }
 
     // ---- jumping to a message ----
@@ -784,5 +844,116 @@ mod tests {
         assert!(a
             .notice()
             .is_some_and(|n| n.is_error && n.text.contains("local store")));
+    }
+
+    /// `app()` with one more message in chat `b` that the search words also match.
+    fn app_with_other_chat() -> GuiApp {
+        let all = all();
+        let mut b_msg = msg(150);
+        b_msg.chat_id = "b".into();
+        b_msg.id = "b1".into();
+        b_msg.text = "another needle in b".into();
+        let mut every = all.clone();
+        every.push(b_msg);
+        app_with(&every, all[STORED - HELD..].to_vec())
+    }
+
+    fn chats_of(a: &GuiApp) -> Vec<String> {
+        a.find_view()
+            .expect("the panel")
+            .rows
+            .into_iter()
+            .map(|r| r.chat)
+            .collect()
+    }
+
+    #[test]
+    fn with_a_chat_open_the_panel_searches_that_chat_and_the_switch_widens_it() {
+        let mut a = app_with_other_chat();
+        a.find_open();
+        let v = a.find_view().expect("the panel");
+        assert_eq!(
+            (v.in_chat, v.chat_title.as_str(), v.placeholder.as_str()),
+            (true, "Chat a", "Search Chat a")
+        );
+        assert_eq!(v.note, "Type to search this chat.");
+        a.find_query("needle");
+        assert_eq!(chats_of(&a), ["Chat a"]);
+        // All chats: the same text, asked again, finds the other chat's message too.
+        a.find_scope(false);
+        let v = a.find_view().expect("the panel");
+        assert!(!v.in_chat);
+        assert_eq!(v.placeholder, "Search every saved message");
+        assert_eq!(a.find.as_ref().map(|f| f.query.as_str()), Some("needle"));
+        assert_eq!(chats_of(&a), ["Chat b", "Chat a"]);
+        a.find_scope(true);
+        assert_eq!(chats_of(&a), ["Chat a"]);
+        assert!(a.find_view().is_some_and(|v| v.in_chat));
+    }
+
+    #[test]
+    fn the_scope_choice_is_kept_for_the_session_not_the_chat() {
+        let mut a = app_with_other_chat();
+        a.find_open();
+        a.find_scope(false);
+        a.find_close();
+        a.find_open();
+        assert!(a.find_view().is_some_and(|v| !v.in_chat));
+        a.find_scope(true);
+        a.find_close();
+        a.find_open();
+        assert!(a.find_view().is_some_and(|v| v.in_chat));
+    }
+
+    #[test]
+    fn with_no_chat_open_only_all_is_offered() {
+        let mut a = app_with_other_chat();
+        a.set_active(Network::WhatsApp);
+        a.find_open();
+        let v = a.find_view().expect("the panel");
+        assert!(v.chat_title.is_empty() && !v.in_chat);
+        assert_eq!(v.placeholder, "Search every saved message");
+        a.find_query("needle");
+        a.find_scope(true);
+        assert!(a.find_view().is_some_and(|v| !v.in_chat));
+        assert_eq!(chats_of(&a).len(), 2);
+        // A scope picked here does not change what the next panel of a chat opens in.
+        a.find_close();
+        a.set_active(N);
+        a.find_open();
+        assert!(a.find_view().is_some_and(|v| v.in_chat));
+    }
+
+    #[test]
+    fn typo_correction_and_bold_words_work_in_both_scopes() {
+        let mut a = app_with_other_chat();
+        a.find_open();
+        for in_chat in [true, false] {
+            a.find_scope(in_chat);
+            a.find_query("needel");
+            let f = a.find.as_ref().expect("the panel");
+            assert_eq!(f.shown, "needle", "in_chat {in_chat}");
+            assert!(!f.fixes.is_empty(), "in_chat {in_chat}");
+            let v = a.find_view().expect("the panel");
+            assert_eq!(v.rows.len(), if in_chat { 1 } else { 2 });
+            assert!(v.note.contains("for \"needle\""), "{}", v.note);
+            assert!(v.rows.iter().all(|r| r
+                .snippet
+                .iter()
+                .any(|(t, hit)| *hit && t.to_lowercase().contains("needle"))));
+        }
+    }
+
+    #[test]
+    fn a_scoped_hit_older_than_what_is_held_lands_on_it() {
+        let mut a = app_with_other_chat();
+        a.find_open();
+        assert!(a.find_view().is_some_and(|v| v.in_chat));
+        a.find_query("needle");
+        let out = a.find_accept();
+        assert!(out.is_empty(), "the chat is open already: {out:?}");
+        assert_eq!(a.selected(N), Some("m010"));
+        assert_eq!(gap(&a).as_deref(), Some("m059"));
+        assert!(a.ns(N).data.holds("a", "m010"));
     }
 }

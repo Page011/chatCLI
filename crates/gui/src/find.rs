@@ -6,6 +6,7 @@
 //! runs on a worker thread, one at a time, so typing never waits on the disk; an answer for a
 //! text that has changed since is dropped.
 
+use chatcli_core::model::Network;
 use chatcli_core::store::{Correction, SearchHit, SearchScope, Store};
 
 /// Hits shown at most. The store clamps to 200; a panel shows far fewer.
@@ -25,6 +26,8 @@ pub struct Job {
     pub id: u64,
     pub seq: u64,
     query: String,
+    /// The chat the search is limited to; none searches every chat.
+    chat: Option<(Network, String)>,
     store: Store,
 }
 
@@ -32,7 +35,10 @@ impl Job {
     /// The hits for the text. When there are none, the text with its typos corrected
     /// (`Store::correct_query`) is searched instead, and `Found` says what was swapped.
     pub fn run(&self) -> Result<Found, String> {
-        let scope = SearchScope::All;
+        let scope = match &self.chat {
+            Some((n, id)) => SearchScope::Chat(*n, id),
+            None => SearchScope::All,
+        };
         let hits = self.store.search(&self.query, scope, LIMIT)?;
         if !hits.is_empty() {
             return Ok(Found {
@@ -84,9 +90,19 @@ pub struct Find {
     pub shown: String,
     /// The words swapped to find the hits shown (none when the text as typed found them).
     pub fixes: Vec<Correction>,
+    /// The chat open when the panel opened, with its title; none when no chat is open.
+    pub chat: Option<(Network, String)>,
+    pub title: String,
+    /// Search only `chat` (the "This chat" side of the switch).
+    pub in_chat: bool,
 }
 
 impl Find {
+    /// The chat the query is limited to: the open chat while "This chat" is on.
+    pub fn scope(&self) -> Option<(Network, String)> {
+        self.chat.clone().filter(|_| self.in_chat)
+    }
+
     /// Nothing to search: no letter or digit at all. The hits clear without asking the store.
     pub fn blank(&self) -> bool {
         !self.query.chars().any(char::is_alphanumeric)
@@ -103,6 +119,7 @@ impl Find {
             id: self.id,
             seq: self.seq,
             query: self.query.clone(),
+            chat: self.scope(),
             store,
         }
     }
