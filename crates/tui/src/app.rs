@@ -1265,7 +1265,7 @@ impl App {
             return self.settings_key(&key);
         }
         // Several links in one message: a digit chooses one, then y/n confirms it.
-        if let Some(Prompt::Pick(urls)) = &self.prompt {
+        if let (Context::Confirm, Some(Prompt::Pick(urls))) = (ctx, &self.prompt) {
             let plain = !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -1277,7 +1277,7 @@ impl App {
             }
         }
         // The mute lengths: a digit chooses one, Esc (ConfirmNo) cancels.
-        if let Some(Prompt::MuteFor { lengths, .. }) = &self.prompt {
+        if let (Context::Confirm, Some(Prompt::MuteFor { lengths, .. })) = (ctx, &self.prompt) {
             let plain = !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -1297,8 +1297,10 @@ impl App {
             }
         }
         // In the path prompt Tab finishes the highlighted entry (not rebindable: it is the one
-        // key everybody tries). Enter attaches, Up and Down choose, Esc cancels.
-        if self.media.attach.is_some()
+        // key everybody tries). Enter attaches, Up and Down choose, Esc cancels. Not while Help
+        // or a question is over the prompt: those have the keys.
+        if ctx == Context::Popup
+            && self.media.attach.is_some()
             && key.code == KeyCode::Tab
             && !key
                 .modifiers
@@ -4789,6 +4791,25 @@ mod tests {
         assert!(app.prompt().is_some());
         app.handle_key(ctrl('c'));
         assert!(app.should_quit());
+    }
+
+    #[test]
+    fn a_digit_under_help_over_the_link_choice_chooses_nothing() {
+        let mut app = chat_with_text(&["a https://one.example/x and https://two.example/y"]);
+        app.handle_key(key(KeyCode::Char('u')));
+        assert!(matches!(app.prompt(), Some(Prompt::Pick(_))));
+        app.help = Some(Default::default());
+        app.handle_key(key(KeyCode::Char('2')));
+        assert!(
+            matches!(app.prompt(), Some(Prompt::Pick(_))),
+            "help is on top: the choice waits"
+        );
+        app.help = None;
+        app.handle_key(key(KeyCode::Char('2')));
+        assert_eq!(
+            app.prompt(),
+            Some(&Prompt::Confirm("https://two.example/y".into()))
+        );
     }
 
     #[test]

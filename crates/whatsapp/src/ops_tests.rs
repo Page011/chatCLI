@@ -4150,6 +4150,13 @@ async fn a_send_that_finishes_after_the_session_stopped_is_reported_but_not_stor
     assert!(drain(&mut erx)
         .iter()
         .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == "t2")));
+    let stored = b.store.messages(NET, ALEX, 10).unwrap();
+    assert!(
+        stored
+            .iter()
+            .any(|m| m.text == "now" && m.state == MessageState::Sent && m.id.starts_with("WA")),
+        "the new session's send is stored: {stored:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

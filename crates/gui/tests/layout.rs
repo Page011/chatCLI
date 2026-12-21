@@ -2724,6 +2724,11 @@ fn the_conversation_keeps_its_width_beside_the_side_panel() {
 /// A full `:` list (six stickers, eight emoji) at the smallest window: it is cut to the room
 /// above the message box, its title shows, and the chosen line is in view whichever it is.
 fn colon_list_in_view(zoom: f32, chosen: i32) {
+    colon_list_in_view_from(zoom, chosen, None);
+}
+
+/// The same, opened at the `from` size first and then shrunk to the smallest window.
+fn colon_list_in_view_from(zoom: f32, chosen: i32, from: Option<(f32, f32)>) {
     let backend = i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions {
             mock_time: true,
@@ -2752,7 +2757,8 @@ fn colon_list_in_view(zoom: f32, chosen: i32) {
                 })
                 .collect(),
         ));
-        win.window().set_size(LogicalSize::new(w, h));
+        let (w0, h0) = from.map_or((w, h), |(a, b)| (a * zoom, b * zoom));
+        win.window().set_size(LogicalSize::new(w0, h0));
         win.show().expect("shown");
         win.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -2760,6 +2766,14 @@ fn colon_list_in_view(zoom: f32, chosen: i32) {
             i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
             slint::platform::update_timers_and_animations();
             win.window().take_snapshot().expect("a headless frame");
+        }
+        if from.is_some() {
+            win.window().set_size(LogicalSize::new(w, h));
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+                slint::platform::update_timers_and_animations();
+                win.window().take_snapshot().expect("a headless frame");
+            }
         }
         let list = ElementQuery::from_root(&win)
             .match_accessible_role(AccessibleRole::List)
@@ -2809,8 +2823,74 @@ fn a_full_colon_list_scrolls_its_last_row_into_view_at_the_smallest_window() {
 }
 
 #[test]
+fn the_chosen_colon_row_stays_in_view_when_the_window_shrinks() {
+    colon_list_in_view_from(1.0, 13, Some(SIZES[1]));
+}
+
+#[test]
 fn a_full_colon_list_fits_the_smallest_window_at_zoom_200() {
     colon_list_in_view(2.0, 13);
+}
+
+/// The Stickers tab's chosen cell, in view in a large window, is scrolled back into view when
+/// the window shrinks under it.
+#[test]
+fn the_chosen_sticker_cell_stays_in_view_when_the_window_shrinks() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let win = MainWindow::new().expect("a window");
+    base(&win);
+    win.set_picker_open(true);
+    win.set_picker_tabs(true);
+    win.set_picker_tab(s("stickers"));
+    let chosen = 30;
+    win.set_picker_stickers(model(
+        (0..60)
+            .map(|i| StickerRow {
+                name: s(&format!("sticker {i}")),
+                index: i,
+                selected: i == chosen,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    let frames = |win: &MainWindow| {
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+            slint::platform::update_timers_and_animations();
+            win.window().take_snapshot().expect("a headless frame");
+        }
+    };
+    let cell = |win: &MainWindow| {
+        ElementQuery::from_root(win)
+            .match_accessible_role(AccessibleRole::Button)
+            .find_all()
+            .iter()
+            .map(El::of)
+            .find(|e| e.label == format!("Sticker sticker {chosen}"))
+            .expect("the cell")
+    };
+    win.window()
+        .set_size(LogicalSize::new(SIZES[1].0, SIZES[1].1));
+    win.show().expect("shown");
+    win.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    frames(&win);
+    win.window()
+        .set_size(LogicalSize::new(SIZES[0].0, SIZES[0].1));
+    frames(&win);
+    let c = cell(&win);
+    let area = area_of(&win, &c).expect("the grid scrolls");
+    assert!(
+        c.y >= area.y - 0.5 && c.y + c.h <= area.y + area.h + 0.5,
+        "cell {c:?} grid {area:?}"
+    );
 }
 
 /// The Stickers tab's chosen cell is scrolled into view when the arrow keys take it past the

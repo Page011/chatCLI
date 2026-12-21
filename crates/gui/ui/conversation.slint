@@ -1767,8 +1767,11 @@ export component Conversation inherits Rectangle {
                             pfl.content-y = pfl.height - self.y - self.height;
                         }
                     }
+                    // The list's own height: a smaller window scrolls the chosen line back in.
+                    property <length> room: pfl.height;
                     init => { if (self.chosen) { self.show(); } }
                     changed chosen => { if (self.chosen) { self.show(); } }
+                    changed room => { if (self.chosen) { self.show(); } }
                     height: (r.sticker ? 40px : 28px) * Theme.zoom;
                     border-radius: Theme.radius;
                     background: r.selected ? Theme.selected : pt.has-hover ? Theme.hover : transparent;

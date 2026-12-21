@@ -7,7 +7,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba, RgbaImage};
 
 use crate::media::{open_picture, PreparedImage};
 use crate::Result;
@@ -47,33 +47,61 @@ fn scaled(w: u32, h: u32, side: u32) -> (u32, u32) {
     (part(w), part(h))
 }
 
+/// A picture with its colours weighted by their alpha, 16 bits per channel: 8 bits lose most of
+/// the colour of faint pixels.
+type Premultiplied = ImageBuffer<Rgba<u16>, Vec<u16>>;
+
+fn premultiplied(img: &RgbaImage) -> Premultiplied {
+    ImageBuffer::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        let a = u32::from(p[3]) * 257;
+        let c = |i: usize| ((u32::from(p[i]) * 257 * a + 32_767) / 65_535) as u16;
+        Rgba([c(0), c(1), c(2), a as u16])
+    })
+}
+
 /// `img` resized with its colours weighted by their alpha, so the black of fully transparent
 /// pixels never leaks into the visible edge.
 fn resize_alpha(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
-    let mut pre = img.clone();
-    for p in pre.pixels_mut() {
-        let a = u32::from(p[3]);
-        for c in &mut p.0[..3] {
-            *c = ((u32::from(*c) * a + 127) / 255) as u8;
-        }
+    if img.dimensions() == (w, h) {
+        return cleared(img);
     }
-    let mut out = imageops::resize(&pre, w, h, FilterType::Lanczos3);
-    for p in out.pixels_mut() {
-        let a = u32::from(p[3]);
-        if a == 0 {
-            continue;
-        }
-        for c in &mut p.0[..3] {
-            *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-        }
+    resize_premultiplied(&premultiplied(img), w, h)
+}
+
+/// `img` as it is, except that a fully transparent pixel keeps no colour: what an editor left
+/// under it never leaves the PC, and it does not cost bytes.
+fn cleared(img: &RgbaImage) -> RgbaImage {
+    let mut out = img.clone();
+    for p in out.pixels_mut().filter(|p| p[3] == 0) {
+        *p = Rgba([0, 0, 0, 0]);
     }
     out
 }
 
+/// `pre` resized to `w` by `h`, its colours back to plain ones.
+fn resize_premultiplied(pre: &Premultiplied, w: u32, h: u32) -> RgbaImage {
+    let out = imageops::resize(pre, w, h, FilterType::Lanczos3);
+    RgbaImage::from_fn(w, h, |x, y| {
+        let p = out.get_pixel(x, y);
+        let a = u32::from(p[3]);
+        if a == 0 {
+            return Rgba([0, 0, 0, 0]);
+        }
+        let c = |i: usize| ((u32::from(p[i]) * 65_535 + a / 2) / a / 257).min(255) as u8;
+        Rgba([c(0), c(1), c(2), ((a + 128) / 257).min(255) as u8])
+    })
+}
+
 /// The picture at `inner` pixels on its long side, centred on a transparent square canvas.
-fn on_canvas(img: &RgbaImage, inner: u32) -> RgbaImage {
+/// `pre` is `img` premultiplied, made once for every size tried.
+fn on_canvas(img: &RgbaImage, pre: &Premultiplied, inner: u32) -> RgbaImage {
     let (w, h) = scaled(img.width(), img.height(), inner);
-    let small = resize_alpha(img, w, h);
+    let small = if img.dimensions() == (w, h) {
+        cleared(img)
+    } else {
+        resize_premultiplied(pre, w, h)
+    };
     let mut canvas = RgbaImage::new(STICKER_PX, STICKER_PX);
     imageops::replace(
         &mut canvas,
@@ -87,9 +115,10 @@ fn on_canvas(img: &RgbaImage, inner: u32) -> RgbaImage {
 /// The 512 x 512 lossless WebP of `img`, stepped down in size until it is at most `max_bytes`.
 /// None when even the smallest step is over.
 fn fit_webp(img: &RgbaImage, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+    let pre = premultiplied(img);
     for inner in STEPS {
         let mut bytes = Vec::new();
-        DynamicImage::ImageRgba8(on_canvas(img, inner))
+        DynamicImage::ImageRgba8(on_canvas(img, &pre, inner))
             .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)
             .map_err(|e| refused(&format!("could not encode the picture ({e})")))?;
         if bytes.len() <= max_bytes {
@@ -146,8 +175,6 @@ pub fn prepare_inline(path: &Path) -> Result<PreparedImage> {
 
 #[cfg(test)]
 mod tests {
-    use image::Rgba;
-
     use super::*;
 
     fn temp(tag: &str) -> std::path::PathBuf {
@@ -330,6 +357,35 @@ mod tests {
             back.pixels().all(|p| p[3] < 8 || p[0] >= 240),
             "whatsapp edge"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn faint_pixels_keep_their_colour_when_the_size_stays_and_when_it_changes() {
+        let img = RgbaImage::from_fn(20, 20, |x, y| Rgba([100, 50, 20, ((x + y) * 6) as u8]));
+        // The same size keeps every visible pixel as it is; a fully transparent one (here the
+        // top-left corner) keeps no colour.
+        let want = RgbaImage::from_fn(20, 20, |x, y| match (x, y) {
+            (0, 0) => Rgba([0, 0, 0, 0]),
+            _ => *img.get_pixel(x, y),
+        });
+        assert_eq!(resize_alpha(&img, 20, 20), want);
+        let dir = temp("faint");
+        let path = save(&dir, "faint.png", &img);
+        let got = prepare_inline(&path).unwrap();
+        let back = image::load_from_memory(&got.bytes).unwrap().to_rgba8();
+        assert_eq!(back, want);
+        let flat = RgbaImage::from_pixel(200, 200, Rgba([100, 50, 20, 8]));
+        let small = resize_alpha(&flat, 50, 50);
+        for p in small.pixels() {
+            assert!(
+                p[3] == 8
+                    && p[0].abs_diff(100) <= 2
+                    && p[1].abs_diff(50) <= 2
+                    && p[2].abs_diff(20) <= 2,
+                "{p:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -583,6 +583,18 @@ mod tests {
         assert!(a.popup().is_none());
         a.compose_emoji(N);
         assert!(!a.picker_view().unwrap().tabs, "no Stickers tab");
+        assert_eq!(
+            a.picker_view().unwrap().hint,
+            "insert",
+            "the box picker inserts"
+        );
+        let before = a.ns(N).draft().len();
+        let _ = a.picker_pick(0);
+        assert!(
+            a.ns(N).draft().len() > before,
+            "the emoji went into the edit"
+        );
+        a.compose_emoji(N);
         a.picker_set_tab(PickerTab::Stickers);
         assert_eq!(a.picker_view().unwrap().tab, "emoji");
         let _ = std::fs::remove_dir_all(dir);
