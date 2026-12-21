@@ -35,6 +35,8 @@ const NAME_MAX: usize = 24;
 /// A file to open with the system's own app, already past the executable check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenJob {
+    /// Pairs the opener's first result with a late launcher failure for the same open.
+    pub id: u64,
     pub network: Network,
     pub key: MediaKey,
     pub path: PathBuf,
@@ -140,6 +142,19 @@ impl GuiApp {
         std::mem::take(&mut self.inspects)
     }
 
+    /// Queue a file for the driver to open; its id waits for the first result.
+    fn queue_open(&mut self, network: Network, key: MediaKey, path: PathBuf) {
+        let id = self.next_open;
+        self.next_open += 1;
+        self.opens.insert(id, false);
+        self.open_files.push(OpenJob {
+            id,
+            network,
+            key,
+            path,
+        });
+    }
+
     /// Files to hand to the system's app.
     pub fn take_open_files(&mut self) -> Vec<OpenJob> {
         std::mem::take(&mut self.open_files)
@@ -168,7 +183,10 @@ impl GuiApp {
     /// The system was asked to open a file: say how it went.
     pub fn open_done(&mut self, job: &OpenJob, result: Result<(), String>) {
         let n = job.network;
+        // The launcher can fail before this result is delivered: that failure stands.
+        let late_first = self.opens.remove(&job.id).unwrap_or(false);
         match result {
+            Ok(()) if late_first => {}
             Ok(()) => {
                 self.ns_mut(n).media.entry(job.key.clone()).opened = true;
                 self.ns_mut(n).msgs_rev += 1;
@@ -178,10 +196,14 @@ impl GuiApp {
         }
     }
 
-    /// The system's launcher gave up after `open_done` said "Opened.": no app for the file. The
-    /// opened mark is taken back and the notice (it names the saved file) is shown.
+    /// The system's launcher gave up: no app for the file. It may arrive before or after
+    /// `open_done`; either way the opened mark is cleared and the notice (it names the saved
+    /// file) is shown, and a success that arrives later does not undo it.
     pub fn open_failed_late(&mut self, job: &OpenJob, notice: &str) {
         let n = job.network;
+        if let Some(first) = self.opens.get_mut(&job.id) {
+            *first = true;
+        }
         self.ns_mut(n).media.entry(job.key.clone()).opened = false;
         self.ns_mut(n).msgs_rev += 1;
         self.push_notice(n, notice, true);
@@ -275,11 +297,7 @@ impl GuiApp {
             item.view = View::Decoding;
         }
         match then {
-            Then::Open => self.open_files.push(OpenJob {
-                network: n,
-                key,
-                path,
-            }),
+            Then::Open => self.queue_open(n, key, path),
             Then::View => self.decodes.push(DecodeJob {
                 network: n,
                 what: Decode::Thumb(key),
@@ -425,11 +443,7 @@ impl GuiApp {
         match self.ns(n).media.get(&key).map(|i| i.fetch.clone()) {
             // Already in the cache (and still there: the cache evicts): open it.
             Some(Fetch::Ready(p)) if p.is_file() => {
-                self.open_files.push(OpenJob {
-                    network: n,
-                    key,
-                    path: p,
-                });
+                self.queue_open(n, key, p);
                 return Vec::new();
             }
             Some(Fetch::Downloading(_)) => {
@@ -1560,6 +1574,51 @@ mod tests {
         let jobs = a.take_open_files();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].path, file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_failure_that_arrives_before_the_open_result_still_wins() {
+        let dir = std::env::temp_dir().join(format!("chatcli-gui-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let mut a = app();
+        a.media_root = Some(dir.clone());
+        hold(
+            &mut a,
+            vec![msg(
+                "d",
+                false,
+                vec![att(MediaKind::Document, "notes.txt", 2, "r1")],
+            )],
+        );
+        a.file_clicked(WA, "d", 0);
+        a.handle_event(Event::MediaReady {
+            network: WA,
+            chat_id: "a".into(),
+            message_id: "d".into(),
+            index: 0,
+            path: file.clone(),
+        });
+        let jobs = a.take_open_files();
+        assert_eq!(jobs.len(), 1);
+        a.open_failed_late(&jobs[0], "NO APP FOR THIS FILE - saved at x");
+        a.open_done(&jobs[0], Ok(()));
+        assert_eq!(a.ns(WA).media.get(&key("d")).map(|i| i.opened), Some(false));
+        assert!(a
+            .notice()
+            .is_some_and(|n| n.is_error && n.text == "NO APP FOR THIS FILE - saved at x"));
+        // A later open of the same file is not held back by the old failure.
+        a.file_clicked(WA, "d", 0);
+        let again = a.take_open_files();
+        assert_eq!(again.len(), 1);
+        assert_ne!(again[0].id, jobs[0].id);
+        a.open_done(&again[0], Ok(()));
+        assert_eq!(a.ns(WA).media.get(&key("d")).map(|i| i.opened), Some(true));
+        assert!(a
+            .notice()
+            .is_some_and(|n| !n.is_error && n.text == "Opened."));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -256,6 +256,7 @@ impl Wa for RealWa {
             file_sha256: r.file_sha256,
             file_length: r.file_length,
             media_key_timestamp: r.media_key_timestamp,
+            streaming_sidecar: r.streaming_sidecar,
         })
     }
 

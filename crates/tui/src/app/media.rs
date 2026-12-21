@@ -1605,6 +1605,27 @@ mod tests {
     }
 
     #[test]
+    fn tab_under_help_over_the_path_prompt_completes_nothing() {
+        let dir = temp("prompt-help");
+        png_file(&dir, "photo.png");
+        let mut app = plain_app();
+        app.set_attach_dir(dir.clone());
+        ctrl(&mut app, 'o');
+        typed(&mut app, "pho");
+        app.help = Some(Default::default());
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.attach_prompt().unwrap().input,
+            "pho",
+            "help has the keys"
+        );
+        app.help = None;
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.attach_prompt().unwrap().input, "photo.png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn completion_enters_folders_with_spaces() {
         let dir = temp("spaces");
         std::fs::create_dir_all(dir.join("My Pictures")).unwrap();

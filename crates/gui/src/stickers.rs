@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::pics::{PicCache, Picture};
@@ -55,7 +56,13 @@ fn key_of(path: &Path, len: u64, modified: u128) -> String {
 pub struct Scan {
     list: Vec<Sticker>,
     stamp: Option<SystemTime>,
+    /// Which read this was: a read that started later has a larger number. The folder's time
+    /// cannot say it, as it can be too coarse to tell two imports apart.
+    seq: u64,
 }
+
+/// The number the next read of a sticker folder takes.
+static NEXT_READ: AtomicU64 = AtomicU64::new(1);
 
 /// The library: its folder, the listing, and the small pictures made so far.
 pub struct Library {
@@ -65,6 +72,8 @@ pub struct Library {
     /// time (`listed_at`) changes: a file added or removed.
     listed: bool,
     listed_at: Option<SystemTime>,
+    /// The number of the read the listing came from.
+    listed_seq: u64,
     /// The last read error already shown, so a folder that stays unreadable says so once.
     failed: Option<String>,
     thumbs: PicCache<String>,
@@ -83,6 +92,7 @@ impl Library {
             list: Vec::new(),
             listed: false,
             listed_at: None,
+            listed_seq: 0,
             failed: None,
             thumbs: PicCache::new(kept),
             tried: HashSet::new(),
@@ -107,7 +117,7 @@ impl Library {
         }
         match scan(&dir) {
             Ok(found) => {
-                self.install(found);
+                self.put(found);
                 None
             }
             Err(e) => {
@@ -120,10 +130,19 @@ impl Library {
         }
     }
 
-    /// A listing read elsewhere (the import's worker) becomes the library's.
+    /// A listing read elsewhere (the import's worker) becomes the library's, unless the folder
+    /// was already read again after it: two imports can report out of order.
     pub fn install(&mut self, found: Scan) {
+        if self.listed && found.seq < self.listed_seq {
+            return;
+        }
+        self.put(found);
+    }
+
+    fn put(&mut self, found: Scan) {
         self.list = found.list;
         self.listed_at = found.stamp;
+        self.listed_seq = found.seq;
         self.listed = true;
         self.failed = None;
         self.retire();
@@ -223,6 +242,10 @@ pub struct Imported {
 /// to the name instead), making the folder if need be, then reads the folder again. Blocking:
 /// the driver runs it on a worker. Refuses what is not a PNG, JPEG, WebP or GIF picture.
 pub fn import(dir: &Path, paths: &[PathBuf]) -> Imported {
+    // One import at a time: each reads the folder's names after the one before made its files,
+    // so a .png and a .jpg of one name never both take it.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Imported {
         added: Vec::new(),
         refused: Vec::new(),
@@ -306,6 +329,7 @@ fn add_one(dir: &Path, from: &Path, stems: &mut HashSet<String>) -> Result<Strin
 /// The pictures in `dir`, by name, once each (a `.png` and a `.jpg` of one name list the first).
 /// A folder that is not there is an empty listing; one that cannot be read is an error.
 pub fn scan(dir: &Path) -> Result<Scan, String> {
+    let seq = NEXT_READ.fetch_add(1, Ordering::SeqCst);
     let stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
     let read = match std::fs::read_dir(dir) {
         Ok(r) => r,
@@ -313,6 +337,7 @@ pub fn scan(dir: &Path) -> Result<Scan, String> {
             return Ok(Scan {
                 list: Vec::new(),
                 stamp: None,
+                seq,
             })
         }
         Err(e) => return Err(format!("STICKER FOLDER FAILED - {e}")),
@@ -345,7 +370,11 @@ pub fn scan(dir: &Path) -> Result<Scan, String> {
     out.sort_by(|a, b| (a.name.to_lowercase(), &a.path).cmp(&(b.name.to_lowercase(), &b.path)));
     out.dedup_by(|b, a| a.name.eq_ignore_ascii_case(&b.name));
     out.truncate(LIBRARY_MAX);
-    Ok(Scan { list: out, stamp })
+    Ok(Scan {
+        list: out,
+        stamp,
+        seq,
+    })
 }
 
 #[cfg(test)]
@@ -604,5 +633,49 @@ mod tests {
         assert!(unchanged.as_millis() < 50, "re-list took {unchanged:?}");
         assert!(lookup.as_millis() < 100, "lookup took {lookup:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_read_before_a_later_one_never_replaces_it() {
+        let dir = temp("order");
+        png(&dir, "first.png");
+        let older = scan(&dir).unwrap();
+        // No pause: two reads in the same tick of the folder's clock are still told apart.
+        png(&dir, "second.png");
+        let newer = scan(&dir).unwrap();
+        let mut lib = Library::new(Some(dir.clone()));
+        lib.install(newer);
+        lib.install(older);
+        let names: Vec<&str> = lib.all().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_imports_at_once_of_one_name_keep_both() {
+        let src = temp("race-src");
+        let a = png(&src, "smile.png");
+        let b = src.join("smile.jpg");
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([9, 99, 199])))
+            .save_with_format(&b, ImageFormat::Jpeg)
+            .unwrap();
+        for round in 0..30 {
+            let dir = temp(&format!("race-{round}"));
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let go = |p: PathBuf| {
+                let (dir, gate) = (dir.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    import(&dir, &[p]).added
+                })
+            };
+            let (x, y) = (go(a.clone()), go(b.clone()));
+            let mut names = [x.join().unwrap(), y.join().unwrap()].concat();
+            names.sort();
+            assert_eq!(names, ["smile", "smile 2"]);
+            assert_eq!(scan(&dir).unwrap().list.len(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let _ = std::fs::remove_dir_all(&src);
     }
 }

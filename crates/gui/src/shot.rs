@@ -6,8 +6,9 @@
 //! chat background (`colours`, and `bubbles-colours` in the open chat), the emoji picker, the stickers a WhatsApp chat holds (in both layouts), the `:` list with stickers and the picker's Stickers tab, the switcher, the chat list on its Unread chip, the question before mark all read, the side panel of a group on each tab (members, media, docs, links), the
 //! `@` and `:` lists, the Ctrl+F search, the Teams page's Live updates in each state with the
 //! secrets panel showing fake values, the thin network column, the chat list as avatars and
-//! hidden, the open chat at 200% and at 80% zoom, the bubble layout at 200%, and the Compact and
-//! Grouped presets in both layouts), then quits.
+//! hidden, the open chat at 200% and at 80% zoom, the bubble layout at 200%, the Compact and
+//! Grouped presets in both layouts, and last a long word beside the members panel at the
+//! smallest window (`long-word`, both layouts)), then quits.
 //! Scenes named `bubbles...` use the bubble layout, the rest the list layout; the columns are at their defaults except in the scenes that name them. For looking at the window without a screen grab.
 
 use std::cell::Cell;
@@ -44,7 +45,7 @@ const FIND_QUERY: &str = "page two";
 const PATH_TEXT: &str = "/home/me/Documents/report.pdf";
 const TYPE_AFTER: Duration = Duration::from_millis(300);
 
-const SCENES: [&str; 57] = [
+const SCENES: [&str; 59] = [
     "chat",
     "empty",
     "networks-thin",
@@ -102,6 +103,8 @@ const SCENES: [&str; 57] = [
     "bubbles-preset-compact",
     "preset-grouped",
     "bubbles-preset-grouped",
+    "long-word",
+    "bubbles-long-word",
 ];
 
 /// The relay scenes show a page much taller than the window: they are drawn in a tall window.
@@ -316,6 +319,20 @@ fn setup(app: &mut GuiApp, name: &str, files: &Path) -> Out {
             out.extend(app.send(Network::Teams, "ok"));
         }
         "bubbles-group" => out.extend(app.open_chat(Network::Teams, GROUP)),
+        // One word wider than the pane, sent by you, with the members panel open beside it.
+        "long-word" | "bubbles-long-word" => {
+            out.extend(app.open_chat(Network::Teams, GROUP));
+            out.extend(app.panel_toggle(Network::Teams));
+            out.extend(app.panel_tab_picked(Network::Teams, "members"));
+            let word = "Supercalifragilisticexpialidocious".repeat(4);
+            // Both scenes show the same chat, so the second one finds the word there. They come
+            // last, so no other scene sees it.
+            let held = app.ns(Network::Teams).data.messages.get(GROUP);
+            let sent = held.is_some_and(|l| l.iter().any(|m| m.from_me && m.text == word));
+            if !sent {
+                out.extend(app.send(Network::Teams, &word));
+            }
+        }
         // The open chat at the largest and the smallest zoom, with a message selected.
         "zoom-200" | "bubbles-zoom-200" | "zoom-80" => {
             app.set_pref("gui.zoom", if name == "zoom-80" { "80" } else { "200" });
@@ -619,7 +636,7 @@ pub fn start(window: &MainWindow, shell: &Rc<Shell>, prefix: PathBuf) {
                 let which = SCENES[scene.get()];
                 let (w, h) = if which.starts_with("relay") {
                     TALL
-                } else if which == "bubbles-narrow" {
+                } else if which == "bubbles-narrow" || which.ends_with("long-word") {
                     NARROW
                 } else if which.ends_with("zoom-200") {
                     ZOOMED

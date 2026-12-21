@@ -1440,6 +1440,29 @@ mod tests {
     }
 
     #[test]
+    fn a_digit_under_help_opened_over_the_mute_lengths_mutes_nothing() {
+        let mut app = timed_app();
+        let mut user = chatcli_core::settings::KeySettings::default();
+        user.bindings
+            .entry("confirm".to_string())
+            .or_default()
+            .insert("?".to_string(), "help".to_string());
+        app.keys = crate::keymap::Keymap::build(&user).0;
+        ch(&mut app, 'm');
+        assert!(matches!(app.prompt(), Some(Prompt::MuteFor { .. })));
+        ch(&mut app, '?');
+        assert!(app.help.is_some(), "help opens over the question");
+        assert!(ch(&mut app, '1').is_empty(), "help is on top: no mute");
+        assert!(app.prompt().is_some(), "the question waits under help");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.help.is_none());
+        assert!(
+            !ch(&mut app, '1').is_empty(),
+            "closed help: the digit chooses again"
+        );
+    }
+
+    #[test]
     fn m_on_a_network_with_timed_mutes_asks_for_a_length_and_a_digit_chooses() {
         let mut app = timed_app();
         let now = app.clock.now_ms;

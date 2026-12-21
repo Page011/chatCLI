@@ -330,6 +330,9 @@ pub struct GuiApp {
     /// for the driver, which does them and answers.
     decodes: Vec<DecodeJob>,
     open_files: Vec<OpenJob>,
+    /// Opens whose first result has not arrived; true when a late launcher failure came first.
+    opens: HashMap<u64, bool>,
+    next_open: u64,
     /// Chosen files to look at on a worker: the disk can be a network drive that is not there.
     inspects: Vec<media::InspectJob>,
     copy: Option<(Network, String)>,
@@ -431,6 +434,8 @@ impl GuiApp {
             hovered: Vec::new(),
             decodes: Vec::new(),
             open_files: Vec::new(),
+            opens: HashMap::new(),
+            next_open: 0,
             inspects: Vec::new(),
             copy: None,
             trash: Vec::new(),

@@ -149,6 +149,7 @@ impl Wa for FakeWa {
             file_sha256: [7; 32],
             file_length: 1234,
             media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: None,
         })
     }
 
@@ -2182,6 +2183,199 @@ async fn a_document_streams_from_disk_and_goes_out_as_a_document() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A minimal MP4: an `ftyp` box, then a `moov` holding a 7 s `mvhd` and a 640 x 360 `tkhd`.
+fn tiny_mp4() -> Vec<u8> {
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(kind);
+        v.extend_from_slice(body);
+        v
+    }
+    let mut mvhd = vec![0u8; 12];
+    mvhd.extend_from_slice(&1000u32.to_be_bytes());
+    mvhd.extend_from_slice(&7000u32.to_be_bytes());
+    mvhd.extend_from_slice(&[0u8; 80]);
+    let mut tkhd = vec![0u8; 40];
+    tkhd.extend_from_slice(&0x10000u32.to_be_bytes());
+    tkhd.extend_from_slice(&[0u8; 32]);
+    tkhd.extend_from_slice(&(640u32 << 16).to_be_bytes());
+    tkhd.extend_from_slice(&(360u32 << 16).to_be_bytes());
+    let mut moov = boxed(b"mvhd", &mvhd);
+    moov.extend(boxed(b"trak", &boxed(b"tkhd", &tkhd)));
+    let mut v = boxed(b"ftyp", b"isom\0\0\x02\0isomiso2");
+    v.extend(boxed(b"mdat", &[1u8; 64]));
+    v.extend(boxed(b"moov", &moov));
+    v
+}
+
+#[tokio::test]
+async fn an_mp4_streams_from_disk_and_goes_out_as_a_video() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video");
+    let path = dir.join("clip.mp4");
+    std::fs::write(&path, tiny_mp4()).unwrap();
+    // The window app and the TUI both call it a document: the backend picks the kind.
+    b.on_command(media_cmd(&path, MediaKind::Document, "look"))
+        .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(
+        matches!(&calls[0], Call::Upload { kind: MediaKind::Video, bytes: None, path: Some(p) } if p == &path),
+        "a video goes up as video, from disk: {calls:?}"
+    );
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.document_message.is_unset());
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    assert_eq!(
+        (v.seconds, v.width, v.height),
+        (Some(7), Some(640), Some(360))
+    );
+    assert_eq!(v.caption.as_deref(), Some("look"));
+    assert_eq!(v.file_length, Some(1234));
+    let evs = drain(&mut erx);
+    let Some(Out::MessageConfirmed { message, .. }) = evs
+        .iter()
+        .find(|e| matches!(e, Out::MessageConfirmed { .. }))
+    else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(message.text, "[video] look");
+    assert_eq!(message.attachments[0].kind, MediaKind::Video);
+    assert!(!message.attachments[0].fetch_ref.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_mp4_that_does_not_parse_still_goes_as_a_video() {
+    let (mut b, _erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video-bare");
+    let path = dir.join("odd.mov");
+    std::fs::write(&path, b"\0\0\0\x10ftypqt  \0\0\0\0").unwrap();
+    b.on_command(media_cmd(&path, MediaKind::Document, ""))
+        .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Video,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    assert_eq!((v.seconds, v.width, v.height), (None, None, None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_kind_and_the_mime_are_chosen_together() {
+    let dir = temp_dir("video-kind");
+    for (name, want) in [
+        ("a.mp4", Some("video/mp4")),
+        ("a.mov", Some("video/mp4")),
+        ("a.3gp", Some("video/3gpp")),
+        ("a.mkv", None),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, tiny_mp4()).unwrap();
+        let (kind, mime) = ops::send_kind(&path);
+        assert_eq!(mime, want, "{name}");
+        assert_eq!(kind == MediaKind::Video, want.is_some(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_file_that_changes_after_the_kind_is_chosen_still_goes_as_a_video() {
+    let fake = FakeWa::new();
+    let dir = temp_dir("video-swap");
+    let path = dir.join("clip.mp4");
+    std::fs::write(&path, tiny_mp4()).unwrap();
+    let (kind, mime) = ops::send_kind(&path);
+    assert_eq!((kind, mime), (MediaKind::Video, Some("video/mp4")));
+    // The file is replaced between the choice and the send: the choice stands.
+    std::fs::write(&path, b"no box header here").unwrap();
+    let (etx, _erx) = mpsc::unbounded_channel();
+    let wa: Arc<dyn Wa> = fake.clone();
+    let draft = ChatMessage::blank(NET);
+    let (_, result) = ops::media_job(
+        wa,
+        etx,
+        jid(ALEX),
+        path.clone(),
+        kind,
+        mime,
+        "clip.mp4".into(),
+        String::new(),
+        draft,
+        u64::MAX,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Video,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.document_message.is_unset());
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn other_video_types_and_oversize_files_do_not_go_as_a_video() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video-doc");
+    let mkv = dir.join("clip.mkv");
+    std::fs::write(&mkv, tiny_mp4()).unwrap();
+    b.on_command(media_cmd(&mkv, MediaKind::Document, "")).await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Document,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.video_message.is_unset() && msg.document_message.is_set());
+    // Over the send limit: not a video, and the file check refuses it before any upload.
+    let big = dir.join("big.mp4");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(101 * 1024 * 1024).unwrap();
+    std::io::Write::write_all(&mut &file, &tiny_mp4()).unwrap();
+    drain(&mut erx);
+    b.on_command(media_cmd(&big, MediaKind::Document, "")).await;
+    let evs = drain(&mut erx);
+    assert!(
+        evs.iter().any(|e| matches!(e, Out::MessageFailed { error, .. } if error.starts_with("FILE OVER 100 MB"))),
+        "{evs:?}"
+    );
+    assert_eq!(fake.calls().len(), 2, "nothing more was uploaded");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn the_backend_decides_the_kind_by_content_and_sends_what_the_tui_confirmed() {
     let (mut b, mut erx, mut rx) = backend();
@@ -3956,5 +4150,225 @@ async fn a_send_that_finishes_after_the_session_stopped_is_reported_but_not_stor
     assert!(drain(&mut erx)
         .iter()
         .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == "t2")));
+    let stored = b.store.messages(NET, ALEX, 10).unwrap();
+    assert!(
+        stored
+            .iter()
+            .any(|m| m.text == "now" && m.state == MessageState::Sent && m.id.starts_with("WA")),
+        "the new session's send is stored: {stored:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reads done on another device of ours, as they arrive after a start
+// ---------------------------------------------------------------------------------------------
+
+fn read_mark(chat: &str, through_secs: Option<i64>) -> Event {
+    read_mark_system(chat, through_secs, None)
+}
+
+/// A phone read mark whose range also carries a last system message timestamp.
+fn read_mark_system(chat: &str, message_secs: Option<i64>, system_secs: Option<i64>) -> Event {
+    Event::MarkChatAsReadUpdate(
+        wev::MarkChatAsReadUpdate::builder()
+            .jid(chat.parse().unwrap())
+            .timestamp(whatsapp_rust::chrono::DateTime::from_timestamp(1, 0).unwrap())
+            .action(Box::new(wa::sync_action_value::MarkChatAsReadAction {
+                read: Some(true),
+                message_range: if message_secs.is_none() && system_secs.is_none() {
+                    MessageField::none()
+                } else {
+                    MessageField::some(wa::sync_action_value::SyncActionMessageRange {
+                        last_message_timestamp: message_secs,
+                        last_system_message_timestamp: system_secs,
+                        ..Default::default()
+                    })
+                },
+            }))
+            .from_full_sync(false)
+            .build(),
+    )
+}
+
+async fn arrive(b: &mut Backend, id: &str, ts: i64) {
+    arrive_in(b, ALEX, id, ts).await;
+}
+
+/// An incoming message in `chat`: from the contact itself, or from Alex in a group.
+async fn arrive_in(b: &mut Backend, chat: &str, id: &str, ts: i64) {
+    let sender = if chat == TEAM { ALEX } else { chat };
+    b.on_message(&inbound(
+        chat,
+        sender,
+        id,
+        false,
+        ts,
+        text(id),
+        "Alex Example",
+    ))
+    .await;
+}
+
+/// How the server delivers a read done on our own other device: in a direct chat the chat and
+/// the sender are both our own address, in a group the sender is us. Read receipts on the
+/// other device give type `read`, off give `read-self`.
+fn read_on_other_device(chat: &str, ids: &[&str], kind: &ReceiptType) -> Event {
+    receipt(
+        if chat == TEAM { TEAM } else { OWN_JID },
+        OWN_JID,
+        ids,
+        kind.clone(),
+    )
+}
+
+const OTHER_DEVICE_CASES: [(&str, ReceiptType); 4] = [
+    (ALEX, ReceiptType::Read),
+    (ALEX, ReceiptType::ReadSelf),
+    (TEAM, ReceiptType::Read),
+    (TEAM, ReceiptType::ReadSelf),
+];
+
+#[tokio::test]
+async fn read_on_another_device_that_comes_before_the_messages_keeps_them_read() {
+    for (chat_id, kind) in OTHER_DEVICE_CASES {
+        let (mut b, _erx, _rx) = backend();
+        b.names.set_own(vec![OWN_PN.to_string()]);
+        // After a start the receipt is handed over before the messages are decrypted.
+        b.on_event(&read_on_other_device(chat_id, &["m1", "m2"], &kind))
+            .await;
+        arrive_in(&mut b, chat_id, "m1", 1_700_000_001).await;
+        arrive_in(&mut b, chat_id, "m2", 1_700_000_002).await;
+        assert_eq!(chat(&b, chat_id).unread, 0, "{chat_id} {kind:?}");
+        // A message nobody read is unread, and a redelivery of a read one still is not.
+        arrive_in(&mut b, chat_id, "m3", 1_700_000_003).await;
+        arrive_in(&mut b, chat_id, "m1", 1_700_000_001).await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn read_on_another_device_clears_stored_unread_up_to_the_newest_message_it_names() {
+    for (chat_id, kind) in OTHER_DEVICE_CASES {
+        let (mut b, mut erx, _rx) = backend();
+        b.names.set_own(vec![OWN_PN.to_string()]);
+        for (id, ts) in [
+            ("m1", 1_700_000_001),
+            ("m2", 1_700_000_002),
+            ("m3", 1_700_000_003),
+        ] {
+            arrive_in(&mut b, chat_id, id, ts).await;
+        }
+        assert_eq!(chat(&b, chat_id).unread, 3);
+        drain(&mut erx);
+        b.on_event(&read_on_other_device(chat_id, &["m2"], &kind))
+            .await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+        assert!(drain(&mut erx)
+            .iter()
+            .any(|e| matches!(e, Out::ChatUpdated(c) if c.unread == 1)));
+        // The same receipt again changes nothing.
+        b.on_event(&read_on_other_device(chat_id, &["m2"], &kind))
+            .await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn read_on_another_device_only_touches_the_chat_that_holds_the_message() {
+    let (mut b, _erx, _rx) = backend();
+    b.names.set_own(vec![OWN_PN.to_string()]);
+    arrive_in(&mut b, ALEX, "a1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_002).await;
+    b.on_event(&read_on_other_device(ALEX, &["a1"], &ReceiptType::Read))
+        .await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    assert_eq!(chat(&b, TEAM).unread, 1);
+}
+
+#[tokio::test]
+async fn read_on_another_device_lowers_mentions_with_the_count() {
+    let (mut b, _erx, _rx) = backend();
+    b.names.set_own(vec![OWN_PN.to_string()]);
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g2", 1_700_000_002).await;
+    b.store.bump_mentions(NET, TEAM).unwrap();
+    b.store.bump_mentions(NET, TEAM).unwrap();
+    b.on_event(&read_on_other_device(TEAM, &["g1"], &ReceiptType::Read))
+        .await;
+    let c = chat(&b, TEAM);
+    assert_eq!((c.unread, c.mentions), (1, 1));
+}
+
+#[tokio::test]
+async fn phone_read_mark_that_comes_before_the_messages_keeps_them_read() {
+    let (mut b, _erx, _rx) = backend();
+    b.on_event(&read_mark(ALEX, Some(1_700_000_002))).await;
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    arrive(&mut b, "m2", 1_700_000_002).await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    // Newer than what the phone had read.
+    arrive(&mut b, "m3", 1_700_000_003).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn phone_read_mark_leaves_messages_newer_than_its_range_unread() {
+    let (mut b, _erx, _rx) = backend();
+    for (id, ts) in [
+        ("m1", 1_700_000_001),
+        ("m2", 1_700_000_002),
+        ("m3", 1_700_000_003),
+    ] {
+        arrive(&mut b, id, ts).await;
+    }
+    b.on_event(&read_mark(ALEX, Some(1_700_000_002))).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn phone_read_mark_counts_the_system_message_timestamp() {
+    let (mut b, _erx, _rx) = backend();
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    arrive(&mut b, "m2", 1_700_000_005).await;
+    // The last message timestamp is older than m2, the system one covers it.
+    b.on_event(&read_mark_system(
+        ALEX,
+        Some(1_700_000_001),
+        Some(1_700_000_005),
+    ))
+    .await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+}
+
+#[tokio::test]
+async fn phone_read_mark_without_a_range_reads_only_what_is_stored() {
+    let (mut b, _erx, _rx) = backend();
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    b.on_event(&read_mark(ALEX, None)).await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    arrive(&mut b, "m2", 1_700_000_002).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn read_on_another_device_from_our_lid_address_clears_the_direct_chat() {
+    let (mut b, _erx, _rx) = backend();
+    // Our own names hold both the phone number and the LID address.
+    b.names
+        .set_own(vec![OWN_PN.to_string(), "100999".to_string()]);
+    arrive_in(&mut b, ALEX, "a1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_002).await;
+    for kind in [ReceiptType::Read, ReceiptType::ReadSelf] {
+        b.store.set_unread(NET, ALEX, 1).unwrap();
+        b.on_event(&receipt(
+            "100999@lid",
+            "100999:5@lid",
+            &["a1"],
+            kind.clone(),
+        ))
+        .await;
+        assert_eq!(chat(&b, ALEX).unread, 0, "{kind:?}");
+        assert_eq!(chat(&b, TEAM).unread, 1, "{kind:?}");
+    }
 }

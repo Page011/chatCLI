@@ -29,8 +29,8 @@
 ║Ctrl+F                 Search            search every message stored on this PC, both networks    ║
 ║:                      Command bar       open the command bar: commands and chats                 ║
 ║/                      Filter start      filter the chat list                                     ║
-║Up, k                  Up                up one: the chat, the selected message, a list or the em…║
-║Down, j                Down              down one: the chat, the selected message, a list or the …║
+║Up, k                  Up                up one: the chat, the selected message, a list, the emoj…║
+║Down, j                Down              down one: the chat, the selected message, a list, the em…║
 ║g                      Top               to the first chat, the oldest message held, or the top o…║
 ║G                      Bottom            to the last chat, the newest message, or the end of help ║
 ║PgUp                   Page up           a page up: the chat list, the messages (from the message…║

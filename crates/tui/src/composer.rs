@@ -19,6 +19,9 @@ pub struct Composer {
     /// People chosen from the `@` list, one entry per token inserted. Each stands for an
     /// `@name` in the text; a token the user later edited away is dropped at send time.
     pub mentions: Vec<PersonRef>,
+    /// The display column a run of Up and Down presses started from. Any edit or cursor move
+    /// other than those presses drops it.
+    goal: Option<usize>,
 }
 
 impl Deref for Composer {
@@ -31,6 +34,7 @@ impl Deref for Composer {
 
 impl DerefMut for Composer {
     fn deref_mut(&mut self) -> &mut TextInput {
+        self.goal = None;
         &mut self.input
     }
 }
@@ -49,6 +53,7 @@ impl Composer {
     /// or without it): removes the whole token and its entry. False when the cursor is not right
     /// after such a token, so the caller falls back to one character.
     pub fn delete_mention_back(&mut self) -> bool {
+        self.goal = None;
         let before = self.before_cursor().to_string();
         let mut best: Option<(usize, usize)> = None; // (index in mentions, graphemes to remove)
         for (i, p) in self.mentions.iter().enumerate() {
@@ -104,6 +109,7 @@ impl Composer {
     /// (`layout(width)`), the column counted in display cells. A click past the end of a row
     /// lands at its end; a wide character takes the click on either of its two cells.
     pub fn click(&mut self, width: usize, row: usize, col: usize) {
+        self.goal = None;
         let (rows, _, _) = self.layout(width);
         let Some(r) = rows.get(row.min(rows.len() - 1)) else {
             return;
@@ -125,6 +131,21 @@ impl Composer {
             at
         };
         self.input.set_cursor(at);
+    }
+
+    /// Moves the cursor one wrapped row up (`delta` -1) or down (1), to the character at the same
+    /// display column, or the end of a shorter row. Repeated moves keep the column the first one
+    /// started from, so a short row in between does not pull the cursor left for good. False, and
+    /// nothing moves, when the cursor is already on the first row (up) or the last (down).
+    pub fn move_row(&mut self, width: usize, delta: isize) -> bool {
+        let (rows, row, col) = self.layout(width);
+        let Some(to) = row.checked_add_signed(delta).filter(|r| *r < rows.len()) else {
+            return false;
+        };
+        let goal = self.goal.unwrap_or(col);
+        self.click(width, to, goal);
+        self.goal = Some(goal);
+        true
     }
 
     /// The draft wrapped to `width` columns, and the cursor's row and column. One column is kept
@@ -285,6 +306,61 @@ mod tests {
             2,
             "a box squeezed to 2 rows still shows the cursor row"
         );
+    }
+
+    #[test]
+    fn move_row_keeps_the_column_across_wrapped_and_wide_rows() {
+        let mut d = c("abcdefgh\n\u{4e2d}\u{6587}xyz\nab");
+        d.set_cursor(5);
+        assert!(d.move_row(20, 1));
+        assert_eq!(
+            d.cursor(),
+            12,
+            "column 5 is the y after two wide characters"
+        );
+        assert!(d.move_row(20, 1));
+        assert_eq!(d.cursor(), 17, "a shorter row ends at its end");
+        assert!(!d.move_row(20, 1), "last row");
+        assert!(d.move_row(20, -1) && d.move_row(20, -1));
+        assert_eq!(d.cursor(), 5, "the goal column survives the short row");
+        assert!(!d.move_row(20, -1), "first row");
+        let mut w = c("aaaa bbbb cccc");
+        w.set_cursor(11);
+        assert!(w.move_row(6, -1));
+        assert_eq!(w.layout(6).1, 1);
+    }
+
+    #[test]
+    fn move_row_returns_to_the_column_the_move_started_at() {
+        let mut d = c("abcdef\nab\nabcdef");
+        d.set_cursor(14);
+        assert!(d.move_row(20, -1));
+        assert_eq!(d.cursor(), 9, "the short row ends at its end");
+        assert!(d.move_row(20, -1));
+        assert_eq!(d.cursor(), 4, "back at the column the move started at");
+        // A cursor move in between starts a new goal.
+        assert!(d.move_row(20, 1));
+        d.set_cursor(8);
+        assert!(d.move_row(20, 1));
+        assert!(d.move_row(20, -1));
+        assert_eq!(d.cursor(), 8);
+        // Moving away and back to the same spot also starts a new goal.
+        let mut d = c("abcdef\nab\nabcdef");
+        d.set_cursor(14);
+        d.move_row(20, -1);
+        d.set_cursor(8);
+        d.set_cursor(9);
+        d.move_row(20, -1);
+        assert_eq!(d.cursor(), 2);
+        // So does an edit that leaves the cursor where it was.
+        let mut d = c("abcdef\nab\nabcdef");
+        d.set_cursor(14);
+        d.move_row(20, -1);
+        d.set_cursor(9);
+        d.delete_back();
+        d.insert_char('c');
+        d.move_row(20, -1);
+        assert_eq!(d.cursor(), 2, "the column is the new one, not the old goal");
     }
 
     #[test]

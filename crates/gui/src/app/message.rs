@@ -705,7 +705,11 @@ impl GuiApp {
             tab: p.tab.word(),
             tabs,
             stickers: Vec::new(),
-            hint: if tabs { "insert" } else { "react" },
+            hint: if p.message_id.is_none() {
+                "insert"
+            } else {
+                "react"
+            },
             empty: String::new(),
         })
     }

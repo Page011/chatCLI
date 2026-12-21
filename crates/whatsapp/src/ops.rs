@@ -19,6 +19,7 @@ use whatsapp_rust::wacore::types::events::ChatPresenceUpdate;
 use whatsapp_rust::wacore::types::presence::{ChatPresence, ChatPresenceMedia};
 
 use super::*;
+use crate::video;
 use crate::wa::{FetchError, Member, Progress, UploadInput};
 
 const MIB: u64 = 1024 * 1024;
@@ -723,7 +724,7 @@ impl Backend {
     ) {
         let name = rich::display_name(&path);
         // The backend decides by content: the TUI's guess is not trusted.
-        let kind = kind_for_path(&path);
+        let (kind, video_mime) = send_kind(&path);
         let draft = self.draft(
             &chat_id,
             &client_id,
@@ -748,7 +749,7 @@ impl Backend {
         let gen = self.gen;
         self.tasks.spawn(async move {
             let (draft, result) = media_job(
-                wa, events, jid, path, kind, name, caption, draft, limit, None,
+                wa, events, jid, path, kind, video_mime, name, caption, draft, limit, None,
             )
             .await;
             let _ = tx.send(Msg::Sent(Box::new(Sent {
@@ -793,6 +794,7 @@ impl Backend {
                 jid,
                 path,
                 MediaKind::Audio,
+                None,
                 String::new(),
                 String::new(),
                 draft,
@@ -1644,8 +1646,21 @@ pub(super) struct Voice {
 /// The text a voice note has in the chat: the one an incoming voice note gets.
 const VOICE_MARKER: &str = "[voice message]";
 
-/// Prepares, uploads and sends one image, document or voice note. Returns the message as it will be stored
-/// and the network id, or the reason it failed.
+/// What a file goes out as: a picture or, when WhatsApp plays it, a video (within the send limit),
+/// else a document. A video comes with the MIME type read once, so the upload type and the
+/// message type cannot disagree.
+pub(super) fn send_kind(path: &std::path::Path) -> (MediaKind, Option<&'static str>) {
+    let kind = kind_for_path(path);
+    let fits = std::fs::metadata(path)
+        .is_ok_and(|m| m.len() <= limits::send_limit_bytes(NET, MediaKind::Video));
+    match video::playable_mime(path) {
+        Some(mime) if kind == MediaKind::Document && fits => (MediaKind::Video, Some(mime)),
+        _ => (kind, None),
+    }
+}
+
+/// Prepares, uploads and sends one image, video, document or voice note. Returns the message as
+/// it will be stored and the network id, or the reason it failed.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn media_job(
     wa: Arc<dyn Wa>,
@@ -1653,6 +1668,7 @@ pub(super) async fn media_job(
     jid: Jid,
     path: PathBuf,
     kind: MediaKind,
+    video_mime: Option<&'static str>,
     name: String,
     caption: String,
     mut draft: ChatMessage,
@@ -1660,6 +1676,12 @@ pub(super) async fn media_job(
     voice: Option<Voice>,
 ) -> (ChatMessage, Result<String, String>) {
     let result = async {
+        let kind = if video_mime.is_some() {
+            MediaKind::Video
+        } else {
+            kind
+        };
+        let mut video = None;
         // A picture is decoded and encoded again: that drops EXIF (it can hold a location).
         let (input, mime, size, shown_name) = if kind == MediaKind::Image {
             let p = path.clone();
@@ -1679,6 +1701,16 @@ pub(super) async fn media_job(
                 None,
                 None,
             )
+        } else if let Some(mime) = video_mime {
+            // The header is read off the async threads; a file that does not parse still goes
+            // as a video, without its length and size.
+            let p = path.clone();
+            video = Some(
+                tokio::task::spawn_blocking(move || video::probe(&p))
+                    .await
+                    .unwrap_or_default(),
+            );
+            (UploadInput::File(path), mime.to_string(), None, None)
         } else {
             (
                 UploadInput::File(path),
@@ -1693,10 +1725,11 @@ pub(super) async fn media_job(
                 Ok(r) => r?,
                 Err(_) => return Err("The upload took too long. Try again.".to_string()),
             };
-        let message = match (size, &voice) {
-            (Some((w, h)), _) => rich::image_message(&up, &mime, w, h, &caption),
-            (None, Some(v)) => rich::voice_message(&up, v.seconds, &v.waveform),
-            (None, None) => rich::document_message(&up, &name, &mime, &caption),
+        let message = match (size, &voice, video) {
+            (Some((w, h)), _, _) => rich::image_message(&up, &mime, w, h, &caption),
+            (None, Some(v), _) => rich::voice_message(&up, v.seconds, &v.waveform),
+            (None, None, Some(info)) => rich::video_message(&up, &mime, info, &caption),
+            (None, None, None) => rich::document_message(&up, &name, &mime, &caption),
         };
         draft.attachments = vec![rich::sent_attachment(
             kind,
