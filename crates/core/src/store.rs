@@ -467,16 +467,29 @@ impl Store {
             .map_err(db_err("read chats"))
     }
 
+    /// Ids of the chats with unread messages.
+    pub fn unread_chat_ids(&self, network: Network) -> Result<Vec<String>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM chats WHERE network = ?1 AND unread > 0")
+            .map_err(db_err("read unread chats"))?;
+        let rows = stmt
+            .query_map(params![network.key()], |r| r.get(0))
+            .map_err(db_err("read unread chats"))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(db_err("read unread chats"))
+    }
+
     pub fn chat(&self, network: Network, chat_id: &str) -> Result<Option<ChatSummary>> {
         let conn = self.lock()?;
         read_chat(&conn, network, chat_id)
     }
 
-    /// Sets the unread count. Zero also clears the mention counter.
+    /// Sets the unread count. The mention counter never stays above it: zero clears it.
     pub fn set_unread(&self, network: Network, chat_id: &str, unread: u32) -> Result<()> {
         self.lock()?
             .execute(
-                "UPDATE chats SET unread = ?3, mentions = CASE WHEN ?3 = 0 THEN 0 ELSE mentions END
+                "UPDATE chats SET unread = ?3, mentions = MIN(mentions, ?3)
                  WHERE network = ?1 AND id = ?2",
                 params![network.key(), chat_id, unread],
             )
@@ -2477,6 +2490,24 @@ mod tests {
             .fix_future_messages(Network::Teams, now, skew, 5_000)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn unread_chat_ids_lists_only_the_unread_chats_of_that_network() {
+        let s = Store::open_in_memory().unwrap();
+        let mut a = chat("a", Some(10));
+        a.unread = 2;
+        let read = chat("read", Some(20));
+        let mut w = ChatSummary {
+            id: "w".into(),
+            title: "chat w".into(),
+            last_ts: Some(30),
+            ..ChatSummary::blank(Network::WhatsApp)
+        };
+        w.unread = 1;
+        s.upsert_chats(&[a, read, w]).unwrap();
+        assert_eq!(s.unread_chat_ids(Network::Teams).unwrap(), ["a"]);
+        assert_eq!(s.unread_chat_ids(Network::WhatsApp).unwrap(), ["w"]);
     }
 
     #[test]

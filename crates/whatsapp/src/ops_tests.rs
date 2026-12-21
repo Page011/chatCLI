@@ -3958,3 +3958,216 @@ async fn a_send_that_finishes_after_the_session_stopped_is_reported_but_not_stor
         .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == "t2")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Reads done on another device of ours, as they arrive after a start
+// ---------------------------------------------------------------------------------------------
+
+fn read_mark(chat: &str, through_secs: Option<i64>) -> Event {
+    read_mark_system(chat, through_secs, None)
+}
+
+/// A phone read mark whose range also carries a last system message timestamp.
+fn read_mark_system(chat: &str, message_secs: Option<i64>, system_secs: Option<i64>) -> Event {
+    Event::MarkChatAsReadUpdate(
+        wev::MarkChatAsReadUpdate::builder()
+            .jid(chat.parse().unwrap())
+            .timestamp(whatsapp_rust::chrono::DateTime::from_timestamp(1, 0).unwrap())
+            .action(Box::new(wa::sync_action_value::MarkChatAsReadAction {
+                read: Some(true),
+                message_range: if message_secs.is_none() && system_secs.is_none() {
+                    MessageField::none()
+                } else {
+                    MessageField::some(wa::sync_action_value::SyncActionMessageRange {
+                        last_message_timestamp: message_secs,
+                        last_system_message_timestamp: system_secs,
+                        ..Default::default()
+                    })
+                },
+            }))
+            .from_full_sync(false)
+            .build(),
+    )
+}
+
+async fn arrive(b: &mut Backend, id: &str, ts: i64) {
+    arrive_in(b, ALEX, id, ts).await;
+}
+
+/// An incoming message in `chat`: from the contact itself, or from Alex in a group.
+async fn arrive_in(b: &mut Backend, chat: &str, id: &str, ts: i64) {
+    let sender = if chat == TEAM { ALEX } else { chat };
+    b.on_message(&inbound(
+        chat,
+        sender,
+        id,
+        false,
+        ts,
+        text(id),
+        "Alex Example",
+    ))
+    .await;
+}
+
+/// How the server delivers a read done on our own other device: in a direct chat the chat and
+/// the sender are both our own address, in a group the sender is us. Read receipts on the
+/// other device give type `read`, off give `read-self`.
+fn read_on_other_device(chat: &str, ids: &[&str], kind: &ReceiptType) -> Event {
+    receipt(
+        if chat == TEAM { TEAM } else { OWN_JID },
+        OWN_JID,
+        ids,
+        kind.clone(),
+    )
+}
+
+const OTHER_DEVICE_CASES: [(&str, ReceiptType); 4] = [
+    (ALEX, ReceiptType::Read),
+    (ALEX, ReceiptType::ReadSelf),
+    (TEAM, ReceiptType::Read),
+    (TEAM, ReceiptType::ReadSelf),
+];
+
+#[tokio::test]
+async fn read_on_another_device_that_comes_before_the_messages_keeps_them_read() {
+    for (chat_id, kind) in OTHER_DEVICE_CASES {
+        let (mut b, _erx, _rx) = backend();
+        b.names.set_own(vec![OWN_PN.to_string()]);
+        // After a start the receipt is handed over before the messages are decrypted.
+        b.on_event(&read_on_other_device(chat_id, &["m1", "m2"], &kind))
+            .await;
+        arrive_in(&mut b, chat_id, "m1", 1_700_000_001).await;
+        arrive_in(&mut b, chat_id, "m2", 1_700_000_002).await;
+        assert_eq!(chat(&b, chat_id).unread, 0, "{chat_id} {kind:?}");
+        // A message nobody read is unread, and a redelivery of a read one still is not.
+        arrive_in(&mut b, chat_id, "m3", 1_700_000_003).await;
+        arrive_in(&mut b, chat_id, "m1", 1_700_000_001).await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn read_on_another_device_clears_stored_unread_up_to_the_newest_message_it_names() {
+    for (chat_id, kind) in OTHER_DEVICE_CASES {
+        let (mut b, mut erx, _rx) = backend();
+        b.names.set_own(vec![OWN_PN.to_string()]);
+        for (id, ts) in [
+            ("m1", 1_700_000_001),
+            ("m2", 1_700_000_002),
+            ("m3", 1_700_000_003),
+        ] {
+            arrive_in(&mut b, chat_id, id, ts).await;
+        }
+        assert_eq!(chat(&b, chat_id).unread, 3);
+        drain(&mut erx);
+        b.on_event(&read_on_other_device(chat_id, &["m2"], &kind))
+            .await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+        assert!(drain(&mut erx)
+            .iter()
+            .any(|e| matches!(e, Out::ChatUpdated(c) if c.unread == 1)));
+        // The same receipt again changes nothing.
+        b.on_event(&read_on_other_device(chat_id, &["m2"], &kind))
+            .await;
+        assert_eq!(chat(&b, chat_id).unread, 1, "{chat_id} {kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn read_on_another_device_only_touches_the_chat_that_holds_the_message() {
+    let (mut b, _erx, _rx) = backend();
+    b.names.set_own(vec![OWN_PN.to_string()]);
+    arrive_in(&mut b, ALEX, "a1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_002).await;
+    b.on_event(&read_on_other_device(ALEX, &["a1"], &ReceiptType::Read))
+        .await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    assert_eq!(chat(&b, TEAM).unread, 1);
+}
+
+#[tokio::test]
+async fn read_on_another_device_lowers_mentions_with_the_count() {
+    let (mut b, _erx, _rx) = backend();
+    b.names.set_own(vec![OWN_PN.to_string()]);
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g2", 1_700_000_002).await;
+    b.store.bump_mentions(NET, TEAM).unwrap();
+    b.store.bump_mentions(NET, TEAM).unwrap();
+    b.on_event(&read_on_other_device(TEAM, &["g1"], &ReceiptType::Read))
+        .await;
+    let c = chat(&b, TEAM);
+    assert_eq!((c.unread, c.mentions), (1, 1));
+}
+
+#[tokio::test]
+async fn phone_read_mark_that_comes_before_the_messages_keeps_them_read() {
+    let (mut b, _erx, _rx) = backend();
+    b.on_event(&read_mark(ALEX, Some(1_700_000_002))).await;
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    arrive(&mut b, "m2", 1_700_000_002).await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    // Newer than what the phone had read.
+    arrive(&mut b, "m3", 1_700_000_003).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn phone_read_mark_leaves_messages_newer_than_its_range_unread() {
+    let (mut b, _erx, _rx) = backend();
+    for (id, ts) in [
+        ("m1", 1_700_000_001),
+        ("m2", 1_700_000_002),
+        ("m3", 1_700_000_003),
+    ] {
+        arrive(&mut b, id, ts).await;
+    }
+    b.on_event(&read_mark(ALEX, Some(1_700_000_002))).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn phone_read_mark_counts_the_system_message_timestamp() {
+    let (mut b, _erx, _rx) = backend();
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    arrive(&mut b, "m2", 1_700_000_005).await;
+    // The last message timestamp is older than m2, the system one covers it.
+    b.on_event(&read_mark_system(
+        ALEX,
+        Some(1_700_000_001),
+        Some(1_700_000_005),
+    ))
+    .await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+}
+
+#[tokio::test]
+async fn phone_read_mark_without_a_range_reads_only_what_is_stored() {
+    let (mut b, _erx, _rx) = backend();
+    arrive(&mut b, "m1", 1_700_000_001).await;
+    b.on_event(&read_mark(ALEX, None)).await;
+    assert_eq!(chat(&b, ALEX).unread, 0);
+    arrive(&mut b, "m2", 1_700_000_002).await;
+    assert_eq!(chat(&b, ALEX).unread, 1);
+}
+
+#[tokio::test]
+async fn read_on_another_device_from_our_lid_address_clears_the_direct_chat() {
+    let (mut b, _erx, _rx) = backend();
+    // Our own names hold both the phone number and the LID address.
+    b.names
+        .set_own(vec![OWN_PN.to_string(), "100999".to_string()]);
+    arrive_in(&mut b, ALEX, "a1", 1_700_000_001).await;
+    arrive_in(&mut b, TEAM, "g1", 1_700_000_002).await;
+    for kind in [ReceiptType::Read, ReceiptType::ReadSelf] {
+        b.store.set_unread(NET, ALEX, 1).unwrap();
+        b.on_event(&receipt(
+            "100999@lid",
+            "100999:5@lid",
+            &["a1"],
+            kind.clone(),
+        ))
+        .await;
+        assert_eq!(chat(&b, ALEX).unread, 0, "{kind:?}");
+        assert_eq!(chat(&b, TEAM).unread, 1, "{kind:?}");
+    }
+}

@@ -344,6 +344,12 @@ pub(crate) struct Backend {
     /// Receipts naming one of our messages before it was stored (the offline queue hands
     /// receipts over at once but decrypts messages later), applied when it is (#83).
     parked_receipts: receipts::Parked,
+    /// Incoming messages another device of ours read (a `read-self` receipt) before they were
+    /// stored here: they must not count as unread when they are.
+    parked_reads: receipts::Parked,
+    /// Per chat, the time up to which another device of ours has read it this run. Messages that
+    /// arrive late, with that time or older, are already read.
+    read_through: HashMap<String, i64>,
 }
 
 impl Backend {
@@ -378,6 +384,8 @@ impl Backend {
             typing_in: HashSet::new(),
             read_members_asked: HashSet::new(),
             parked_receipts: receipts::Parked::default(),
+            parked_reads: receipts::Parked::default(),
+            read_through: HashMap::new(),
         }
     }
 
@@ -1259,14 +1267,26 @@ impl Backend {
                             chat = pn;
                         }
                     }
+                    // Read up to the newest message the phone had; a message that comes after it
+                    // (or is still being decrypted) stays unread. Without a range, everything
+                    // stored now: the phone's clock says nothing about messages still to come.
                     let id = chat.to_string();
-                    if let Ok(Some(mut c)) = self.store.chat(NET, &id) {
-                        if c.unread > 0 {
-                            c.unread = 0;
-                            let _ = self.store.set_unread(NET, &id, 0);
-                            self.emit(Out::ChatUpdated(c));
-                        }
-                    }
+                    let through = m
+                        .action
+                        .message_range
+                        .as_option()
+                        .and_then(|r| {
+                            r.last_message_timestamp
+                                .max(r.last_system_message_timestamp)
+                        })
+                        .and_then(|s| u64::try_from(s).ok())
+                        .filter(|s| *s > 0)
+                        .map(map::secs_to_ms)
+                        .unwrap_or_else(|| {
+                            let newest = self.store.newest_synced_ts(NET, &id);
+                            newest.ok().flatten().unwrap_or(0)
+                        });
+                    self.read_elsewhere(&id, through);
                 }
             }
             Event::HistorySync(_) => self.on_history(ev).await,
@@ -1746,8 +1766,8 @@ impl Backend {
                 self.own_message_stored(&msg.chat_id, &msg.id, msg.ts);
             }
         }
-        self.update_chat(chat, &msg, !msg.from_me && !seen, push)
-            .await;
+        let unread = !msg.from_me && !seen && !self.read_elsewhere_covers(&msg);
+        self.update_chat(chat, &msg, unread, push).await;
     }
 
     /// Moves the chat's last message forward (never back) and emits the new sidebar row.

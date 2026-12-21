@@ -503,7 +503,7 @@ pub fn live_ts(ts: i64, now: i64) -> i64 {
 }
 
 /// Seconds (the protobuf unit) to ms, saturating instead of wrapping on garbage values.
-fn secs_to_ms(secs: u64) -> i64 {
+pub(crate) fn secs_to_ms(secs: u64) -> i64 {
     secs.min(i64::MAX as u64 / 1000) as i64 * 1000
 }
 

@@ -7,6 +7,11 @@
 //! while any member has none, as WhatsApp's ticks work. The TUI gets `Event::Receipts` and marks
 //! the newest read message, and each later one as delivered or not yet.
 //!
+//! A read on our own other device (the phone, WhatsApp Web) comes the other way: a `read` or
+//! `read-self` receipt from our own address naming incoming messages. It lowers the chat's
+//! unread count, and messages still being decrypted are not counted when they are stored. It
+//! is only received; nothing is sent back.
+//!
 //! A voice note is read like any message when the chat is seen; `played` receipts are ignored,
 //! because WhatsApp sends them even for someone who turned read receipts off.
 //!
@@ -81,15 +86,21 @@ impl Parked {
 
 impl Backend {
     pub(super) fn on_receipt(&mut self, r: &Receipt) {
+        let src = &r.source;
+        let reader = src.sender.to_non_ad();
+        // A read on our own other device (the phone, WhatsApp Web) is `read-self` when its read
+        // receipts are off and a plain `read` from our own address when they are on: either way
+        // it says our incoming messages were read, not that someone read ours.
+        let own = src.is_from_me || self.names.is_own(&reader.user);
+        if r.r#type == ReceiptType::ReadSelf || (own && r.r#type == ReceiptType::Read) {
+            return self.on_read_self(r);
+        }
         let read = match r.r#type {
             ReceiptType::Read => true,
             ReceiptType::Delivered => false,
             _ => return,
         };
-        let src = &r.source;
-        // Our own other device reading their messages is `read-self`; this is a second guard.
-        let reader = src.sender.to_non_ad();
-        if src.is_from_me || self.names.is_own(&reader.user) {
+        if own {
             return;
         }
         let raw = src.chat.to_non_ad();
@@ -123,6 +134,104 @@ impl Backend {
         if self.advance_mark(&chat_id, &reader.user, read, ts) || started {
             self.emit_receipts(&chat_id);
         }
+    }
+
+    /// Another device of ours (the phone, WhatsApp Web) read these incoming messages. Ones not
+    /// stored yet are parked: after a start the offline queue hands this over before the
+    /// messages are decrypted, and they must not then count as unread.
+    fn on_read_self(&mut self, r: &Receipt) {
+        let raw = r.source.chat.to_non_ad();
+        if !map::is_supported_chat(&raw) {
+            return;
+        }
+        let chat_id = self.canonical_id(&raw);
+        // In a direct chat the server names our own address as the chat and the real one only
+        // in an attribute the library drops: look for the messages in the chats with unread.
+        let mut chats = vec![chat_id.clone()];
+        if !raw.is_group() && self.names.is_own(&raw.user) {
+            match self.store.unread_chat_ids(NET) {
+                Ok(ids) => {
+                    for id in ids {
+                        if !chats.contains(&id) {
+                            chats.push(id);
+                        }
+                    }
+                }
+                Err(e) => return self.store_failed("read chats", &e),
+            }
+        }
+        let mut through: HashMap<String, i64> = HashMap::new();
+        for id in &r.message_ids {
+            let mut found = false;
+            for chat in &chats {
+                match self.store.message(NET, chat, id) {
+                    Ok(Some(m)) => {
+                        found = true;
+                        if !m.from_me {
+                            let t = through.entry(chat.clone()).or_insert(m.ts);
+                            *t = (*t).max(m.ts);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => return self.store_failed("read message", &e),
+                }
+            }
+            if !found {
+                self.parked_reads.park(
+                    id,
+                    Waiting {
+                        chat_id: chat_id.clone(),
+                        reader: String::new(),
+                        read: true,
+                    },
+                );
+            }
+        }
+        for (chat, ts) in through {
+            self.read_elsewhere(&chat, ts);
+        }
+    }
+
+    /// Another device of ours has read `chat_id` up to `ts`: what is newer stays unread, the
+    /// rest is read, here and for messages that arrive later. Sends nothing.
+    pub(super) fn read_elsewhere(&mut self, chat_id: &str, ts: i64) {
+        let through = self.read_through.entry(chat_id.to_string()).or_insert(ts);
+        *through = (*through).max(ts);
+        let through = *through;
+        let mut c = match self.store.chat(NET, chat_id) {
+            Ok(Some(c)) if c.unread > 0 => c,
+            Ok(_) => return,
+            Err(e) => return self.store_failed("read chat", &e),
+        };
+        // The unread count is the newest incoming messages, as `receipt_batches` reads it. Only
+        // the newest OPEN_LIMIT are looked at: when a chat has more unread than that, the
+        // unread ones older than the window drop out of the count, as if read.
+        let recent = match self.store.messages(NET, chat_id, OPEN_LIMIT) {
+            Ok(m) => m,
+            Err(e) => return self.store_failed("read messages", &e),
+        };
+        let incoming: Vec<&ChatMessage> = recent.iter().filter(|m| !m.from_me).collect();
+        let tail = &incoming[incoming.len().saturating_sub(c.unread as usize)..];
+        let unread = tail.iter().filter(|m| m.ts > through).count() as u32;
+        if unread >= c.unread {
+            return;
+        }
+        if let Err(e) = self.store.set_unread(NET, chat_id, unread) {
+            return self.store_failed("save unread", &e);
+        }
+        c.unread = unread;
+        c.mentions = c.mentions.min(unread);
+        self.emit(Out::ChatUpdated(c));
+    }
+
+    /// True for a new incoming message that a read on another device already covers.
+    pub(super) fn read_elsewhere_covers(&mut self, msg: &ChatMessage) -> bool {
+        let named = !self.parked_reads.take(&msg.id).is_empty();
+        named
+            || self
+                .read_through
+                .get(&msg.chat_id)
+                .is_some_and(|t| msg.ts <= *t)
     }
 
     /// Moves the reader's read (or delivered) mark forward to `ts`. True when it moved.
