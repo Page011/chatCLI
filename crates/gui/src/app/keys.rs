@@ -951,6 +951,18 @@ mod tests {
     }
 
     #[test]
+    fn up_and_down_in_the_box_are_left_to_the_text_field() {
+        // Guard: the shared keymap gives Up and Down a meaning in the message box (for the
+        // terminal app); the window app's text field moves between rows itself.
+        let mut a = app();
+        press(&mut a, Context::List, "i");
+        for k in ["up", "down"] {
+            assert_eq!(press(&mut a, Context::Composer, k), None, "{k}");
+        }
+        assert_eq!(a.selected(N), None);
+    }
+
+    #[test]
     fn esc_in_the_box_drops_a_reply_before_anything_else() {
         let mut a = app();
         press(&mut a, Context::List, "enter");

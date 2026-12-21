@@ -143,8 +143,8 @@ actions! {
     GotoNetwork1 "goto_network_1" "jump to the first network tab",
     GotoNetwork2 "goto_network_2" "jump to the second network tab",
     Help "help" "show this help",
-    Up "up" "up one: the chat, the selected message, a list or the emoji grid; scrolls help",
-    Down "down" "down one: the chat, the selected message, a list or the emoji grid; scrolls help",
+    Up "up" "up one: the chat, the selected message, a list, the emoji grid or a row of the message box; scrolls help",
+    Down "down" "down one: the chat, the selected message, a list, the emoji grid or a row of the message box; scrolls help",
     Top "top" "to the first chat, the oldest message held, or the top of help",
     Bottom "bottom" "to the last chat, the newest message, or the end of help",
     ScreenTop "screen_top" "to the first chat or message on screen; a page up in help",
@@ -687,7 +687,10 @@ pub fn common_applies(action: Action, ctx: Context) -> bool {
         ),
         CursorLeft | CursorRight | WordLeft | WordRight | LineStart | LineEnd | DeleteBack
         | DeleteForward | DeleteWordBack | ClearLine => ctx.types_text(),
-        Up | Down => matches!(ctx, C::List | C::Filter | C::Select | C::Popup | C::Help),
+        Up | Down => matches!(
+            ctx,
+            C::List | C::Filter | C::Select | C::Popup | C::Help | C::Composer
+        ),
         Top | Bottom | ScreenTop | ScreenBottom => matches!(ctx, C::List | C::Select | C::Help),
         ScreenMiddle | Compose => matches!(ctx, C::List | C::Select),
         FilterStart => ctx == C::List,

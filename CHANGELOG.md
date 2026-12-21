@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Window app: the mouse wheel did not scroll a conversation whose messages differ in height: the list jumped straight back to the newest message. Rows coming into view change the list's height in the same frame as the wheel, and that was taken for a layout change rather than the reader scrolling. Whether the list follows the newest message is now decided only when the reader moves it.
 - WhatsApp: chats you read on your phone or another linked device while chatcli was closed no longer come back unread when chatcli starts. chatcli only receives this; it sends nothing back.
 - WhatsApp: a video you send (MP4, M4V, MOV or 3GP, up to 100 MB) arrives in the official apps as a playable video with its length and size, not as a document, from both apps. Other video types (MKV, WebM, AVI) still go as documents.
+- Terminal app: in the message box, Up and Down move the cursor to the line above or below, wrapped lines included, and keep the column. Up on the first line and Down on the last do nothing, as before.
 - Window app: a second click on the same reply quote, after scrolling away, goes to the quoted message again; a quote of a deleted message says "That message was deleted." instead of "not loaded". A long list of keys on the Keys page wraps inside its box instead of squeezing out the words beside it.
 
 ## [0.2.0] - 2026-12-07

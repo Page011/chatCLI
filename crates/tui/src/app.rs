@@ -1609,6 +1609,14 @@ impl App {
                 }
             }
             Context::Composer => match action {
+                // Up and Down move the cursor between the rows of a draft; on the first row
+                // (or the last) they do nothing.
+                Up | Down => {
+                    let w = ui::composer_text_width(self.layout_for(n).composer.width);
+                    if let Some(c) = self.ns_mut(n).composer_mut() {
+                        c.move_row(w, if action == Up { -1 } else { 1 });
+                    }
+                }
                 // The page keys scroll the messages; a page up from the very top asks for older
                 // ones.
                 PageUp | PageDown => {
@@ -4873,6 +4881,53 @@ mod tests {
         app.resize(80, 12);
         let lay = app.layout_in(Rect::new(0, 0, 80, 12));
         assert!(lay.convo.height >= 4, "{}", lay.convo.height);
+    }
+
+    #[test]
+    fn up_and_down_move_the_cursor_between_the_rows_of_a_draft() {
+        let mut app = typing_app();
+        app.resize(80, 30);
+        type_text(&mut app, "first");
+        app.handle_key(key_mod(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "second line");
+        let cursor = |app: &App| app.active().composer().unwrap().cursor();
+        assert_eq!(cursor(&app), 17);
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(cursor(&app), 5, "the shorter row above ends at its end");
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(
+            cursor(&app),
+            5,
+            "the first row keeps the cursor where it is"
+        );
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(cursor(&app), 17, "back at the column the move started at");
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(
+            cursor(&app),
+            17,
+            "the last row keeps the cursor where it is"
+        );
+        assert_eq!(app.context(), Context::Composer);
+    }
+
+    #[test]
+    fn up_and_down_follow_wrapped_rows_and_wide_characters() {
+        let mut app = typing_app();
+        app.resize(80, 30);
+        let width = ui::composer_text_width(app.layout_for(Network::Teams).composer.width);
+        let long = format!("{}\u{4e2d}\u{6587}", "ab".repeat(width / 2 + 3));
+        type_text(&mut app, &long);
+        let cursor = |app: &App| app.active().composer().unwrap().cursor();
+        let end = cursor(&app);
+        app.handle_key(key(KeyCode::Up));
+        let up = cursor(&app);
+        assert!(up < end, "Up moves to the wrapped row above");
+        app.handle_key(key(KeyCode::Down));
+        assert!(cursor(&app) > up, "Down returns to the last row");
+        let last = cursor(&app);
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(cursor(&app), last, "the last row keeps the cursor");
     }
 
     // ---- commands: the : bar, :word in the message box, and F1/F2 ----
