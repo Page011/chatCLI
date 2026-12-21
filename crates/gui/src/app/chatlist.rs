@@ -127,9 +127,27 @@ impl GuiApp {
 
     /// The heading the keys are on, by its name; None when they are on a chat.
     pub fn list_cursor_key(&self) -> Option<&'static str> {
-        self.sections()
-            .and(self.list_cursor)
-            .map(view::Section::key)
+        self.heading_cursor().map(view::Section::key)
+    }
+
+    /// The heading the keys are on, only while that heading is drawn: a filter, the hidden
+    /// chats, another network or a chat update can leave its section empty.
+    pub(super) fn heading_cursor(&self) -> Option<view::Section> {
+        let sections = self.sections()?;
+        let s = self.list_cursor?;
+        view::sectioned(&self.shown_chats(self.active), &sections)
+            .iter()
+            .any(|(h, _)| *h == s)
+            .then_some(s)
+    }
+
+    /// The chats of `n` the list shows, in its order: the hidden ones only when they are shown,
+    /// and only those the filter keeps.
+    pub(super) fn shown_chats(&self, n: Network) -> Vec<&ChatSummary> {
+        let ns = self.ns(n);
+        view::listed(&ns.data, self.show_hidden)
+            .filter(|c| self.list_filter.keeps(c, ns.open.as_deref()))
+            .collect()
     }
 
     /// A click on a section's heading: it folds or opens, and the keys are on it (Enter does
@@ -1525,6 +1543,88 @@ mod tests {
         let loaded = chatcli_core::settings::load_from(&path);
         assert!(loaded.settings.gui.folded_sections.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_heading_the_filter_hides_is_not_where_the_keys_are() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        a.section_toggled("direct");
+        assert_eq!(a.list_cursor_key(), Some("direct"));
+        a.set_list_filter(ListFilter::Groups);
+        assert_eq!(a.list_cursor_key(), None, "Direct is not in the list");
+        a.key(Context::List, parse_key("enter").unwrap());
+        assert_eq!(a.settings().gui.folded_sections, ["direct".to_string()]);
+    }
+
+    #[test]
+    fn unfolding_a_heading_away_from_the_open_chat_keeps_the_keys_there() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        let press = |a: &mut GuiApp, k: &str| a.key(Context::List, parse_key(k).unwrap());
+        press(&mut a, "G");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d3"));
+        a.section_toggled("unread");
+        press(&mut a, "enter");
+        assert!(a.settings().gui.folded_sections.is_empty());
+        press(&mut a, "j");
+        assert_eq!(a.ns(W).open.as_deref(), Some("g2"), "down goes into Unread");
+        a.section_toggled("unread");
+        press(&mut a, "enter");
+        press(&mut a, "k");
+        assert_eq!(a.ns(W).open.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn top_from_an_open_heading_opens_the_first_chat() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        a.section_toggled("pinned");
+        a.section_toggled("pinned");
+        assert_eq!(a.list_cursor_key(), Some("pinned"));
+        a.key(Context::List, parse_key("g").unwrap());
+        assert_eq!(a.ns(W).open.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn n_says_so_when_the_open_chat_kept_in_a_folded_section_gets_unread() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        let press = |a: &mut GuiApp, k: &str| a.key(Context::List, parse_key(k).unwrap());
+        press(&mut a, "G");
+        assert_eq!(a.ns(W).open.as_deref(), Some("d3"));
+        for c in &mut a.ns_mut(W).data.chats {
+            c.unread = u32::from(c.id == "d3");
+        }
+        a.section_toggled("direct");
+        press(&mut a, "n");
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("Unread chats are in a folded section.")
+        );
+    }
+
+    #[test]
+    fn n_names_unread_chats_a_filter_leaves_out_before_a_muted_one_it_shows() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        let notice = |a: &GuiApp| a.notice().map(|n| n.text.clone());
+        // Unread folded, Groups on: g2 (muted, unread) is in the list; d1 and d2 (unread) are not.
+        a.section_toggled("unread");
+        a.set_list_filter(ListFilter::Groups);
+        a.key(Context::List, parse_key("n").unwrap());
+        assert_eq!(notice(&a).as_deref(), Some("No unread chats in this list."));
+        // With d1 and d2 read, only the muted group has unread messages.
+        for c in &mut a.ns_mut(W).data.chats {
+            if c.id.starts_with('d') {
+                c.unread = 0;
+            }
+        }
+        a.key(Context::List, parse_key("n").unwrap());
+        assert_eq!(
+            notice(&a).as_deref(),
+            Some("Only muted chats have unread messages.")
+        );
     }
 
     #[test]

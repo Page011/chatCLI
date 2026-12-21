@@ -4,6 +4,8 @@
 //! do not edit text are taken, so typing, the cursor keys and the clipboard stay the box's own.
 //! Keys only the window has (Ctrl+K, Ctrl+O, the pickers' own keys) stay in the `.slint` files.
 
+use std::collections::HashSet;
+
 use chatcli_client::chats;
 use chatcli_client::keymap::{Action, Context, KeyChord, KeyCode, KeyModifiers, Step};
 use chatcli_core::model::{Command, Network};
@@ -323,12 +325,10 @@ impl GuiApp {
 
     /// Where the list's keys can stop, in the order the list shows them: every chat, and in the
     /// sections the heading of each folded one (it has no chat to land on, so the heading is the
-    /// only way to open it from the keyboard). The headings of open sections are skipped.
+    /// only way to open it from the keyboard). The heading of an open section is a stop only
+    /// while the keys are on it, so Up and Down move on from where they are.
     fn list_stops(&self, n: Network) -> Vec<Stop> {
-        let ns = self.ns(n);
-        let shown: Vec<_> = view::listed(&ns.data, self.show_hidden)
-            .filter(|c| self.list_filter.keeps(c, ns.open.as_deref()))
-            .collect();
+        let shown = self.shown_chats(n);
         let Some(sections) = self.sections() else {
             return shown.iter().map(|c| Stop::Chat(c.id.clone())).collect();
         };
@@ -338,7 +338,10 @@ impl GuiApp {
                 if sections.folded.contains(&s) {
                     vec![Stop::Head(s)]
                 } else {
-                    chats.iter().map(|c| Stop::Chat(c.id.clone())).collect()
+                    let head = (sections.cursor == Some(s)).then_some(Stop::Head(s));
+                    head.into_iter()
+                        .chain(chats.iter().map(|c| Stop::Chat(c.id.clone())))
+                        .collect()
                 }
             })
             .collect()
@@ -359,7 +362,7 @@ impl GuiApp {
     /// of the folded section that holds the open chat.
     fn stop_now(&self, n: Network, stops: &[Stop]) -> Option<usize> {
         let find = |want: &Stop| stops.iter().position(|s| s == want);
-        if let Some(s) = self.sections().and(self.list_cursor) {
+        if let Some(s) = self.heading_cursor() {
             if let Some(at) = find(&Stop::Head(s)) {
                 return Some(at);
             }
@@ -373,6 +376,41 @@ impl GuiApp {
         })
     }
 
+    /// Why `n` / `N` found no chat to go to. A muted chat is never gone to; an unmuted chat with
+    /// unread messages can still be out of reach, under a folded section or outside the list (a
+    /// filter, or a hidden chat). The first reason that holds is said.
+    fn no_unread_reason(&self, n: Network) -> &'static str {
+        let shown = self.shown_chats(n);
+        let listed: HashSet<&str> = shown.iter().map(|c| c.id.as_str()).collect();
+        let folded: HashSet<&str> = self.sections().map_or_else(HashSet::new, |sections| {
+            view::sectioned(&shown, &sections)
+                .into_iter()
+                .filter(|(s, _)| sections.folded.contains(s))
+                .flat_map(|(_, chats)| chats)
+                .map(|c| c.id.as_str())
+                .collect()
+        });
+        let (mut in_fold, mut outside, mut muted) = (false, false, false);
+        for c in self.ns(n).data.chats.iter().filter(|c| c.unread > 0) {
+            if chats::is_muted(c, self.now_ms) {
+                muted = true;
+            } else if folded.contains(c.id.as_str()) {
+                in_fold = true;
+            } else if !listed.contains(c.id.as_str()) {
+                outside = true;
+            }
+        }
+        if in_fold {
+            "Unread chats are in a folded section."
+        } else if outside {
+            "No unread chats in this list."
+        } else if muted {
+            "Only muted chats have unread messages."
+        } else {
+            "No unread chats."
+        }
+    }
+
     fn list_key(&mut self, n: Network, action: Action) -> Option<Out> {
         let stops = self.list_stops(n);
         let open = self.ns(n).open.clone();
@@ -383,7 +421,10 @@ impl GuiApp {
             Action::Down => at.map_or(Some(0), |i| Some(i + 1)),
             Action::PageUp => at.map_or(Some(0), |i| Some(i.saturating_sub(LIST_PAGE))),
             Action::PageDown => at.map_or(Some(0), |i| Some(i + LIST_PAGE)),
-            Action::Top => Some(0),
+            // An open section's heading can lead the stops while the keys are on it: skip it.
+            Action::Top => Some(usize::from(stops.first().is_some_and(
+                |s| matches!(s, Stop::Head(h) if self.sections().is_some_and(|x| !x.folded.contains(h))),
+            ))),
             Action::Bottom => last,
             Action::NextUnread | Action::PrevUnread => {
                 let ids = self.list_ids(n);
@@ -392,28 +433,8 @@ impl GuiApp {
                     .and_then(|o| ids.iter().position(|i| i == o));
                 let to = self.unread_after(n, &ids, at_id, action == Action::NextUnread);
                 if to.is_none() {
-                    // As in the terminal: say why nothing moved. Only the chats the list shows
-                    // can be reached, so a filter or a folded section is said too.
-                    let shown: std::collections::HashSet<&str> =
-                        ids.iter().map(String::as_str).collect();
-                    let (here, elsewhere) =
-                        self.ns(n).data.chats.iter().filter(|c| c.unread > 0).fold(
-                            (false, false),
-                            |(here, elsewhere), c| {
-                                if shown.contains(c.id.as_str()) {
-                                    (true, elsewhere)
-                                } else {
-                                    (here, true)
-                                }
-                            },
-                        );
-                    let words = if here {
-                        "Only muted chats have unread messages."
-                    } else if elsewhere {
-                        "No unread chats in this list."
-                    } else {
-                        "No unread chats."
-                    };
+                    // As in the terminal: say why nothing moved.
+                    let words = self.no_unread_reason(n);
                     self.push_notice(n, words, false);
                 }
                 to.and_then(|t| stops.iter().position(|s| *s == Stop::Chat(ids[t].clone())))
@@ -469,10 +490,11 @@ impl GuiApp {
             Action::Hide => Some(ChatAction::Hide),
             _ => None,
         };
+        let head = self.heading_cursor();
         match action {
             // Enter on a section's heading folds it or opens it.
-            Action::Accept if self.list_cursor_key().is_some() => {
-                if let Some(s) = self.list_cursor {
+            Action::Accept if head.is_some() => {
+                if let Some(s) = head {
                     self.fold_toggle(s);
                 }
                 Some(Vec::new())
@@ -811,6 +833,34 @@ mod tests {
     }
 
     #[test]
+    fn n_with_unread_folded_says_it_is_folded() {
+        let mut s = Settings::default();
+        s.gui.chat_sections = true;
+        s.gui.folded_sections = vec!["unread".into()];
+        let mut a = app_with(s);
+        press(&mut a, Context::List, "n");
+        assert_ne!(open(&a), Some("b"));
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("Unread chats are in a folded section.")
+        );
+        assert_eq!(a.settings().gui.folded_sections, ["unread".to_string()]);
+        a.ns_mut(N)
+            .data
+            .chats
+            .iter_mut()
+            .find(|c| c.id == "b")
+            .unwrap()
+            .flags
+            .muted_until = Some(chatcli_core::model::MUTE_FOREVER);
+        press(&mut a, Context::List, "n");
+        assert_eq!(
+            a.notice().map(|n| n.text.clone()).as_deref(),
+            Some("Only muted chats have unread messages.")
+        );
+    }
+
+    #[test]
     fn n_with_a_filter_names_only_the_chats_the_list_shows() {
         let mut a = app();
         // c is a group with nothing unread; b, the only unread chat, is not a group.
@@ -828,16 +878,17 @@ mod tests {
             a.notice().map(|n| n.text.clone()).as_deref(),
             Some("No unread chats in this list.")
         );
-        // A muted unread group in the list: that is why nothing moved.
-        let c = a
-            .ns_mut(N)
-            .data
-            .chats
-            .iter_mut()
-            .find(|c| c.id == "c")
-            .unwrap();
-        c.unread = 1;
-        c.flags.muted_until = Some(chatcli_core::model::MUTE_FOREVER);
+        // b read, and a muted unread group in the list: that is why nothing moved.
+        for c in &mut a.ns_mut(N).data.chats {
+            match c.id.as_str() {
+                "b" => c.unread = 0,
+                "c" => {
+                    c.unread = 1;
+                    c.flags.muted_until = Some(chatcli_core::model::MUTE_FOREVER);
+                }
+                _ => {}
+            }
+        }
         press(&mut a, Context::List, "n");
         assert_eq!(
             a.notice().map(|n| n.text.clone()).as_deref(),

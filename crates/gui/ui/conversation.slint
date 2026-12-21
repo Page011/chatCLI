@@ -1264,15 +1264,21 @@ export component Conversation inherits Rectangle {
         if (root.select-row < 0 || root.select-rows <= 0) { return 100000px; }
         return abs(list.content-height * root.select-row / root.select-rows + list.content-y - list.visible-height / 2);
     }
-    // The zoom moved: every row has a new height, which the layout has not worked out yet when
-    // this runs. The newest message stays followed; a selected message is taken back into view
-    // by the timer below, as a jump does it (the view goes to where an average row would be, the
-    // row asks to be shown, or shows itself once it is drawn); rows being added above stop
-    // being held.
+    // The zoom, density or layout moved: every row has a new height, which the layout has not
+    // worked out yet when this runs. The newest message stays followed; a selected message is
+    // taken back into view by the timer below, as a jump does it (the view goes to where an
+    // average row would be, the row asks to be shown, or shows itself once it is drawn); rows
+    // being added above stop being held.
     property <float> zoom: Theme.zoom;
     property <int> reveal-token;
     property <int> zoom-ticks: 60;
-    changed zoom => {
+    changed zoom => { root.relayout(); }
+    // The density and the message layout change the row heights the same way.
+    property <bool> compact: Theme.compact;
+    changed compact => { root.relayout(); }
+    property <bool> bubbles: Theme.bubbles;
+    changed bubbles => { root.relayout(); }
+    function relayout() {
         root.anchoring = false;
         if (root.stick) {
             root.to-bottom();
