@@ -7,11 +7,12 @@
 //! kind; the app handles them itself.
 
 use chatcli_core::settings::{
-    accent_rgb, accent_spelling, fill_spelling, GuiSettings, SettingEdit, SettingValue, Settings,
-    CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN, CHAT_PATTERNS, DATE_ORDERS, GUI_ACCENTS,
-    GUI_MOTIONS, GUI_RADIUS_MAX, GUI_THEMES, GUI_ZOOM_DEFAULT, GUI_ZOOM_MAX, GUI_ZOOM_MIN,
-    GUI_ZOOM_STEP, MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS, SIDE_PANEL_MAX,
-    SIDE_PANEL_MIN, TIME_FORMATS,
+    accent_rgb, accent_spelling, fill_spelling, switch_setting, GuiSettings, SettingEdit,
+    SettingValue, Settings, CHAT_LIST_AVATARS, CHAT_LIST_MAX, CHAT_LIST_MIN, CHAT_PATTERNS,
+    CHAT_SECTION_MODES, DATE_ORDERS, GUI_ACCENTS, GUI_DENSITIES, GUI_MOTIONS, GUI_RADIUS_MAX,
+    GUI_THEMES, GUI_ZOOM_DEFAULT, GUI_ZOOM_MAX, GUI_ZOOM_MIN, GUI_ZOOM_STEP, LAYOUT_PRESETS,
+    MESSAGE_LAYOUTS, NETWORK_COLUMNS, NOTIFY_PREVIEWS, SIDE_PANEL_MAX, SIDE_PANEL_MIN,
+    SIDE_PANEL_MODES, TIME_FORMATS, TOP_BAR_MODES,
 };
 
 use crate::colours::{self, Rgb};
@@ -76,6 +77,11 @@ pub enum Id {
     DateOrder,
     MessageLayout,
     NetworkColumn,
+    Preset,
+    ChatSections,
+    SidePanel,
+    TopBar,
+    Density,
     NotifEnabled,
     NotifPreview,
     NotifSound,
@@ -92,7 +98,7 @@ pub enum Id {
 }
 
 impl Id {
-    pub const ALL: [Id; 27] = [
+    pub const ALL: [Id; 32] = [
         Id::Theme,
         Id::Radius,
         Id::Motion,
@@ -107,6 +113,11 @@ impl Id {
         Id::DateOrder,
         Id::MessageLayout,
         Id::NetworkColumn,
+        Id::Preset,
+        Id::ChatSections,
+        Id::SidePanel,
+        Id::TopBar,
+        Id::Density,
         Id::NotifEnabled,
         Id::NotifPreview,
         Id::NotifSound,
@@ -139,6 +150,11 @@ impl Id {
             Id::DateOrder => "layout.date_order",
             Id::MessageLayout => "gui.message_layout",
             Id::NetworkColumn => "gui.networks",
+            Id::Preset => "gui.preset",
+            Id::ChatSections => "gui.chat_sections",
+            Id::SidePanel => "gui.side_panel",
+            Id::TopBar => "gui.top_bar",
+            Id::Density => "gui.density",
             Id::NotifEnabled => "notifications.enabled",
             Id::NotifPreview => "notifications.preview",
             Id::NotifSound => "notifications.sound",
@@ -225,6 +241,16 @@ const MOTION_LABELS: [(&str, &str); 3] = [("system", "System"), ("on", "On"), ("
 const PATTERN_LABELS: [(&str, &str); 3] = [("plain", "Plain"), ("dots", "Dots"), ("grid", "Grid")];
 const LAYOUT_LABELS: [(&str, &str); 2] = [("list", "List"), ("bubbles", "Bubbles")];
 const NETWORK_LABELS: [(&str, &str); 2] = [("full", "Full"), ("thin", "Thin")];
+const PRESET_LABELS: [(&str, &str); 3] = [
+    ("classic", "Classic"),
+    ("compact", "Compact"),
+    ("grouped", "Grouped"),
+];
+const SWITCH_LABELS: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
+const PANEL_LABELS: [(&str, &str); 2] = [("closed", "Closed"), ("open", "Open")];
+const DENSITY_LABELS: [(&str, &str); 2] = [("comfortable", "Comfortable"), ("compact", "Compact")];
+/// What the Preset row says when the keys match none of the presets.
+pub const PRESET_CUSTOM: &str = "Custom";
 const TIME_LABELS: [(&str, &str); 2] = [("24h", "24h"), ("12h", "12h")];
 const DATE_LABELS: [(&str, &str); 3] = [
     ("dmy", "DD/MM/YY"),
@@ -249,6 +275,10 @@ fn spelling_for(table: &[(&'static str, &'static str)], label: &str) -> Option<&
         .iter()
         .find(|(_, l)| l.eq_ignore_ascii_case(label.trim()))
         .map(|(s, _)| *s)
+}
+
+fn spelling_of(modes: &[(&'static str, bool)], on: bool) -> &'static str {
+    modes.iter().find(|(_, v)| *v == on).map_or("", |(n, _)| n)
 }
 
 fn on_off(on: bool) -> String {
@@ -403,6 +433,25 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
             },
         ],
         Page::Layout => vec![
+            Row {
+                value: s
+                    .gui
+                    .preset()
+                    .map_or(PRESET_CUSTOM, |p| {
+                        LAYOUT_PRESETS
+                            .iter()
+                            .find(|(_, q)| *q == p)
+                            .map_or("", |(n, _)| label_for(&PRESET_LABELS, n))
+                    })
+                    .to_string(),
+                ..choice(
+                    Id::Preset,
+                    "Preset",
+                    "Sets the rows below. Change one and this reads Custom.",
+                    &PRESET_LABELS,
+                    "",
+                )
+            },
             choice(
                 Id::TimeFormat,
                 "Time format",
@@ -442,6 +491,37 @@ pub fn rows(page: Page, s: &Settings) -> Vec<Row> {
                     .iter()
                     .find(|(_, c)| *c == s.gui.networks)
                     .map_or("", |(n, _)| n),
+            ),
+            choice(
+                Id::ChatSections,
+                "Chat sections",
+                "On: the list in groups (Pinned, Unread, Groups, Direct) that fold.",
+                &SWITCH_LABELS,
+                spelling_of(&CHAT_SECTION_MODES, s.gui.chat_sections),
+            ),
+            choice(
+                Id::SidePanel,
+                "Side panel",
+                "Open: beside every chat when the window is wide enough.",
+                &PANEL_LABELS,
+                spelling_of(&SIDE_PANEL_MODES, s.gui.side_panel_kept),
+            ),
+            choice(
+                Id::TopBar,
+                "Top bar",
+                "On: a search field across the top. Hides Find a chat.",
+                &SWITCH_LABELS,
+                spelling_of(&TOP_BAR_MODES, s.gui.top_bar),
+            ),
+            choice(
+                Id::Density,
+                "Density",
+                "Compact: one-line chats, tighter messages, small avatars.",
+                &DENSITY_LABELS,
+                GUI_DENSITIES
+                    .iter()
+                    .find(|(_, d)| *d == s.gui.density)
+                    .map_or("comfortable", |(n, _)| n),
             ),
         ],
         Page::Notifications => vec![
@@ -600,6 +680,18 @@ pub fn change_side_panel_open(s: &Settings, open: bool) -> (Settings, Vec<Settin
     let mut n = s.clone();
     n.gui.side_panel_open = open;
     let edits = edit("gui", "side_panel_open", SettingValue::Bool(open));
+    (n, edits)
+}
+
+/// A section was folded or opened: the new settings and the file edit.
+pub fn change_folded_sections(s: &Settings, folded: Vec<String>) -> (Settings, Vec<SettingEdit>) {
+    let mut n = s.clone();
+    n.gui.folded_sections = folded.clone();
+    let edits = if folded.is_empty() {
+        vec![SettingEdit::remove("gui", "folded_sections")]
+    } else {
+        edit("gui", "folded_sections", SettingValue::List(folded))
+    };
     (n, edits)
 }
 
@@ -775,6 +867,91 @@ pub fn change(s: &Settings, id: Id, value: &str) -> Done {
                 .copied()
                 .ok_or("INVALID - no such column")?;
             n.gui.networks = v;
+            edit(table, key, v.to_setting())
+        }
+        Id::Preset => {
+            let sp = spelled(&PRESET_LABELS)?;
+            let (_, preset) = LAYOUT_PRESETS
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such preset")?;
+            let names_layout = preset.apply(&mut n.gui);
+            let mut e = vec![
+                SettingEdit::set(table, "networks", n.gui.networks.to_setting()),
+                SettingEdit::set(
+                    table,
+                    "chat_sections",
+                    switch_setting(&CHAT_SECTION_MODES, n.gui.chat_sections),
+                ),
+                SettingEdit::set(
+                    table,
+                    "side_panel",
+                    switch_setting(&SIDE_PANEL_MODES, n.gui.side_panel_kept),
+                ),
+                SettingEdit::set(
+                    table,
+                    "side_panel_open",
+                    SettingValue::Bool(n.gui.side_panel_open),
+                ),
+                SettingEdit::set(
+                    table,
+                    "top_bar",
+                    switch_setting(&TOP_BAR_MODES, n.gui.top_bar),
+                ),
+                SettingEdit::set(table, "density", n.gui.density.to_setting()),
+            ];
+            if names_layout {
+                e.push(SettingEdit::set(
+                    table,
+                    "message_layout",
+                    n.gui.message_layout.to_setting(),
+                ));
+            }
+            e
+        }
+        Id::ChatSections => {
+            let sp = spelled(&SWITCH_LABELS)?;
+            n.gui.chat_sections = sp == "on";
+            edit(
+                table,
+                key,
+                switch_setting(&CHAT_SECTION_MODES, n.gui.chat_sections),
+            )
+        }
+        Id::SidePanel => {
+            let sp = spelled(&PANEL_LABELS)?;
+            n.gui.side_panel_kept = sp == "open";
+            let mut e = edit(
+                table,
+                key,
+                switch_setting(&SIDE_PANEL_MODES, n.gui.side_panel_kept),
+            );
+            // Open shows at once: the panel's own state follows (closing it is the header
+            // button's job, so Closed leaves it as it is).
+            if n.gui.side_panel_kept && !n.gui.side_panel_open {
+                n.gui.side_panel_open = true;
+                e.push(SettingEdit::set(
+                    table,
+                    "side_panel_open",
+                    SettingValue::Bool(true),
+                ));
+            }
+            e
+        }
+        Id::TopBar => {
+            let sp = spelled(&SWITCH_LABELS)?;
+            n.gui.top_bar = sp == "on";
+            edit(table, key, switch_setting(&TOP_BAR_MODES, n.gui.top_bar))
+        }
+        Id::Density => {
+            let sp = spelled(&DENSITY_LABELS)?;
+            let (_, v) = GUI_DENSITIES
+                .iter()
+                .find(|(name, _)| *name == sp)
+                .copied()
+                .ok_or("INVALID - no such density")?;
+            n.gui.density = v;
             edit(table, key, v.to_setting())
         }
         Id::NotifPreview => {
@@ -1172,6 +1349,10 @@ mod tests {
                 // Reset writes one edit for each colour key (tested on its own).
                 Kind::Action => continue,
             };
+            // A preset writes every key it names (tested on its own).
+            if id == Id::Preset {
+                continue;
+            }
             let (_, edits) = run(&s, id, &value);
             assert_eq!(edits.len(), 1, "{id:?}");
             let (table, key) = id.key().split_once('.').unwrap();
@@ -1322,5 +1503,133 @@ mod tests {
         assert_eq!(r.options.len(), GUI_ACCENTS.len());
         assert_eq!(r.swatches.len(), GUI_ACCENTS.len());
         assert_eq!(r.swatches[0], (0x4a, 0x53, 0xd0));
+    }
+
+    #[test]
+    fn the_layout_page_has_the_preset_and_the_four_choices_and_each_writes_its_key() {
+        use chatcli_core::settings::GuiDensity;
+        let s = Settings::default();
+        let page = rows(Page::Layout, &s);
+        let ids: Vec<Id> = page.iter().map(|r| r.id).collect();
+        assert_eq!(
+            ids[..1],
+            [Id::Preset],
+            "the preset comes first, the rows it sets follow"
+        );
+        for id in [Id::ChatSections, Id::SidePanel, Id::TopBar, Id::Density] {
+            assert!(ids.contains(&id), "{id:?}");
+        }
+        let row = |id| page.iter().find(|r| r.id == id).cloned().unwrap();
+        assert_eq!(row(Id::Preset).value, "Classic");
+        assert_eq!(row(Id::Preset).options, ["Classic", "Compact", "Grouped"]);
+        assert_eq!(row(Id::ChatSections).value, "Off");
+        assert_eq!(row(Id::SidePanel).value, "Closed");
+        assert_eq!(row(Id::TopBar).value, "Off");
+        assert_eq!(row(Id::Density).value, "Comfortable");
+
+        let (n, e) = run(&s, Id::ChatSections, "On");
+        assert!(n.gui.chat_sections);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "chat_sections",
+                SettingValue::str("on")
+            )]
+        );
+        let (n, e) = run(&s, Id::TopBar, "On");
+        assert!(n.gui.top_bar);
+        assert_eq!(e[0].key, "top_bar");
+        let (n, e) = run(&s, Id::Density, "Compact");
+        assert_eq!(n.gui.density, GuiDensity::Compact);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "density",
+                SettingValue::str("compact")
+            )]
+        );
+        // Open shows the panel at once, so the panel's own state is written with it.
+        let (n, e) = run(&s, Id::SidePanel, "Open");
+        assert!(n.gui.side_panel_kept && n.gui.side_panel_open);
+        assert_eq!(
+            e,
+            vec![
+                SettingEdit::set("gui", "side_panel", SettingValue::str("open")),
+                SettingEdit::set("gui", "side_panel_open", SettingValue::Bool(true)),
+            ]
+        );
+        for (id, bad) in [
+            (Id::ChatSections, "Maybe"),
+            (Id::SidePanel, "On"),
+            (Id::TopBar, "Open"),
+            (Id::Density, "Cozy"),
+            (Id::Preset, "Custom"),
+        ] {
+            assert!(err(&s, id, bad).starts_with("INVALID"), "{id:?} {bad}");
+        }
+    }
+
+    #[test]
+    fn a_preset_writes_only_the_keys_it_names_and_the_row_then_reads_custom() {
+        use chatcli_core::settings::MessageLayout;
+        let s = Settings::default();
+        let (n, e) = run(&s, Id::Preset, "Grouped");
+        let keys: Vec<&str> = e.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "networks",
+                "chat_sections",
+                "side_panel",
+                "side_panel_open",
+                "top_bar",
+                "density",
+                "message_layout"
+            ]
+        );
+        let value = |s: &Settings| {
+            rows(Page::Layout, s)
+                .into_iter()
+                .find(|r| r.id == Id::Preset)
+                .unwrap()
+                .value
+        };
+        assert_eq!(value(&n), "Grouped");
+        let (c, e) = run(&n, Id::Preset, "Compact");
+        assert!(
+            e.iter().all(|x| x.key != "message_layout"),
+            "Compact names no message layout"
+        );
+        assert_eq!(
+            c.gui.message_layout,
+            MessageLayout::Bubbles,
+            "left as it was"
+        );
+        assert_eq!(value(&c), "Compact");
+        let (custom, _) = run(&c, Id::TopBar, "Off");
+        assert_eq!(value(&custom), PRESET_CUSTOM);
+        let (classic, _) = run(&custom, Id::Preset, "Classic");
+        assert_eq!(classic.gui, GuiSettings::default());
+        assert_eq!(value(&classic), "Classic");
+    }
+
+    #[test]
+    fn folding_a_section_writes_the_list_and_opening_the_last_one_removes_the_key() {
+        let s = Settings::default();
+        let (n, e) = change_folded_sections(&s, vec!["groups".into()]);
+        assert_eq!(n.gui.folded_sections, ["groups"]);
+        assert_eq!(
+            e,
+            vec![SettingEdit::set(
+                "gui",
+                "folded_sections",
+                SettingValue::List(vec!["groups".into()])
+            )]
+        );
+        let (n, e) = change_folded_sections(&n, Vec::new());
+        assert!(n.gui.folded_sections.is_empty());
+        assert_eq!(e, vec![SettingEdit::remove("gui", "folded_sections")]);
     }
 }

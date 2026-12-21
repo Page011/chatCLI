@@ -13,7 +13,9 @@ use std::time::Duration;
 use chatcli_core::log;
 use chatcli_core::model::{now_ms, CommandTx, Event, EventRx, Network, Status};
 use chatcli_core::runtime::UiCtx;
-use chatcli_core::settings::{ChatPattern, GuiSettings, GuiTheme, MessageLayout, NetworkColumn};
+use chatcli_core::settings::{
+    ChatPattern, GuiDensity, GuiSettings, GuiTheme, MessageLayout, NetworkColumn,
+};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
@@ -237,6 +239,8 @@ struct Shown {
     colours: Option<(String, String, String, String, ChatPattern)>,
     /// The network column and chat list width last given to the window, likewise.
     columns: Option<(bool, u16)>,
+    /// Compact rows and the top bar, last given to the window.
+    arrangement: Option<(bool, bool)>,
     panel_width: Option<u16>,
     qr_code: String,
     qr: Image,
@@ -1289,6 +1293,10 @@ impl Shell {
             }
             Vec::new()
         }));
+        on!(on_section_toggled, |s, key| s.run(|app| {
+            app.section_toggled(&key);
+            Vec::new()
+        }));
         on!(on_list_menu_requested, |s, x, y| s.run(|app| {
             if app.unread_chats() > 0 {
                 app.list_menu_open(x, y);
@@ -1411,6 +1419,15 @@ impl Shell {
             win.set_rail_thin(columns.0);
             win.set_list_width(f32::from(columns.1));
         }
+        let arrangement = (
+            app.settings().gui.density == GuiDensity::Compact,
+            app.settings().gui.top_bar,
+        );
+        if shown.arrangement != Some(arrangement) {
+            shown.arrangement = Some(arrangement);
+            win.global::<Theme>().set_compact(arrangement.0);
+            win.set_top_bar(arrangement.1);
+        }
         let panel_width = app.settings().gui.side_panel_width;
         if shown.panel_width != Some(panel_width) {
             shown.panel_width = Some(panel_width);
@@ -1463,8 +1480,11 @@ impl Shell {
                 &clock,
                 fmt,
                 app.show_hidden(),
-                app.list_filter(),
-                ns.open.as_deref(),
+                view::ListQuery {
+                    filter: app.list_filter(),
+                    open: ns.open.as_deref(),
+                    sections: app.sections().as_ref(),
+                },
                 media,
             ),
             |c| bind::chat_row(c, media),
@@ -1474,10 +1494,13 @@ impl Shell {
         win.set_list_empty(app.list_empty_text().into());
         let open = ns.open.clone().unwrap_or_default();
         win.set_current(open.as_str().into());
-        let row = shown
-            .chats
-            .iter()
-            .position(|c| c.section.is_empty() && c.id == open);
+        let row = match app.list_cursor_key() {
+            Some(key) => shown.chats.iter().position(|c| c.section_key == key),
+            None => shown
+                .chats
+                .iter()
+                .position(|c| c.section.is_empty() && c.id == open),
+        };
         win.set_current_row(row.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1));
         let title = ns
             .data

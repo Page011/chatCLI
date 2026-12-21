@@ -2,7 +2,7 @@ import { Theme, Look } from "theme.slint";
 import { NetTab, ChatRow, MsgRow, Reaction, Attachment, FileCard, SwitchRow, EmojiRow, MenuRow, PrefRow, TeamsForm, RelayInfo, RelayLine, AboutLine, KeyLine, PopupRow, StickerRow, MemberRow, FindRow, PanelCell, PanelMediaRow, PanelDocRow, PanelLinkRow } from "data.slint";
 import { Rail, Sidebar } from "sidebar.slint";
 import { Conversation, DropOverlay, NowStrip } from "conversation.slint";
-import { SignIn, Settings, Switcher, EmojiPicker, PromptDialog, ChatMenu, SidePanel, FindPanel } from "panels.slint";
+import { SignIn, Settings, Switcher, TopBar, EmojiPicker, PromptDialog, ChatMenu, SidePanel, FindPanel } from "panels.slint";
 import { Icon, PrimaryButton } from "parts.slint";
 import "fonts/InterVariable.ttf";
 
@@ -118,6 +118,11 @@ export component MainWindow inherits Window {
 
     in property <bool> switcher-open;
     in property <[SwitchRow]> switch-rows;
+    // The search field across the top (the setting [gui] top_bar): the chat list's Find box goes,
+    // and the switcher list opens under the field.
+    in property <bool> top-bar: false;
+    property <length> top-h: root.top-bar ? 40px * Theme.zoom : 0px;
+    changed switcher-open => { if (!self.switcher-open) { topbar.text = ""; } else if (root.top-bar) { topbar.engage(); } }
 
     in property <bool> picker-open;
     in property <[EmojiRow]> picker-recent;
@@ -193,6 +198,8 @@ export component MainWindow inherits Window {
     in property <int> list-unread;
     in property <string> list-empty;
     callback filter-picked(string);
+    // A section heading of the chat list was clicked (its name as the settings spell it).
+    callback section-toggled(string);
     callback list-menu-requested(length, length);
 
     in property <bool> menu-open;
@@ -369,12 +376,25 @@ export component MainWindow inherits Window {
             reject
         }
 
-        // Placed by hand (not sized from the layout) because the list's width reads the window's.
-        HorizontalLayout {
+        topbar := TopBar {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            height: root.top-h;
+            visible: root.top-bar;
+            active: !root.settings-open && root.screen != "signin" && !root.prompt-open;
+            edited(t) => { if (!root.switcher-open) { root.switcher-toggle(); } root.switcher-query(t); }
+            move(d) => { root.switcher-move(d); }
+            chosen => { root.switcher-accept(); }
+            close => { root.switcher-close(); root.hold-keys(); }
+            engaged => { if (!root.switcher-open) { root.switcher-toggle(); } }
+        }
+        // Placed by hand (not sized from the layout) because the list's width reads the window's.
+        HorizontalLayout {
+            x: 0px;
+            y: root.top-h;
+            width: parent.width;
+            height: parent.height - root.top-h;
             Rail {
                 nets: root.nets;
                 active: root.active;
@@ -424,6 +444,8 @@ export component MainWindow inherits Window {
                 filter-picked(f) => { root.filter-picked(f); }
                 header-menu(x, y) => { root.list-menu-requested(x, y); }
                 can-search: root.screen != "signin";
+                show-find: !root.top-bar;
+                section-toggled(k) => { root.section-toggled(k); }
                 picked(id) => { root.chat-picked(id); }
                 find => { root.switcher-toggle(); }
                 menu(id, x, y) => { root.menu-requested(id, x, y); }
@@ -606,9 +628,9 @@ export component MainWindow inherits Window {
         // the conversation when the list is hidden, so the list can be dragged back out.
         if !root.settings-open: Rectangle {
             x: root.rail-width + (root.shown-width > 0px ? root.shown-width - 3px * Theme.zoom : 0px);
-            y: 0px;
+            y: root.top-h;
             width: 6px * Theme.zoom;
-            height: parent.height;
+            height: parent.height - root.top-h;
             accessible-role: none;
             TouchArea {
                 mouse-cursor: col-resize;
@@ -639,9 +661,9 @@ export component MainWindow inherits Window {
     // panel, never past what leaves the conversation its 424 px; a double click puts it back.
     if root.panel-shown > 0px: Rectangle {
         x: root.width - root.panel-shown - 3px * Theme.zoom;
-        y: 0px;
+        y: root.top-h;
         width: 6px * Theme.zoom;
-        height: parent.height;
+        height: parent.height - root.top-h;
         accessible-role: none;
         TouchArea {
             mouse-cursor: col-resize;
@@ -694,6 +716,9 @@ export component MainWindow inherits Window {
         closed => { root.menu-closed(); }
     }
     if root.switcher-open: Switcher {
+        y: root.top-h;
+        height: parent.height - root.top-h;
+        anchored: root.top-bar;
         rows: root.switch-rows;
         query-edited(t) => { root.switcher-query(t); }
         move(d) => { root.switcher-move(d); }

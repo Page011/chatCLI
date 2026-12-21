@@ -165,17 +165,21 @@ component ChatItem inherits Rectangle {
     // The chat list has the keys: the current row's border is the focus colour.
     in property <bool> keyed;
     // Only the avatar: the narrow list.
-    in property <bool> compact;
+    in property <bool> narrow;
     callback picked();
+    // A section's heading was clicked.
+    callback toggled();
     // The chat menu was asked for at this place in the window (right-click or "more").
     callback menu(length, length);
-    height: chat.section != "" ? 30px * Theme.zoom : 50px * Theme.zoom;
-    if chat.section != "" && root.compact: Rectangle {
+    // What a screen reader says of a section's heading: its name, how many chats, folded or open.
+    property <string> head-label: chat.section + ", " + chat.count + (chat.count == 1 ? " chat" : " chats") + ", " + (chat.folded ? "folded" : "open");
+    height: chat.section != "" ? 30px * Theme.zoom : Theme.chat-row;
+    if chat.section != "" && !chat.foldable && root.narrow: Rectangle {
         accessible-role: text;
         accessible-label: chat.section;
         Rectangle { x: Theme.s3; y: parent.height / 2; width: parent.width - 2 * Theme.s3; height: 1px; background: Theme.border; }
     }
-    if chat.section != "" && !root.compact: HorizontalLayout {
+    if chat.section != "" && !chat.foldable && !root.narrow: HorizontalLayout {
         padding-left: Theme.s4;
         padding-top: Theme.s2;
         Text {
@@ -185,6 +189,49 @@ component ChatItem inherits Rectangle {
             color: Theme.text-faint;
             vertical-alignment: center;
         }
+    }
+    // A section's heading: a button that folds its chats. A folded one keeps its unread number.
+    if chat.foldable: Rectangle {
+        x: Theme.s2;
+        width: parent.width - 2 * Theme.s2;
+        border-radius: Theme.radius;
+        background: chat.cursor ? Theme.selected : ht.has-hover ? Theme.hover : transparent;
+        border-width: 1px;
+        border-color: !chat.cursor ? transparent : root.keyed ? Theme.focus : Theme.border-strong;
+        animate background, border-color { duration: Theme.fast; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: root.head-label;
+        accessible-action-default => { root.toggled(); }
+        HorizontalLayout {
+            padding-left: root.narrow ? 0px : Theme.s2;
+            padding-right: root.narrow ? 0px : Theme.s2;
+            spacing: Theme.s1;
+            alignment: root.narrow ? center : stretch;
+            Icon {
+                kind: chat.folded ? "right" : "down";
+                y: (parent.height - self.height) / 2;
+                width: 12px * Theme.zoom;
+                height: 12px * Theme.zoom;
+                tint: Theme.text-faint;
+            }
+            if !root.narrow: Text {
+                text: chat.section;
+                font-size: Theme.fs-sm;
+                font-weight: 500;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+            }
+            if !root.narrow: Text {
+                text: chat.count;
+                font-size: Theme.fs-sm;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if chat.folded && chat.mention: VerticalLayout { alignment: center; MentionBadge {} }
+            if chat.folded: VerticalLayout { alignment: center; CountBadge { count: chat.unread; } }
+        }
+        ht := TouchArea { clicked => { root.toggled(); } }
     }
     if chat.section == "": Rectangle {
         x: Theme.s2;
@@ -197,17 +244,17 @@ component ChatItem inherits Rectangle {
         accessible-role: list-item;
         accessible-label: chat.title + (chat.unread > 0 ? ", " + chat.unread + " unread" : "") + ", " + chat.preview;
         opacity: chat.muted || chat.hidden ? 0.6 : 1;
-        if root.compact: Rectangle {
+        if root.narrow: Rectangle {
             Avatar {
                 initials: chat.initials;
                 tint: chat.tint;
                 photo: chat.photo;
                 has-photo: chat.has-photo;
-                size: 32px * Theme.zoom;
+                size: Theme.avatar;
             }
             if chat.unread > 0: Rectangle {
-                x: parent.width / 2 + 16px * Theme.zoom - self.width + 10px * Theme.zoom;
-                y: parent.height / 2 - 16px * Theme.zoom - 6px * Theme.zoom;
+                x: parent.width / 2 + Theme.avatar / 2 - self.width + 10px * Theme.zoom;
+                y: parent.height / 2 - Theme.avatar / 2 - 6px * Theme.zoom;
                 width: cb.width + 4px * Theme.zoom;
                 height: cb.height + 4px * Theme.zoom;
                 border-radius: min(Theme.radius + 2px, 10px);
@@ -215,8 +262,8 @@ component ChatItem inherits Rectangle {
                 cb := CountBadge { x: 2px * Theme.zoom; y: 2px * Theme.zoom; count: chat.unread; quiet: chat.muted; }
             }
             if chat.mention: Rectangle {
-                x: parent.width / 2 + 16px * Theme.zoom - self.width + 10px * Theme.zoom;
-                y: parent.height / 2 + 16px * Theme.zoom - self.height + 6px * Theme.zoom;
+                x: parent.width / 2 + Theme.avatar / 2 - self.width + 10px * Theme.zoom;
+                y: parent.height / 2 + Theme.avatar / 2 - self.height + 6px * Theme.zoom;
                 width: 20px * Theme.zoom;
                 height: 20px * Theme.zoom;
                 border-radius: min(Theme.radius + 2px, 10px);
@@ -224,7 +271,7 @@ component ChatItem inherits Rectangle {
                 MentionBadge {}
             }
         }
-        if !root.compact: HorizontalLayout {
+        if !root.narrow: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
             spacing: 10px * Theme.zoom;
@@ -234,7 +281,7 @@ component ChatItem inherits Rectangle {
                 tint: chat.tint;
                 photo: chat.photo;
                 has-photo: chat.has-photo;
-                size: 32px * Theme.zoom;
+                size: Theme.avatar;
             }
             VerticalLayout {
                 alignment: center;
@@ -251,6 +298,9 @@ component ChatItem inherits Rectangle {
                     }
                     if chat.hidden: Text { text: "hidden"; font-size: Theme.fs-xs; color: Theme.text-faint; }
                     if chat.muted: Icon { kind: "mute"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: Theme.text-faint; y: 2px * Theme.zoom; }
+                    // One line: the badges sit beside the title, with no preview under it.
+                    if Theme.compact && chat.mention: MentionBadge {}
+                    if Theme.compact: CountBadge { count: chat.unread; quiet: chat.muted; }
                     Text {
                         text: chat.time;
                         font-size: Theme.fs-xs;
@@ -258,7 +308,7 @@ component ChatItem inherits Rectangle {
                         horizontal-stretch: 0;
                     }
                 }
-                HorizontalLayout {
+                if !Theme.compact: HorizontalLayout {
                     spacing: Theme.s1;
                     Text {
                         text: chat.preview;
@@ -286,7 +336,7 @@ component ChatItem inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 24px * Theme.zoom;
             height: 24px * Theme.zoom;
-            visible: (t.has-hover || more.hovered) && !root.compact;
+            visible: (t.has-hover || more.hovered) && !root.narrow;
             more := IconButton {
                 icon: "more";
                 label: "More actions for " + chat.title;
@@ -341,10 +391,14 @@ export component Sidebar inherits Rectangle {
     in property <string> current;
     in property <string> empty-text;
     in property <bool> can-search: true;
+    // The Find box (and its button when narrow) shows; the top bar replaces it.
+    in property <bool> show-find: true;
     // The chosen filter chip ("all", "unread", "groups") and the number of unread chats.
     in property <string> filter: "all";
     in property <int> unread-count;
     callback filter-picked(string);
+    // A section's heading was clicked (its name as the settings spell it).
+    callback section-toggled(string);
     callback header-menu(length, length);
     // The open chat's row (headings count), kept in view as the keys move; -1 none.
     in property <int> current-row: -1;
@@ -422,7 +476,7 @@ export component Sidebar inherits Rectangle {
             }
         }
         // Quick switcher entry (Ctrl+K): looks like a search box, opens the switcher.
-        if root.compact: HorizontalLayout {
+        if root.compact && root.show-find: HorizontalLayout {
             padding-bottom: Theme.s2;
             alignment: center;
             if root.can-search: IconButton {
@@ -433,7 +487,7 @@ export component Sidebar inherits Rectangle {
             }
             if !root.can-search: Rectangle { width: 30px * Theme.zoom; height: 30px * Theme.zoom; }
         }
-        if !root.compact: HorizontalLayout {
+        if !root.compact && root.show-find: HorizontalLayout {
             padding-left: Theme.s2;
             padding-right: Theme.s2;
             padding-bottom: Theme.s2;
@@ -490,8 +544,9 @@ export component Sidebar inherits Rectangle {
                 chat: c;
                 current: c.id == root.current;
                 keyed: ks.has-focus;
-                compact: root.compact;
+                narrow: root.compact;
                 picked => { root.picked(c.id); }
+                toggled => { root.section-toggled(c.section-key); }
                 menu(x, y) => { root.menu(c.id, x, y); }
             }
         }

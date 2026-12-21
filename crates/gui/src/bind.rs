@@ -60,6 +60,11 @@ pub fn chat_row(c: &ChatItem, media: &NetMedia) -> ChatRow {
         group: c.group,
         hidden: c.hidden,
         section: c.section.into(),
+        section_key: c.section_key.into(),
+        foldable: c.foldable,
+        folded: c.folded,
+        count: i32::try_from(c.count).unwrap_or(i32::MAX),
+        cursor: c.cursor,
     }
 }
 

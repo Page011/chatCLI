@@ -46,7 +46,7 @@ const MEDIA_KEYS: [&str; 6] = [
 ];
 const TEAMS_KEYS: [&str; 3] = ["files_read", "files_write", "photos"];
 const WHATSAPP_KEYS: [&str; 3] = ["send_read_receipts", "send_typing", "download_images"];
-const GUI_KEYS: [&str; 15] = [
+const GUI_KEYS: [&str; 20] = [
     "theme",
     "radius",
     "zoom",
@@ -62,6 +62,11 @@ const GUI_KEYS: [&str; 15] = [
     "chat_background",
     "chat_pattern",
     "sticker_dir",
+    "chat_sections",
+    "side_panel",
+    "top_bar",
+    "density",
+    "folded_sections",
 ];
 
 /// Accepted spellings of each choice setting, in cycling order. The parser and the writer both
@@ -129,6 +134,22 @@ pub const COLOUR_HINT: &str = "use a colour like #4a53d0";
 const ACCENT_HINT: &str = "use a preset name or a colour like #4a53d0";
 pub const NETWORK_COLUMNS: [(&str, NetworkColumn); 2] =
     [("full", NetworkColumn::Full), ("thin", NetworkColumn::Thin)];
+/// `chat_sections`, `side_panel` and `top_bar`: each is a switch with its own two words.
+pub const CHAT_SECTION_MODES: [(&str, bool); 2] = [("off", false), ("on", true)];
+pub const SIDE_PANEL_MODES: [(&str, bool); 2] = [("closed", false), ("open", true)];
+pub const TOP_BAR_MODES: [(&str, bool); 2] = [("off", false), ("on", true)];
+pub const GUI_DENSITIES: [(&str, GuiDensity); 2] = [
+    ("comfortable", GuiDensity::Comfortable),
+    ("compact", GuiDensity::Compact),
+];
+/// The groups of the chat list when `chat_sections` is on, in the order they are drawn, as
+/// `folded_sections` spells them.
+pub const CHAT_SECTION_NAMES: [&str; 4] = ["pinned", "unread", "groups", "direct"];
+pub const LAYOUT_PRESETS: [(&str, LayoutPreset); 3] = [
+    ("classic", LayoutPreset::Classic),
+    ("compact", LayoutPreset::Compact),
+    ("grouped", LayoutPreset::Grouped),
+];
 /// Widths of the chat list in the window app, in pixels. 0 is hidden, `CHAT_LIST_AVATARS` shows
 /// only the avatars, and `CHAT_LIST_MIN..=CHAT_LIST_MAX` is the full list.
 pub const CHAT_LIST_DEFAULT: u16 = 280;
@@ -459,6 +480,27 @@ pub enum NetworkColumn {
     Thin,
 }
 
+/// How close the window app packs its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuiDensity {
+    #[default]
+    Comfortable,
+    /// One-line chat rows, no extra gap above a run of messages, smaller avatars.
+    Compact,
+}
+
+/// A named arrangement of the window: it only sets keys, so it is never stored. Which one is
+/// showing is read back from the keys (`GuiSettings::preset`); no match is "Custom".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    /// Every default: today's window.
+    Classic,
+    /// Top bar, compact rows, thin network column; the message layout is left as it is.
+    Compact,
+    /// Thin network column, sections, the side panel open, bubbles.
+    Grouped,
+}
+
 /// A saved chat list width as the window shows it: 0 and the avatars width stay, anything
 /// between them or below the full range moves to the nearest allowed width.
 pub fn clamp_chat_list_width(n: u16) -> u16 {
@@ -497,9 +539,59 @@ pub struct GuiSettings {
     /// The sticker library folder. Empty means a `stickers` folder next to `settings.toml`; a
     /// relative path is read from that folder too.
     pub sticker_dir: String,
+    /// The chat list is grouped under Pinned, Unread, Groups and Direct.
+    pub chat_sections: bool,
+    /// The side panel opens by itself beside every chat (`side_panel = "open"`).
+    pub side_panel_kept: bool,
+    /// A search and command field across the top of the window.
+    pub top_bar: bool,
+    pub density: GuiDensity,
+    /// Names from `CHAT_SECTION_NAMES` whose chats are folded away.
+    pub folded_sections: Vec<String>,
+}
+
+impl LayoutPreset {
+    /// Sets the keys the preset names (the side panel's open state with them). Returns whether
+    /// it names the message layout.
+    pub fn apply(self, g: &mut GuiSettings) -> bool {
+        let (thin, layout, sections, kept, bar, compact) = match self {
+            LayoutPreset::Classic => (false, Some(MessageLayout::List), false, false, false, false),
+            LayoutPreset::Compact => (true, None, false, false, true, true),
+            LayoutPreset::Grouped => (true, Some(MessageLayout::Bubbles), true, true, false, false),
+        };
+        g.networks = if thin {
+            NetworkColumn::Thin
+        } else {
+            NetworkColumn::Full
+        };
+        if let Some(layout) = layout {
+            g.message_layout = layout;
+        }
+        g.chat_sections = sections;
+        g.side_panel_kept = kept;
+        g.side_panel_open = kept;
+        g.top_bar = bar;
+        g.density = if compact {
+            GuiDensity::Compact
+        } else {
+            GuiDensity::Comfortable
+        };
+        layout.is_some()
+    }
 }
 
 impl GuiSettings {
+    /// The preset the keys add up to, or None (shown as Custom). The panel's open state is its
+    /// own and is not compared.
+    pub fn preset(&self) -> Option<LayoutPreset> {
+        LAYOUT_PRESETS.iter().map(|(_, p)| *p).find(|p| {
+            let mut want = self.clone();
+            p.apply(&mut want);
+            want.side_panel_open = self.side_panel_open;
+            want == *self
+        })
+    }
+
     /// The sticker library's folder: `sticker_dir` when set (a relative one from the folder of
     /// `settings.toml`), else `stickers` next to it. None when there is no settings folder to
     /// anchor to and `sticker_dir` is not absolute.
@@ -536,6 +628,11 @@ impl Default for GuiSettings {
             chat_background: String::new(),
             chat_pattern: ChatPattern::default(),
             sticker_dir: String::new(),
+            chat_sections: false,
+            side_panel_kept: false,
+            top_bar: false,
+            density: GuiDensity::default(),
+            folded_sections: Vec::new(),
         }
     }
 }
@@ -1043,7 +1140,41 @@ fn gui_section(t: &Table, _text: &str) -> Result<GuiSettings, Bad> {
             Some(Value::String(s)) => s.trim().to_string(),
             Some(_) => return Err(bad("sticker_dir", "use a folder path in quotes")),
         },
+        chat_sections: choice(t, "chat_sections", d.chat_sections, &CHAT_SECTION_MODES)?,
+        side_panel_kept: choice(t, "side_panel", d.side_panel_kept, &SIDE_PANEL_MODES)?,
+        top_bar: choice(t, "top_bar", d.top_bar, &TOP_BAR_MODES)?,
+        density: choice(t, "density", d.density, &GUI_DENSITIES)?,
+        folded_sections: folded_sections(t)?,
     })
+}
+
+/// The `folded_sections` key: a list of section names, each once.
+fn folded_sections(t: &Table) -> Result<Vec<String>, Bad> {
+    let hint = || {
+        let names: Vec<(&str, ())> = CHAT_SECTION_NAMES.iter().map(|n| (*n, ())).collect();
+        bad(
+            "folded_sections",
+            format!("use a list of names, from {}", &options_hint(&names)[4..]),
+        )
+    };
+    match t.get("folded_sections") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(a)) => {
+            let mut out: Vec<String> = Vec::new();
+            for v in a {
+                match v {
+                    Value::String(s) if CHAT_SECTION_NAMES.contains(&s.as_str()) => {
+                        if !out.contains(s) {
+                            out.push(s.clone());
+                        }
+                    }
+                    _ => return Err(hint()),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(hint()),
+    }
 }
 
 /// The zoom key: a multiple of the step from the least to the most.
@@ -1205,6 +1336,8 @@ pub enum SettingValue {
     Bool(bool),
     Int(i64),
     Str(String),
+    /// A list of words.
+    List(Vec<String>),
 }
 
 impl SettingValue {
@@ -1248,6 +1381,17 @@ fn spelling<T: Copy + PartialEq>(options: &[(&'static str, T)], value: T) -> &'s
         .iter()
         .find(|(_, v)| *v == value)
         .map_or(options[0].0, |(name, _)| *name)
+}
+
+/// A switch key as written (`"on"`, `"open"`...).
+pub fn switch_setting(options: &[(&'static str, bool)], on: bool) -> SettingValue {
+    SettingValue::str(spelling(options, on))
+}
+
+impl GuiDensity {
+    pub fn to_setting(self) -> SettingValue {
+        SettingValue::str(spelling(&GUI_DENSITIES, self))
+    }
 }
 
 impl TimeFormat {
@@ -1464,6 +1608,7 @@ fn apply_in(
                     SettingValue::Bool(b) => Value::from(*b),
                     SettingValue::Int(i) => Value::from(*i),
                     SettingValue::Str(s) => Value::from(s.as_str()),
+                    SettingValue::List(l) => l.iter().map(String::as_str).collect(),
                 };
                 match table.get_mut(&edit.key) {
                     // Assign in place: the key keeps its spelling and position, the value its
@@ -1833,6 +1978,129 @@ zoom = 250
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(r.settings.gui.networks, NetworkColumn::Thin);
         assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
+    fn the_layout_choices_default_to_todays_window_and_round_trip() {
+        let d = GuiSettings::default();
+        assert!(!d.chat_sections && !d.side_panel_kept && !d.top_bar);
+        assert_eq!(d.density, GuiDensity::Comfortable);
+        assert!(d.folded_sections.is_empty());
+        assert_eq!(load("[gui]\n").settings.gui, d);
+        for (key, modes) in [
+            ("chat_sections", &CHAT_SECTION_MODES),
+            ("side_panel", &SIDE_PANEL_MODES),
+            ("top_bar", &TOP_BAR_MODES),
+        ] {
+            for (name, on) in modes {
+                let r = load(&format!("[gui]\n{key} = \"{name}\"\n"));
+                assert!(r.problems.is_empty(), "{key}: {:?}", r.problems);
+                let g = r.settings.gui;
+                let got = match key {
+                    "chat_sections" => g.chat_sections,
+                    "side_panel" => g.side_panel_kept,
+                    _ => g.top_bar,
+                };
+                assert_eq!(got, *on, "{key} {name}");
+                assert_eq!(switch_setting(modes, *on), SettingValue::str(name));
+            }
+        }
+        for (name, density) in GUI_DENSITIES {
+            let r = load(&format!("[gui]\ndensity = \"{name}\"\n"));
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.settings.gui.density, density);
+            assert_eq!(density.to_setting(), SettingValue::str(name));
+        }
+        let out = edited(
+            "[gui]\nradius = 4\n",
+            &[
+                set("gui", "top_bar", switch_setting(&TOP_BAR_MODES, true)),
+                set(
+                    "gui",
+                    "folded_sections",
+                    SettingValue::List(vec!["groups".into(), "pinned".into()]),
+                ),
+            ],
+        );
+        let r = load(&out);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert!(r.settings.gui.top_bar);
+        assert_eq!(r.settings.gui.folded_sections, ["groups", "pinned"]);
+        assert_eq!(r.settings.gui.radius, 4, "the other keys stay");
+    }
+
+    #[test]
+    fn a_bad_layout_choice_is_one_error_and_the_defaults() {
+        for bad in [
+            "chat_sections = \"yes\"",
+            "chat_sections = true",
+            "side_panel = \"on\"",
+            "side_panel = 1",
+            "top_bar = \"open\"",
+            "top_bar = false",
+            "density = \"cozy\"",
+            "density = 3",
+            "folded_sections = \"groups\"",
+            "folded_sections = [\"groups\", \"all\"]",
+            "folded_sections = [\"Groups\"]",
+            "folded_sections = [1]",
+        ] {
+            let r = load(&format!("[gui]\n{bad}\n"));
+            let e = errors(&r);
+            assert_eq!(e.len(), 1, "{bad}: {:?}", r.problems);
+            assert_eq!(e[0].section, "gui");
+            assert_eq!(r.settings.gui, GuiSettings::default(), "{bad}");
+        }
+        let r = load("[gui]\nfolded_sections = [\"all\"]\n");
+        assert_eq!(
+            errors(&r)[0].text(),
+            "settings.toml line 2: [gui] folded_sections: use a list of names, from \"pinned\", \"unread\", \"groups\" or \"direct\". Using the defaults for [gui]."
+        );
+        let r = load("[gui]\nfolded_sections = [\"direct\", \"direct\"]\n");
+        assert_eq!(r.settings.gui.folded_sections, ["direct"], "once each");
+    }
+
+    #[test]
+    fn a_preset_sets_its_keys_and_is_read_back_from_them() {
+        let mut g = GuiSettings::default();
+        assert_eq!(g.preset(), Some(LayoutPreset::Classic));
+        g.message_layout = MessageLayout::Bubbles;
+        assert_eq!(g.preset(), None, "bubbles is not Classic");
+        assert!(LayoutPreset::Grouped.apply(&mut g));
+        assert_eq!(
+            (
+                g.networks,
+                g.chat_sections,
+                g.side_panel_kept,
+                g.top_bar,
+                g.density
+            ),
+            (
+                NetworkColumn::Thin,
+                true,
+                true,
+                false,
+                GuiDensity::Comfortable
+            )
+        );
+        assert!(g.side_panel_open && g.message_layout == MessageLayout::Bubbles);
+        assert_eq!(g.preset(), Some(LayoutPreset::Grouped));
+        g.side_panel_open = false;
+        assert_eq!(
+            g.preset(),
+            Some(LayoutPreset::Grouped),
+            "the open state is not compared"
+        );
+        // Compact names no message layout: whichever one is set stays.
+        assert!(!LayoutPreset::Compact.apply(&mut g));
+        assert_eq!(g.message_layout, MessageLayout::Bubbles);
+        assert_eq!(g.preset(), Some(LayoutPreset::Compact));
+        g.message_layout = MessageLayout::List;
+        assert_eq!(g.preset(), Some(LayoutPreset::Compact));
+        g.density = GuiDensity::Comfortable;
+        assert_eq!(g.preset(), None, "one key off the preset is Custom");
+        LayoutPreset::Classic.apply(&mut g);
+        assert_eq!(g, GuiSettings::default());
     }
 
     #[test]

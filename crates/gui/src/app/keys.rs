@@ -220,6 +220,13 @@ pub(super) fn refused_notice(problems: &[SettingsProblem]) -> Option<(String, bo
     }
 }
 
+/// A place the chat list's keys can stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stop {
+    Chat(String),
+    Head(view::Section),
+}
+
 impl GuiApp {
     /// The keyboard is on the chat list.
     pub fn list_keys(&self) -> bool {
@@ -314,22 +321,63 @@ impl GuiApp {
             .filter(|a| matches!(a, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset))
     }
 
-    /// The chats of `n` in list order, as the list shows them.
-    fn list_ids(&self, n: Network) -> Vec<String> {
+    /// Where the list's keys can stop, in the order the list shows them: every chat, and in the
+    /// sections the heading of each folded one (it has no chat to land on, so the heading is the
+    /// only way to open it from the keyboard). The headings of open sections are skipped.
+    fn list_stops(&self, n: Network) -> Vec<Stop> {
         let ns = self.ns(n);
-        view::listed(&ns.data, self.show_hidden)
+        let shown: Vec<_> = view::listed(&ns.data, self.show_hidden)
             .filter(|c| self.list_filter.keeps(c, ns.open.as_deref()))
-            .map(|c| c.id.clone())
+            .collect();
+        let Some(sections) = self.sections() else {
+            return shown.iter().map(|c| Stop::Chat(c.id.clone())).collect();
+        };
+        view::sectioned(&shown)
+            .into_iter()
+            .flat_map(|(s, chats)| {
+                if sections.folded.contains(&s) {
+                    vec![Stop::Head(s)]
+                } else {
+                    chats.iter().map(|c| Stop::Chat(c.id.clone())).collect()
+                }
+            })
             .collect()
     }
 
+    /// The chats of `n` in list order, as the list shows them.
+    fn list_ids(&self, n: Network) -> Vec<String> {
+        self.list_stops(n)
+            .into_iter()
+            .filter_map(|s| match s {
+                Stop::Chat(id) => Some(id),
+                Stop::Head(_) => None,
+            })
+            .collect()
+    }
+
+    /// Where the keys are now among `stops`: on a heading, on the open chat, or on the heading
+    /// of the folded section that holds the open chat.
+    fn stop_now(&self, n: Network, stops: &[Stop]) -> Option<usize> {
+        let find = |want: &Stop| stops.iter().position(|s| s == want);
+        if let Some(s) = self.sections().and(self.list_cursor) {
+            if let Some(at) = find(&Stop::Head(s)) {
+                return Some(at);
+            }
+        }
+        let ns = self.ns(n);
+        let open = ns.open.as_deref()?;
+        find(&Stop::Chat(open.to_string())).or_else(|| {
+            let held = ns.data.chats.iter().find(|c| c.id == open)?;
+            self.sections()?;
+            find(&Stop::Head(view::Section::of(held)))
+        })
+    }
+
     fn list_key(&mut self, n: Network, action: Action) -> Option<Out> {
-        let ids = self.list_ids(n);
+        let stops = self.list_stops(n);
         let open = self.ns(n).open.clone();
-        let at = open
-            .as_deref()
-            .and_then(|o| ids.iter().position(|i| i == o));
-        let last = ids.len().checked_sub(1);
+        let at = self.stop_now(n, &stops);
+        let last = stops.len().checked_sub(1);
         let to = match action {
             Action::Up => at.map_or(Some(0), |i| Some(i.saturating_sub(1))),
             Action::Down => at.map_or(Some(0), |i| Some(i + 1)),
@@ -338,7 +386,11 @@ impl GuiApp {
             Action::Top => Some(0),
             Action::Bottom => last,
             Action::NextUnread | Action::PrevUnread => {
-                let to = self.unread_after(n, &ids, at, action == Action::NextUnread);
+                let ids = self.list_ids(n);
+                let at_id = open
+                    .as_deref()
+                    .and_then(|o| ids.iter().position(|i| i == o));
+                let to = self.unread_after(n, &ids, at_id, action == Action::NextUnread);
                 if to.is_none() {
                     // As in the terminal: say why nothing moved.
                     let any = self.ns(n).data.chats.iter().any(|c| c.unread > 0);
@@ -349,15 +401,19 @@ impl GuiApp {
                     };
                     self.push_notice(n, words, false);
                 }
-                to
+                to.and_then(|t| stops.iter().position(|s| *s == Stop::Chat(ids[t].clone())))
             }
             _ => return self.list_verb(n, action, open),
         };
         // An empty list, or no unread chat: the key is still the list's, and does nothing.
-        let Some(id) = to.zip(last).map(|(t, l)| ids[t.min(l)].clone()) else {
-            return Some(Vec::new());
-        };
-        Some(self.show_chat(n, &id, false))
+        match to.zip(last).map(|(t, l)| stops[t.min(l)].clone()) {
+            Some(Stop::Chat(id)) => Some(self.show_chat(n, &id, false)),
+            Some(Stop::Head(s)) => {
+                self.list_cursor = Some(s);
+                Some(Vec::new())
+            }
+            None => Some(Vec::new()),
+        }
     }
 
     /// The next (or previous) chat with unread messages after `at`, round the end of the list.
@@ -399,6 +455,13 @@ impl GuiApp {
             _ => None,
         };
         match action {
+            // Enter on a section's heading folds it or opens it.
+            Action::Accept if self.list_cursor_key().is_some() => {
+                if let Some(s) = self.list_cursor {
+                    self.fold_toggle(s);
+                }
+                Some(Vec::new())
+            }
             Action::Accept | Action::Compose => {
                 let id = open.or_else(|| self.list_ids(n).into_iter().next())?;
                 let out = self.open_chat(n, &id);

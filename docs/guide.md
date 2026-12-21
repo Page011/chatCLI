@@ -567,6 +567,27 @@ side_panel_width = 360      # 240 to 560, in pixels at zoom 100. Default 300
 side_panel_open = true      # the panel is shown. Default false
 ```
 
+### Window app layout choices
+
+Settings > Layout in the window app (`chatcli-gui`) has a **Preset** row and four choices. Each applies at once, needs no restart and is kept in `settings.toml`; with none of them set the window is the one it has always been.
+
+- **Chat sections** (`chat_sections = "off" | "on"`): the chat list in groups, under the headings **Pinned**, **Unread**, **Groups** and **Direct**. A chat is in the first group it fits (pinned, then with unread messages, then a group chat, then the rest), and a group with no chats is not drawn. The **All / Unread / Groups** chips still apply: they choose the chats, the headings group what is left. Click a heading to fold its group, and again to open it; a folded group shows its unread number beside its name. The keys: **Up** and **Down** move from chat to chat and pass over the headings; a folded group has no chat to land on, so its heading is a stop, and **Enter** on it opens the group. A screen reader hears a heading as its name, how many chats it holds, and folded or open.
+- **Side panel** (`side_panel = "closed" | "open"`): open shows the side panel beside every chat you open, on windows wide enough for it (the conversation always keeps its 424 px). Closing it with the header button or Esc only lasts until the next chat opens. Closed is the usual behaviour: the header button opens it.
+- **Top bar** (`top_bar = "off" | "on"`): a search and command field across the top of the window. Typing opens the Ctrl+K list under it (Up, Down, Enter and Esc work as there), and Ctrl+K puts the cursor in it. The chat list's Find a chat box is not shown while the bar is on.
+- **Density** (`density = "comfortable" | "compact"`): compact gives one-line chat rows (the name, the time and the unread number, no preview line), no extra gap above the first message of a run, and smaller avatars. The text keeps its size and contrast, and everything you click stays at least 24 px.
+- **Preset**: **Classic** sets every choice to its default (today's window), **Compact** is the top bar, compact density and the thin network column, and **Grouped** is the thin network column, chat sections, the side panel open and the bubble layout. A preset only writes the keys, so it is not a setting of its own: the row shows the preset your keys add up to, and **Custom** when they match none. Compact leaves the message layout as it is.
+
+```toml
+[gui]
+chat_sections = "on"        # "off" or "on". Default "off"
+side_panel = "open"         # "closed" or "open". Default "closed"
+top_bar = "on"              # "off" or "on". Default "off"
+density = "compact"         # "comfortable" or "compact". Default "comfortable"
+folded_sections = ["groups"]   # folded headings: "pinned", "unread", "groups", "direct". Default none
+```
+
+A wrong value in any of these gives the `[gui]` defaults and one start-up notice, as for every other key.
+
 ### Window app stickers
 
 On WhatsApp a sticker someone sends shows in the window app (`chatcli-gui`) as a picture with no bubble, its time under it, in the list layout and in the bubbles, and grows and shrinks with the zoom. It downloads like any other picture, under the same `[whatsapp] download_images` setting: with that off it shows a card that says `Sticker`, and a click loads it. An animated sticker shows its first frame. A screen reader hears "Sticker" and who sent it (or its name). The terminal app draws a received sticker as a picture where the terminal shows pictures, and as `[sticker]` elsewhere; it cannot send one.

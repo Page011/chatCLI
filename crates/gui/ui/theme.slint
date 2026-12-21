@@ -36,6 +36,16 @@ export global Theme {
     // radius, and not pictures, which keep their own size.
     in-out property <float> zoom: 1;
 
+    // Compact density (the setting [gui] density; Rust sets it): the rows and avatars below
+    // read it, nothing else does, so no component has a second copy.
+    in-out property <bool> compact: false;
+    // A chat row of the list, an avatar beside a chat or a message, and the gap above the first
+    // message of a run (in the list layout and in the bubbles).
+    out property <length> chat-row: (compact ? 36px : 50px) * zoom;
+    out property <length> avatar: (compact ? 24px : 32px) * zoom;
+    out property <length> run-gap: (compact ? 4px : 12px) * zoom;
+    out property <length> bubble-gap: (compact ? 2px : 8px) * zoom;
+
     // Surfaces, back to front.
     out property <color> app: dark ? #08090a : #efeff1;
     out property <color> rail: dark ? #08090a : #efeff1;

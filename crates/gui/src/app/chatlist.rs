@@ -103,6 +103,45 @@ impl GuiApp {
         self.list_filter
     }
 
+    /// How the list is grouped: None for the plain list (`chat_sections` off).
+    pub fn sections(&self) -> Option<view::Sections> {
+        self.settings
+            .gui
+            .chat_sections
+            .then(|| view::Sections::of(&self.settings.gui.folded_sections, self.list_cursor))
+    }
+
+    /// The heading the keys are on, by its name; None when they are on a chat.
+    pub fn list_cursor_key(&self) -> Option<&'static str> {
+        self.sections()
+            .and(self.list_cursor)
+            .map(view::Section::key)
+    }
+
+    /// A click on a section's heading: it folds or opens, and the keys are on it (Enter does
+    /// the same again).
+    pub fn section_toggled(&mut self, key: &str) {
+        let Some(s) = view::Section::from_key(key) else {
+            return;
+        };
+        self.fold_toggle(s);
+        self.list_cursor = Some(s);
+        self.set_list_keys(true);
+    }
+
+    pub(super) fn fold_toggle(&mut self, s: view::Section) {
+        let mut folded = self.settings.gui.folded_sections.clone();
+        match folded.iter().position(|f| f == s.key()) {
+            Some(at) => {
+                folded.remove(at);
+            }
+            None => folded.push(s.key().to_string()),
+        }
+        let (new, edits) = prefs::change_folded_sections(&self.settings, folded);
+        self.apply_settings(new);
+        self.save_edits(&edits);
+    }
+
     /// A chip click. The open chat is not touched: it stays open, and shown under Unread.
     pub fn set_list_filter(&mut self, f: ListFilter) {
         self.list_filter = f;
@@ -943,8 +982,11 @@ mod tests {
             &a.clock(),
             a.fmt(),
             a.show_hidden(),
-            a.list_filter(),
-            ns.open.as_deref(),
+            crate::view::ListQuery {
+                filter: a.list_filter(),
+                open: ns.open.as_deref(),
+                sections: a.sections().as_ref(),
+            },
             &ns.media,
         )
         .into_iter()
@@ -990,8 +1032,10 @@ mod tests {
             &a.clock(),
             a.fmt(),
             false,
-            ListFilter::Unread,
-            None,
+            crate::view::ListQuery {
+                filter: ListFilter::Unread,
+                ..Default::default()
+            },
             &ns.media,
         );
         assert!(
@@ -1127,5 +1171,220 @@ mod tests {
         assert_eq!(a.ns(W).open.as_deref(), Some("d1"), "wraps round");
         press(&mut a, "N");
         assert_eq!(a.ns(W).open.as_deref(), Some("d2"), "and back");
+    }
+
+    // ---- the sections of the list ----
+
+    fn sectioned() -> GuiApp {
+        let mut a = mixed();
+        a.set_pref("gui.chat_sections", "On");
+        a
+    }
+
+    fn pairs(rows: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        rows.iter().map(|(s, id)| (*s, id.to_string())).collect()
+    }
+
+    #[test]
+    fn the_sections_are_headings_in_the_one_list_and_the_filters_apply_inside_them() {
+        let mut a = sectioned();
+        assert_eq!(
+            listed(&a),
+            pairs(&[
+                ("Pinned", ""),
+                ("", "p"),
+                ("Unread", ""),
+                ("", "g2"),
+                ("", "d1"),
+                ("", "d2"),
+                ("Groups", ""),
+                ("", "g1"),
+                ("Direct", ""),
+                ("", "d3"),
+            ])
+        );
+        // Off is today's list: Pinned and Chats only.
+        a.set_pref("gui.chat_sections", "Off");
+        assert_eq!(listed(&a)[0].0, "Pinned");
+        assert_eq!(listed(&a)[2].0, "Chats");
+        a.set_pref("gui.chat_sections", "On");
+        // A section the filter leaves empty is not drawn.
+        a.set_list_filter(ListFilter::Groups);
+        assert_eq!(
+            listed(&a),
+            pairs(&[("Unread", ""), ("", "g2"), ("Groups", ""), ("", "g1")])
+        );
+        a.set_list_filter(ListFilter::Unread);
+        assert_eq!(
+            listed(&a).iter().filter(|(s, _)| !s.is_empty()).count(),
+            1,
+            "only Unread has chats"
+        );
+    }
+
+    fn heading(a: &GuiApp, key: &str) -> crate::view::ChatItem {
+        let ns = a.ns(W);
+        crate::view::chat_items_in(
+            &ns.data,
+            &a.clock(),
+            a.fmt(),
+            a.show_hidden(),
+            crate::view::ListQuery {
+                filter: a.list_filter(),
+                open: ns.open.as_deref(),
+                sections: a.sections().as_ref(),
+            },
+            &ns.media,
+        )
+        .into_iter()
+        .find(|c| c.section_key == key)
+        .expect("a heading")
+    }
+
+    #[test]
+    fn a_click_folds_a_section_and_the_folded_one_keeps_its_unread_number() {
+        let mut a = sectioned();
+        a.section_toggled("unread");
+        assert_eq!(a.settings().gui.folded_sections, ["unread"]);
+        assert_eq!(ids(&a), ["p", "g1", "d3"], "its chats are not listed");
+        let h = heading(&a, "unread");
+        assert!(h.folded && h.foldable);
+        assert_eq!(h.count, 3);
+        assert_eq!(h.unread, 3, "d1 and d2: the muted g2 is not counted");
+        assert!(h.mention);
+        // A new message in a chat of the folded section moves the number.
+        let mut d1 = chat(W, "d1", "Direct One", 5, T0);
+        d1.kind = chatcli_core::model::ChatKind::Direct;
+        a.handle_event(Event::ChatUpdated(d1));
+        assert_eq!(heading(&a, "unread").unread, 6);
+        a.section_toggled("unread");
+        assert!(a.settings().gui.folded_sections.is_empty());
+        assert_eq!(ids(&a).len(), 6);
+    }
+
+    #[test]
+    fn folded_sections_survive_a_settings_reload() {
+        let dir = std::env::temp_dir().join(format!("chatcli-gui-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, "[gui]\nradius = 4\n").expect("a file");
+        let mut a = mixed().with_files(
+            crate::app::Files {
+                settings: Some(path.clone()),
+                config: None,
+            },
+            None,
+        );
+        a.set_pref("gui.chat_sections", "On");
+        a.section_toggled("groups");
+        a.section_toggled("pinned");
+        let loaded = chatcli_core::settings::load_from(&path);
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.settings.gui.folded_sections, ["groups", "pinned"]);
+        assert!(loaded.settings.gui.chat_sections);
+        assert_eq!(loaded.settings.gui.radius, 4, "the other keys stay");
+        let again = GuiApp::new(Arc::new(loaded.settings), None, Arc::new(NoNotifier), T0);
+        assert_eq!(
+            again.sections().map(|s| s.folded),
+            Some(vec![
+                crate::view::Section::Groups,
+                crate::view::Section::Pinned
+            ])
+        );
+        a.section_toggled("groups");
+        a.section_toggled("pinned");
+        let loaded = chatcli_core::settings::load_from(&path);
+        assert!(loaded.settings.gui.folded_sections.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn up_and_down_skip_the_headings_and_enter_on_a_folded_one_opens_it() {
+        use chatcli_client::keymap::{parse_key, Context};
+        let mut a = sectioned();
+        let press = |a: &mut GuiApp, k: &str| a.key(Context::List, parse_key(k).unwrap());
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            press(&mut a, "j");
+            seen.push(a.ns(W).open.clone().unwrap_or_default());
+        }
+        assert_eq!(
+            seen,
+            ["p", "g2", "d1", "d2", "g1", "d3"],
+            "no stop on a heading"
+        );
+        press(&mut a, "k");
+        assert_eq!(a.ns(W).open.as_deref(), Some("g1"));
+        // A folded section has no chat to land on: its heading is the stop, and Enter opens it.
+        a.section_toggled("unread");
+        press(&mut a, "g");
+        assert_eq!(a.ns(W).open.as_deref(), Some("p"));
+        press(&mut a, "j");
+        assert_eq!(a.list_cursor_key(), Some("unread"), "the folded heading");
+        assert_eq!(a.ns(W).open.as_deref(), Some("p"), "no chat opened");
+        press(&mut a, "enter");
+        assert!(
+            a.settings().gui.folded_sections.is_empty(),
+            "Enter opened it"
+        );
+        press(&mut a, "j");
+        assert_eq!(
+            a.ns(W).open.as_deref(),
+            Some("g2"),
+            "and the keys go on into it"
+        );
+        assert_eq!(a.list_cursor_key(), None);
+    }
+
+    #[test]
+    fn a_preset_writes_its_keys_and_changing_a_row_reads_custom() {
+        use chatcli_core::settings::{GuiDensity, MessageLayout, NetworkColumn};
+        let mut a = mixed();
+        let preset = |a: &GuiApp| {
+            a.page_rows()
+                .into_iter()
+                .find(|r| r.id == prefs::Id::Preset)
+                .map(|r| r.value)
+        };
+        a.set_page(prefs::Page::Layout);
+        assert_eq!(preset(&a).as_deref(), Some("Classic"));
+        a.set_pref("gui.preset", "Grouped");
+        let g = a.settings().gui.clone();
+        assert!(g.chat_sections && g.side_panel_kept && !g.top_bar);
+        assert_eq!(g.networks, NetworkColumn::Thin);
+        assert_eq!(g.message_layout, MessageLayout::Bubbles);
+        assert!(a.panel_open(), "Grouped shows the side panel at once");
+        assert_eq!(preset(&a).as_deref(), Some("Grouped"));
+        a.set_pref("gui.preset", "Compact");
+        let g = a.settings().gui.clone();
+        assert!(g.top_bar && !g.chat_sections && !g.side_panel_kept);
+        assert_eq!(g.density, GuiDensity::Compact);
+        assert!(!a.panel_open());
+        assert_eq!(preset(&a).as_deref(), Some("Compact"));
+        a.set_pref("gui.density", "Comfortable");
+        assert_eq!(preset(&a).as_deref(), Some("Custom"));
+        a.set_pref("gui.preset", "Classic");
+        assert_eq!(
+            a.settings().gui,
+            chatcli_core::settings::GuiSettings::default()
+        );
+        assert_eq!(preset(&a).as_deref(), Some("Classic"));
+    }
+
+    #[test]
+    fn the_side_panel_setting_keeps_the_panel_beside_every_chat() {
+        let mut a = mixed();
+        a.open_chat(W, "d1");
+        assert!(!a.panel_open(), "closed: the header button opens it");
+        a.set_pref("gui.side_panel", "Open");
+        assert!(a.panel_open(), "shown at once");
+        a.panel_close();
+        a.open_chat(W, "d2");
+        assert!(a.panel_open(), "and back beside the next chat");
+        a.set_pref("gui.side_panel", "Closed");
+        a.panel_close();
+        a.open_chat(W, "d3");
+        assert!(!a.panel_open());
     }
 }
