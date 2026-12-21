@@ -1185,7 +1185,7 @@ fn scenes() -> Vec<Scene> {
         ("a question for mark all read", |w| {
             base(w);
             w.set_prompt_open(true);
-            w.set_prompt_title(s("Mark 12345 chats read?"));
+            w.set_prompt_title(s("Mark 12345 WhatsApp chats read?"));
             w.set_prompt_yes(s("Mark read"));
         }),
         ("sign in", |w| {
@@ -1402,7 +1402,7 @@ fn front_of(scene: &str) -> Option<&'static str> {
         }
         "the mute choice" => Some("Mute for"),
         "a question" => Some("Live Teams stops"),
-        "a question for mark all read" => Some("Mark 12345 chats read?"),
+        "a question for mark all read" => Some("Mark 12345 WhatsApp chats read?"),
         "the quick switcher" => Some("Quick switcher"),
         "search" | "search in a chat" | "search with the switch on all chats" => {
             Some("Search messages")
@@ -2078,6 +2078,90 @@ fn the_top_bar_replaces_the_find_box() {
     }
 }
 
+/// In the narrowest list a folded heading keeps its badges inside its own box, at every zoom.
+#[test]
+fn a_folded_heading_in_the_narrow_list_keeps_its_badges_inside() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let win = MainWindow::new().expect("a window");
+    base(&win);
+    win.set_list_width(72.0);
+    win.window().set_size(LogicalSize::new(1280.0, 800.0));
+    win.show().expect("shown");
+    let mut bad = Vec::new();
+    for zoom in [0.8, 1.0, 1.5, 2.0] {
+        win.global::<Theme>().set_zoom(zoom);
+        for unread in [7, 42, 120] {
+            for mention in [false, true] {
+                let mut head = section_head("groups", "Groups", 20, true, unread);
+                head.mention = mention;
+                win.set_chats(model(vec![head]));
+                for _ in 0..2 {
+                    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(
+                        300,
+                    ));
+                    slint::platform::update_timers_and_animations();
+                }
+                win.window().take_snapshot().expect("a headless frame");
+                let find = |role| {
+                    ElementQuery::from_root(&win)
+                        .match_accessible_role(role)
+                        .find_all()
+                };
+                let button = find(AccessibleRole::Button)
+                    .into_iter()
+                    .find(|e| {
+                        e.accessible_label()
+                            .is_some_and(|l| l.starts_with("Groups, "))
+                    })
+                    .expect("the heading");
+                let (bx, bw) = (button.absolute_position().x, button.size().width);
+                let (by, bh) = (button.absolute_position().y, button.size().height);
+                let badges: Vec<_> = find(AccessibleRole::Text)
+                    .into_iter()
+                    .filter(|e| {
+                        let y = e.absolute_position().y;
+                        y >= by && y < by + bh
+                    })
+                    .filter(|e| {
+                        e.accessible_label().is_some_and(|l| {
+                            l == "mentioned" || l.ends_with('+') || l == unread.to_string()
+                        })
+                    })
+                    .collect();
+                assert!(!badges.is_empty(), "zoom {zoom} unread {unread}: no badge");
+                for b in badges {
+                    let (x0, x1) = (
+                        b.absolute_position().x,
+                        b.absolute_position().x + b.size().width,
+                    );
+                    if x0 < bx - 0.5 || x1 > bx + bw + 0.5 {
+                        bad.push(format!(
+                            "zoom {zoom} unread {unread} mention {mention}: {:?} at {x0}..{x1}, heading {bx}..{}",
+                            b.accessible_label(),
+                            bx + bw
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}",
+        bad.join(
+            "
+"
+        )
+    );
+}
+
 /// A section heading reads as its name, how many chats it holds, and folded or open.
 #[test]
 fn a_section_heading_reads_its_name_its_count_and_whether_it_is_folded() {
@@ -2112,7 +2196,7 @@ fn a_section_heading_reads_its_name_its_count_and_whether_it_is_folded() {
         [
             "Pinned, 1 chat, open",
             "Unread, 2 chats, open",
-            "Groups, 20 chats, folded",
+            "Groups, 20 chats, folded, 12345 unread",
             "Direct, 12 chats, open",
         ]
     );

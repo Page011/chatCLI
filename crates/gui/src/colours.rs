@@ -133,6 +133,9 @@ pub struct Look {
     pub hover: Rgb,
     pub selected: Rgb,
     pub edge: Rgb,
+    /// A rule or outline drawn on the surface (day lines, chip and bubble edges): the theme's
+    /// own border can vanish on a chosen colour (a pale fill in light mode).
+    pub line: Rgb,
     /// The lowest text ratio on the surface, over text, dim, faint and link and every shade of
     /// the surface (hover, selected, the pattern).
     pub worst: f64,
@@ -305,6 +308,7 @@ fn look_for(
         hover: shade(fill, ink, 0.07),
         selected: shade(fill, ink, 0.14),
         edge: dim,
+        line: shade(fill, ink, 0.22),
         worst,
     })
 }
@@ -490,6 +494,19 @@ mod tests {
             for look in [c.dark.own, c.dark.other, c.dark.back] {
                 assert_eq!(look.fill, picked, "{fill} in the dark mode");
                 assert_eq!(look.text, LIGHT.text, "{fill} gets dark text");
+            }
+        }
+    }
+
+    #[test]
+    fn day_lines_and_edges_show_on_a_pale_background_in_both_modes() {
+        // The light theme's own border is a pale grey: on a pale chosen background it vanished.
+        for fill in ["#dfe9e0", "#ece6d4", "#f5f5f5", "#ffffff", "#1e3a5f"] {
+            let g = settings(GUI_ACCENT_DEFAULT, fill, fill, fill, ChatPattern::Dots);
+            let c = derive(&g).unwrap();
+            for (mode, back) in [("light", c.light.back), ("dark", c.dark.back)] {
+                let r = contrast(back.line, back.fill);
+                assert!(r >= 1.4, "{fill} {mode}: line {r:.2}:1 on its background");
             }
         }
     }

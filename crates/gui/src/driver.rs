@@ -153,6 +153,7 @@ fn ui_look(l: &colours::Look) -> UiLook {
         hover: colour(l.hover),
         selected: colour(l.selected),
         edge: colour(l.edge),
+        line: colour(l.line),
     }
 }
 

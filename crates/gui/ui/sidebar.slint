@@ -171,8 +171,9 @@ component ChatItem inherits Rectangle {
     callback toggled();
     // The chat menu was asked for at this place in the window (right-click or "more").
     callback menu(length, length);
-    // What a screen reader says of a section's heading: its name, how many chats, folded or open.
-    property <string> head-label: chat.section + ", " + chat.count + (chat.count == 1 ? " chat" : " chats") + ", " + (chat.folded ? "folded" : "open");
+    // What a screen reader says of a section's heading: its name, how many chats, folded or open,
+    // and for a folded one how many of them are unread.
+    property <string> head-label: chat.section + ", " + chat.count + (chat.count == 1 ? " chat" : " chats") + ", " + (chat.folded ? "folded" : "open") + (chat.folded && chat.unread > 0 ? ", " + chat.unread + " unread" : "");
     height: chat.section != "" ? 30px * Theme.zoom : Theme.chat-row;
     if chat.section != "" && !chat.foldable && root.narrow: Rectangle {
         accessible-role: text;
@@ -229,7 +230,8 @@ component ChatItem inherits Rectangle {
                 horizontal-stretch: 1;
             }
             if chat.folded && chat.mention: VerticalLayout { alignment: center; MentionBadge {} }
-            if chat.folded: VerticalLayout { alignment: center; CountBadge { count: chat.unread; } }
+            // Narrow, a mention takes the count's place: the heading has no room for both.
+            if chat.folded && !(root.narrow && chat.mention): VerticalLayout { alignment: center; CountBadge { count: chat.unread; } }
         }
         ht := TouchArea { clicked => { root.toggled(); } }
     }
@@ -298,15 +300,16 @@ component ChatItem inherits Rectangle {
                     }
                     if chat.hidden: Text { text: "hidden"; font-size: Theme.fs-xs; color: Theme.text-faint; }
                     if chat.muted: Icon { kind: "mute"; width: 12px * Theme.zoom; height: 12px * Theme.zoom; tint: Theme.text-faint; y: 2px * Theme.zoom; }
-                    // One line: the badges sit beside the title, with no preview under it.
-                    if Theme.compact && chat.mention: MentionBadge {}
-                    if Theme.compact: CountBadge { count: chat.unread; quiet: chat.muted; }
                     Text {
                         text: chat.time;
                         font-size: Theme.fs-xs;
                         color: chat.unread > 0 ? Theme.text-dim : Theme.text-faint;
                         horizontal-stretch: 0;
                     }
+                    // One line, no preview: the badges go at the end, after the time, so a count
+                    // never reads as part of it.
+                    if Theme.compact && chat.mention: MentionBadge {}
+                    if Theme.compact: CountBadge { count: chat.unread; quiet: chat.muted; }
                 }
                 if !Theme.compact: HorizontalLayout {
                     spacing: Theme.s1;

@@ -1185,6 +1185,63 @@ fn a_zoom_change_keeps_the_selected_bubble_in_view() {
     zoom_keeps_the_selected_row_in_view(&[2.0, 0.8, 1.5, 1.0]);
 }
 
+/// A message near the bottom of the view is selected, then `change` alters the row heights (the
+/// density, or the message layout): the selected message ends up wholly inside the list again.
+fn layout_change_keeps_the_selected_row_in_view(change: fn(&Harness)) {
+    let model = Rc::new(VecModel::from(rows(0..120)));
+    let h = start(model.clone());
+    h.global::<Theme>().set_compact(true);
+    h.set_pin_token(1);
+    settle(&h);
+    for _ in 0..20 {
+        scroll(&h, 200.0);
+    }
+    let (top, bottom) = list_span(&h);
+    let want = (0..120)
+        .filter_map(|i| row_span(&h, &format!("m{i:03}")).map(|s| (i, s)))
+        .filter(|(_, s)| s.0 >= top && s.1 <= bottom)
+        .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+        .map(|(i, _)| i)
+        .expect("a row in view");
+    let mut r = model.row_data(want).unwrap();
+    r.selected = true;
+    model.set_row_data(want, r);
+    h.set_select_rows(120);
+    h.set_select_row(i32::try_from(want).unwrap());
+    h.set_select_dir(-1);
+    let name = format!("m{want:03}");
+    h.set_selected(name.clone().into());
+    settle(&h);
+    change(&h);
+    for _ in 0..20 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+        settle(&h);
+    }
+    let (top, bottom) = list_span(&h);
+    let (y0, y1) = row_span(&h, &name).unwrap_or((-1.0, -1.0));
+    assert!(
+        y0 >= top - 0.5 && y1 <= bottom + 0.5,
+        "{name} is at {y0}..{y1}, the list shows {top}..{bottom}"
+    );
+}
+
+#[test]
+fn a_density_change_keeps_the_selected_message_in_view() {
+    layout_change_keeps_the_selected_row_in_view(|h| h.global::<Theme>().set_compact(false));
+}
+
+#[test]
+fn a_density_change_keeps_the_selected_bubble_in_view() {
+    bubbles();
+    layout_change_keeps_the_selected_row_in_view(|h| h.global::<Theme>().set_compact(false));
+}
+
+#[test]
+fn switching_from_bubbles_to_the_list_keeps_the_selected_message_in_view() {
+    bubbles();
+    layout_change_keeps_the_selected_row_in_view(|h| h.global::<Theme>().set_bubbles(false));
+}
+
 #[test]
 fn a_zoom_change_keeps_following_the_newest_message() {
     let model = Rc::new(VecModel::from(rows(0..60)));

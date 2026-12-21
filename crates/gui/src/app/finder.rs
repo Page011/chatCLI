@@ -79,6 +79,10 @@ impl GuiApp {
             return;
         }
         f.in_chat = in_chat;
+        // The hits shown belong to the other scope: they go now, so none of them can be shown
+        // or opened while the worker searches again.
+        f.hits.clear();
+        f.fixes.clear();
         self.find_in_chat = in_chat;
         let text = f.query.clone();
         self.find_query(&text);
@@ -889,6 +893,27 @@ mod tests {
         a.find_scope(true);
         assert_eq!(chats_of(&a), ["Chat a"]);
         assert!(a.find_view().is_some_and(|v| v.in_chat));
+    }
+
+    #[test]
+    fn switching_scope_drops_the_other_scopes_hits_while_the_worker_searches() {
+        let mut a = app_with_other_chat();
+        a.use_find_worker();
+        a.find_open();
+        a.find_scope(false);
+        a.find_query("needle");
+        let job = a.take_find().expect("a query waits");
+        a.find_done(job.id, job.seq, job.run());
+        assert_eq!(chats_of(&a), ["Chat b", "Chat a"]);
+        a.find_scope(true);
+        let v = a.find_view().expect("the panel");
+        assert!(v.rows.is_empty(), "no hit from every chat stays");
+        assert_eq!(v.state, "searching");
+        assert!(a.find_accept().is_empty(), "nothing to open yet");
+        assert!(a.find_is_open());
+        let job = a.take_find().expect("the scoped query");
+        a.find_done(job.id, job.seq, job.run());
+        assert_eq!(chats_of(&a), ["Chat a"]);
     }
 
     #[test]

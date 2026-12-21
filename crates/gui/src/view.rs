@@ -302,9 +302,23 @@ impl Section {
     }
 }
 
+/// The section a chat is drawn under: its own, or for the chat on screen (`stay`) the one it had
+/// when it was shown, unless it has been pinned since.
+fn section_in(c: &ChatSummary, stay: Option<(&str, Section)>) -> Section {
+    let own = Section::of(c);
+    match stay {
+        Some((id, s)) if c.id == id && own != Section::Pinned => s,
+        _ => own,
+    }
+}
+
 /// The chats in their sections, in the order the sections are drawn; a section with none is left
 /// out. The order inside a section is the list's own.
-pub fn sectioned<'a>(shown: &[&'a ChatSummary]) -> Vec<(Section, Vec<&'a ChatSummary>)> {
+pub fn sectioned<'a>(
+    shown: &[&'a ChatSummary],
+    sections: &Sections,
+) -> Vec<(Section, Vec<&'a ChatSummary>)> {
+    let stay = sections.stay();
     Section::ALL
         .into_iter()
         .map(|s| {
@@ -313,7 +327,7 @@ pub fn sectioned<'a>(shown: &[&'a ChatSummary]) -> Vec<(Section, Vec<&'a ChatSum
                 shown
                     .iter()
                     .copied()
-                    .filter(|c| Section::of(c) == s)
+                    .filter(|c| section_in(c, stay) == s)
                     .collect(),
             )
         })
@@ -326,6 +340,9 @@ pub fn sectioned<'a>(shown: &[&'a ChatSummary]) -> Vec<(Section, Vec<&'a ChatSum
 pub struct Sections {
     pub folded: Vec<Section>,
     pub cursor: Option<Section>,
+    /// The chat on screen and the section it had when it was shown: it stays there while it is
+    /// read, so its row does not jump to another section under the reader.
+    pub stay: Option<(String, Section)>,
 }
 
 impl Sections {
@@ -337,7 +354,12 @@ impl Sections {
                 .filter_map(|n| Section::from_key(n))
                 .collect(),
             cursor,
+            stay: None,
         }
+    }
+
+    fn stay(&self) -> Option<(&str, Section)> {
+        self.stay.as_ref().map(|(id, s)| (id.as_str(), *s))
     }
 }
 
@@ -446,7 +468,7 @@ pub fn chat_items_in(
         .collect();
     if let Some(sections) = sections {
         let mut out = Vec::with_capacity(shown.len() + 4);
-        for (section, chats) in sectioned(&shown) {
+        for (section, chats) in sectioned(&shown, sections) {
             let folded = sections.folded.contains(&section);
             let counted = |c: &&&ChatSummary| chats::counts_toward_total(c, clock.now_ms);
             out.push(ChatItem {
