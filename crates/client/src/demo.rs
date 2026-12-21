@@ -863,7 +863,7 @@ async fn backend(
                         }
                         send(Event::Status(net, Status::Online { live: true, detail: None }));
                         // Like the real Teams backend, the demo's has no voice notes.
-                        send(Event::Capabilities { network: net, caps: Capabilities { voice_note: net == Network::WhatsApp, ..Capabilities::all() } });
+                        send(Event::Capabilities { network: net, caps: Capabilities { voice_note: net == Network::WhatsApp, mute_until: net == Network::WhatsApp, ..Capabilities::all() } });
                         send(Event::Chats(net, chats.clone()));
                         incoming_at = Some(Instant::now() + Duration::from_secs(6));
                         if net == Network::WhatsApp {
@@ -1247,6 +1247,12 @@ async fn backend(
                                 ChatFlag::Muted => chat.flags.muted_until = on.then_some(MUTE_FOREVER),
                                 ChatFlag::Hidden => chat.flags.hidden = on,
                             }
+                            send(Event::ChatUpdated(chat.clone()));
+                        }
+                    }
+                    Command::MuteChat { chat_id, until } => {
+                        if let Some(chat) = chats.iter_mut().find(|c| c.id == chat_id) {
+                            chat.flags.muted_until = Some(until);
                             send(Event::ChatUpdated(chat.clone()));
                         }
                     }

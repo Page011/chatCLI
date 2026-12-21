@@ -105,6 +105,16 @@ impl NetData {
             .sum()
     }
 
+    /// True when a mute ran out as the clock moved from `from_ms` to `now_ms`: the chat counts
+    /// again, so the list and the totals must be drawn anew.
+    pub fn mute_ended(&self, from_ms: i64, now_ms: i64) -> bool {
+        self.chats.iter().any(|c| {
+            c.flags
+                .muted_until
+                .is_some_and(|u| u > from_ms && u <= now_ms)
+        })
+    }
+
     /// The sign-in panel replaces the chat view while the network is not signed in.
     pub fn panel(&self) -> bool {
         matches!(

@@ -10,7 +10,7 @@ use chatcli_core::model::{Attachment, ChatMessage, Command, MediaKind, MessageSt
 use super::media::{Decode, DecodeJob};
 use super::{GuiApp, Out};
 use crate::pics::{Fetch, MediaKey, View};
-use crate::stickers::{Library, Sticker, LIBRARY_MAX};
+use crate::stickers::{Imported, Library, Sticker, LIBRARY_MAX};
 use crate::view::StickerCell;
 
 /// Stickers per row of the picker's grid.
@@ -33,10 +33,26 @@ impl PickerTab {
     }
 }
 
+/// Files to copy into the sticker folder, for the driver's worker.
+pub struct ImportJob {
+    pub network: Network,
+    pub dir: PathBuf,
+    pub paths: Vec<PathBuf>,
+}
+
 /// What a sticker has in the chat as text: the one a received sticker gets.
 const MARKER: &str = "[sticker]";
 
 impl GuiApp {
+    /// An edit waits in the open chat's message box: it takes no sticker.
+    pub(super) fn editing_open(&self, n: Network) -> bool {
+        let ns = self.ns(n);
+        matches!(
+            ns.open.as_ref().and_then(|c| ns.targets.get(c)),
+            Some(super::message::Target::Edit { .. })
+        )
+    }
+
     pub fn library(&self) -> &Library {
         &self.library
     }
@@ -87,13 +103,17 @@ impl GuiApp {
     /// The Emoji or Stickers tab. Only the picker of the message box has them: the one over a
     /// message is for reactions.
     pub fn picker_set_tab(&mut self, tab: PickerTab) {
+        let editing = self.editing_open(self.active);
         let Some(p) = self.picker.as_mut().filter(|p| p.message_id.is_none()) else {
             return;
         };
+        if editing && tab == PickerTab::Stickers {
+            return;
+        }
         p.tab = tab;
         p.sel = 0;
         if tab == PickerTab::Stickers {
-            self.library.refresh();
+            self.refresh_library();
             let shown = self.picker_stickers();
             self.queue_sticker_thumbs(&shown);
         }
@@ -169,6 +189,7 @@ impl GuiApp {
             ..ChatMessage::blank(n)
         };
         let max_bytes = self.max_file_bytes();
+        let inline = self.inline();
         let ns = self.ns_mut(n);
         upsert_message(ns.data.messages.entry(chat_id.clone()).or_default(), msg);
         ns.fresh = Some(client_id.clone());
@@ -180,14 +201,19 @@ impl GuiApp {
         };
         let item = ns.media.entry(key.clone());
         item.fetch = Fetch::Ready(s.path.clone());
-        item.view = View::Decoding;
+        // With inline pictures off the sticker stays a file card, openable in its app.
+        if inline {
+            item.view = View::Decoding;
+        }
         let paused = ns.composing.remove(&chat_id);
-        self.decodes.push(DecodeJob {
-            network: n,
-            what: Decode::Thumb(key),
-            path: s.path.clone(),
-            max_bytes,
-        });
+        if inline {
+            self.decodes.push(DecodeJob {
+                network: n,
+                what: Decode::Thumb(key),
+                path: s.path.clone(),
+                max_bytes,
+            });
+        }
         self.pin_epoch += 1;
         let mut out = vec![(
             n,
@@ -211,26 +237,62 @@ impl GuiApp {
 
     // ---- the library's folder ----
 
-    /// The Add button's files: each copied into the library. One notice says how it went.
+    /// The Add button's files: queued for the driver, which copies them on a worker (they can be
+    /// on a slow drive) and hands the result to `stickers_imported`.
     pub fn stickers_add(&mut self, paths: Vec<PathBuf>) {
         let n = self.active;
-        let (mut added, mut refused) = (Vec::new(), Vec::new());
-        for p in &paths {
-            match self.library.add(p) {
-                Ok(name) => added.push(name),
-                Err(e) => refused.push(e),
+        match self.library.dir().map(PathBuf::from) {
+            Some(dir) => self.sticker_imports.push(ImportJob {
+                network: n,
+                dir,
+                paths,
+            }),
+            None => self.push_notice(
+                n,
+                "STICKER FOLDER UNKNOWN - no settings folder to keep stickers in",
+                true,
+            ),
+        }
+    }
+
+    pub fn take_sticker_imports(&mut self) -> Vec<ImportJob> {
+        std::mem::take(&mut self.sticker_imports)
+    }
+
+    /// The worker copied the files: one notice says how it went, and the folder it read is the
+    /// library's listing.
+    pub fn stickers_imported(&mut self, job: &ImportJob, got: Imported) {
+        let n = job.network;
+        let listed = match got.scan {
+            Ok(found) => {
+                self.library.install(found);
+                true
             }
-        }
-        if let Some(why) = refused.first() {
+            Err(e) => {
+                if got.refused.is_empty() {
+                    self.push_notice(n, &e, true);
+                }
+                false
+            }
+        };
+        if let Some(why) = got.refused.first() {
             self.push_notice(n, why, true);
-        } else if let [name] = added.as_slice() {
+        } else if let [name] = got.added.as_slice() {
             self.push_notice(n, &format!("Sticker :{name} added."), false);
-        } else if !added.is_empty() {
-            self.push_notice(n, &format!("{} stickers added.", added.len()), false);
+        } else if !got.added.is_empty() {
+            self.push_notice(n, &format!("{} stickers added.", got.added.len()), false);
         }
-        if !added.is_empty() {
+        if listed && !got.added.is_empty() {
             let shown = self.picker_stickers();
             self.queue_sticker_thumbs(&shown);
+        }
+    }
+
+    /// Looks at the sticker folder again; a read error is a notice, once.
+    pub(super) fn refresh_library(&mut self) {
+        if let Some(e) = self.library.refresh() {
+            let n = self.active;
+            self.push_notice(n, &e, true);
         }
     }
 
@@ -317,6 +379,15 @@ mod tests {
         a.set_focus(true);
         a.open_chat(N, "a");
         (a, dir)
+    }
+
+    /// The Add button as the driver runs it: the copy, then its result.
+    fn add_now(a: &mut GuiApp, paths: Vec<PathBuf>) {
+        a.stickers_add(paths);
+        for job in a.take_sticker_imports() {
+            let got = crate::stickers::import(&job.dir, &job.paths);
+            a.stickers_imported(&job, got);
+        }
     }
 
     fn type_at_end(a: &mut GuiApp, text: &str) {
@@ -408,6 +479,26 @@ mod tests {
     }
 
     #[test]
+    fn with_inline_pictures_off_a_sent_sticker_stays_a_file_card() {
+        let (mut a, dir) = app("noinline", &["L.png"]);
+        a.settings = Arc::new({
+            let mut s = Settings::default();
+            s.media.inline_images = false;
+            s
+        });
+        type_at_end(&mut a, ":L");
+        let out = a.popup_accept();
+        assert_eq!(sticker_cmds(&out).len(), 1);
+        assert!(
+            !a.take_decodes()
+                .iter()
+                .any(|j| matches!(j.what, Decode::Thumb(_))),
+            "nothing is decoded for the picture"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_pickers_stickers_tab_lists_the_library_and_sends_the_chosen_one() {
         let (mut a, dir) = app(
             "picker",
@@ -465,6 +556,39 @@ mod tests {
     }
 
     #[test]
+    fn while_an_edit_waits_in_the_box_there_are_no_sticker_rows_and_no_stickers_tab() {
+        let (mut a, dir) = app("editing", &["lol.png", "lemon.png"]);
+        a.ns_mut(N).data.messages.insert(
+            "a".into(),
+            vec![ChatMessage {
+                id: "m1".into(),
+                chat_id: "a".into(),
+                from_me: true,
+                state: MessageState::Sent,
+                text: "my own".into(),
+                ..ChatMessage::blank(N)
+            }],
+        );
+        a.message_action(N, "m1", super::super::message::MsgAction::Edit);
+        assert_eq!(a.target_bar(N).0, "edit");
+        type_at_end(&mut a, ":lo");
+        let p = a.popup().expect("emoji still listed");
+        assert!(
+            p.items.iter().all(|i| i.sticker.is_none()),
+            "no sticker rows"
+        );
+        assert!(!p.items.is_empty());
+        // A single character offers stickers only: nothing while editing.
+        type_at_end(&mut a, ":l");
+        assert!(a.popup().is_none());
+        a.compose_emoji(N);
+        assert!(!a.picker_view().unwrap().tabs, "no Stickers tab");
+        a.picker_set_tab(PickerTab::Stickers);
+        assert_eq!(a.picker_view().unwrap().tab, "emoji");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_empty_library_says_how_to_fill_it() {
         let (mut a, dir) = app("empty", &[]);
         a.compose_emoji(N);
@@ -481,7 +605,7 @@ mod tests {
         let new = png(&from, "fresh.png");
         a.compose_emoji(N);
         a.picker_set_tab(PickerTab::Stickers);
-        a.stickers_add(vec![new.clone()]);
+        add_now(&mut a, vec![new.clone()]);
         assert!(dir.join("fresh.png").is_file() && new.is_file());
         assert_eq!(a.picker_view().unwrap().stickers.len(), 2);
         assert_eq!(
@@ -491,7 +615,7 @@ mod tests {
         // A file that is not a picture is refused in the notice, and nothing is copied.
         let text = from.join("a.txt");
         std::fs::write(&text, "x").unwrap();
-        a.stickers_add(vec![text]);
+        add_now(&mut a, vec![text]);
         let n = a.notice().expect("a notice");
         assert!(
             n.is_error && n.text.starts_with("STICKER REFUSED"),

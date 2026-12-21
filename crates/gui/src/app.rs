@@ -60,7 +60,7 @@ pub use media::{CardItem, Decode, DecodeJob, InspectJob, OpenJob};
 pub use message::MsgAction;
 pub use relay::RelayView;
 pub use settings::{Files, TeamsView};
-pub use stickers::PickerTab;
+pub use stickers::{ImportJob, PickerTab};
 
 use chatlist::{ChatMenu, SwitcherState};
 use message::{Picker, Target};
@@ -292,6 +292,7 @@ pub struct GuiApp {
     /// The sticker library, and folders the driver is to open in the file manager.
     library: crate::stickers::Library,
     open_dirs: Vec<PathBuf>,
+    sticker_imports: Vec<stickers::ImportJob>,
     menu: Option<ChatMenu>,
     switcher: Option<SwitcherState>,
     /// The terminal app's keys with the user's `[keys]` over them: one keymap for both apps.
@@ -403,6 +404,7 @@ impl GuiApp {
             recents: Vec::new(),
             library: crate::stickers::Library::new(None),
             open_dirs: Vec::new(),
+            sticker_imports: Vec::new(),
             menu: None,
             switcher: None,
             keys,
@@ -638,12 +640,14 @@ impl GuiApp {
     /// Advances the clock. True when something shown depends on it and changed: a typing
     /// indicator ran out, the notice faded, or the minute turned (times in the list).
     pub fn tick(&mut self, now_ms: i64) -> bool {
-        let minute = self.now_ms.div_euclid(60_000);
+        let prev_ms = self.now_ms;
+        let minute = prev_ms.div_euclid(60_000);
         let before = self.notice().map(|n| n.at_ms);
         self.now_ms = now_ms;
         let mut changed = now_ms.div_euclid(60_000) != minute;
         changed |= self.relay.expire_copied(now_ms);
         for ns in &mut self.nets {
+            changed |= ns.data.mute_ended(prev_ms, now_ms);
             ns.data.now_ms = now_ms;
             changed |= ns.data.prune_typing(now_ms);
         }
@@ -1863,6 +1867,31 @@ mod tests {
         let mut off = GuiApp::new(Arc::new(settings), None, Arc::new(NoNotifier), T0);
         off.handle_event(Event::Message(incoming("y1", "b", T0)));
         assert!(toasts(&mut off).is_empty());
+    }
+
+    #[test]
+    fn a_timed_mute_ends_by_itself_for_the_badge_the_mention_and_the_toasts() {
+        let mut a = online(0);
+        a.set_focus(false);
+        let mut m = chat("m", 3);
+        m.mentions = 1;
+        m.flags.muted_until = Some(T0 + 30_000);
+        a.handle_event(Event::ChatUpdated(m));
+        a.handle_event(Event::Message(incoming("x1", "m", T0)));
+        assert!(toasts(&mut a).is_empty(), "muted: no toast");
+        let tab = |a: &GuiApp| {
+            let t = view::tab(&a.ns(N).data, false);
+            (t.unread, t.mention)
+        };
+        assert_eq!(tab(&a), (0, false), "a muted chat's mention does not count");
+        assert!(!a.tick(T0 + 10_000), "nothing changed yet");
+        assert_eq!(tab(&a), (0, false));
+        // Same minute, so only the ending mute can make this tick report a change.
+        assert!(a.tick(T0 + 31_000), "the mute ended: redraw");
+        assert_eq!(tab(&a), (3, true), "the badge counts again");
+        a.handle_event(Event::Message(incoming("x2", "m", T0 + 31_000)));
+        assert_eq!(toasts(&mut a).len(), 1, "toasts are back");
+        assert!(!a.tick(T0 + 32_000), "and it reports the change once");
     }
 
     #[test]

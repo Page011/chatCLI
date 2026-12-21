@@ -3317,6 +3317,29 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_mute_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("chatcli-mute-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        let until = 1_800_000_000_000 + 8 * 3_600_000;
+        {
+            let s = Store::open(&path).unwrap();
+            s.upsert_chats(&[chat("a", Some(1))]).unwrap();
+            let flags = ChatFlags {
+                muted_until: Some(until),
+                ..ChatFlags::default()
+            };
+            s.set_chat_flags(Network::Teams, "a", flags).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let flags = s.chat_flags(Network::Teams, "a").unwrap();
+        assert_eq!(flags.muted_until, Some(until));
+        assert!(flags.is_muted(until - 1) && !flags.is_muted(until));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mentions_count_survives_a_list_refresh_and_clears_on_read() {
         let s = Store::open_in_memory().unwrap();
         let mut c = chat("a", Some(1));

@@ -1,6 +1,6 @@
 //! The sticker library: a folder of pictures, each one a sticker named by its file name without
 //! the extension. Pure file and list handling, no window: listing the folder, matching what is
-//! typed after a colon, copying a chosen file in, and the cache of the small pictures the lists
+//! typed after a colon, copying chosen files in (on a worker), and the cache of the small pictures the lists
 //! show. The pictures are read on the worker thread the driver starts; only the pixels come back.
 
 use std::collections::HashSet;
@@ -32,6 +32,8 @@ pub struct Sticker {
     /// The path with the file's size and time: a changed file is another key, so its small
     /// picture is made again.
     pub key: String,
+    len: u64,
+    modified: u128,
 }
 
 fn is_picture_ending(path: &Path) -> bool {
@@ -45,13 +47,26 @@ fn millis(t: SystemTime) -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+fn key_of(path: &Path, len: u64, modified: u128) -> String {
+    format!("{}|{len}|{modified}", path.display())
+}
+
+/// The folder as it was read: the listing and the folder's own time from before the read.
+pub struct Scan {
+    list: Vec<Sticker>,
+    stamp: Option<SystemTime>,
+}
+
 /// The library: its folder, the listing, and the small pictures made so far.
 pub struct Library {
     dir: Option<PathBuf>,
     list: Vec<Sticker>,
-    /// The folder's own time when it was last listed: the listing is read again only when it
-    /// changes (a file added or removed).
+    /// True once the folder was read well. The listing is read again only when the folder's own
+    /// time (`listed_at`) changes: a file added or removed.
+    listed: bool,
     listed_at: Option<SystemTime>,
+    /// The last read error already shown, so a folder that stays unreadable says so once.
+    failed: Option<String>,
     thumbs: PicCache<String>,
     /// Pictures already asked for: one that cannot be read is not asked for again.
     tried: HashSet<String>,
@@ -59,11 +74,17 @@ pub struct Library {
 
 impl Library {
     pub fn new(dir: Option<PathBuf>) -> Library {
+        Library::with_cache(dir, THUMBS_KEPT)
+    }
+
+    fn with_cache(dir: Option<PathBuf>, kept: usize) -> Library {
         Library {
             dir,
             list: Vec::new(),
+            listed: false,
             listed_at: None,
-            thumbs: PicCache::new(THUMBS_KEPT),
+            failed: None,
+            thumbs: PicCache::new(kept),
             tried: HashSet::new(),
         }
     }
@@ -72,18 +93,66 @@ impl Library {
         self.dir.as_deref()
     }
 
-    /// Reads the folder again when it changed since the last look. A missing folder is an empty
-    /// library, not an error: it is made when the first sticker is added.
-    pub fn refresh(&mut self) {
-        let Some(dir) = self.dir.clone() else {
-            return;
-        };
+    /// Looks at the folder again. It is read whole when its own time changed or a listed file
+    /// is gone; otherwise each listed file's size and time are checked, and one that changed is
+    /// given a new key (its small picture is made again) while the rest are kept. A missing
+    /// folder is an empty library, not an error: it is made when the first sticker is added. A
+    /// folder that cannot be read keeps the last listing, is tried again at the next look, and
+    /// gives its error once.
+    pub fn refresh(&mut self) -> Option<String> {
+        let dir = self.dir.clone()?;
         let stamp = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
-        if self.listed_at.is_some() && stamp == self.listed_at {
-            return;
+        if self.listed && stamp == self.listed_at && self.recheck_files() {
+            return None;
         }
-        self.listed_at = stamp;
-        self.list = list_folder(&dir);
+        match scan(&dir) {
+            Ok(found) => {
+                self.install(found);
+                None
+            }
+            Err(e) => {
+                self.listed = false;
+                (self.failed.as_ref() != Some(&e)).then(|| {
+                    self.failed = Some(e.clone());
+                    e
+                })
+            }
+        }
+    }
+
+    /// A listing read elsewhere (the import's worker) becomes the library's.
+    pub fn install(&mut self, found: Scan) {
+        self.list = found.list;
+        self.listed_at = found.stamp;
+        self.listed = true;
+        self.failed = None;
+        self.retire();
+    }
+
+    /// Looks at each listed file's size and time. False when one is gone.
+    fn recheck_files(&mut self) -> bool {
+        let mut changed = false;
+        for s in &mut self.list {
+            let Ok(meta) = std::fs::metadata(&s.path) else {
+                return false;
+            };
+            let (len, modified) = (meta.len(), meta.modified().map_or(0, millis));
+            if (len, modified) != (s.len, s.modified) {
+                (s.len, s.modified) = (len, modified);
+                s.key = key_of(&s.path, len, modified);
+                changed = true;
+            }
+        }
+        if changed {
+            self.retire();
+        }
+        true
+    }
+
+    /// Forgets the requests for pictures no sticker has any more.
+    fn retire(&mut self) {
+        let live: HashSet<&str> = self.list.iter().map(|s| s.key.as_str()).collect();
+        self.tried.retain(|k| live.contains(k.as_str()));
     }
 
     /// Every sticker, by name.
@@ -117,10 +186,13 @@ impl Library {
         self.thumbs.get(&key.to_string())
     }
 
-    /// A small picture came back from the worker. None keeps the placeholder.
+    /// A small picture came back from the worker. None keeps the placeholder. A picture the
+    /// cache pushed out to make room is asked for again if it is shown again.
     pub fn thumb_ready(&mut self, key: String, result: Result<Picture, String>) {
         if let Ok(pic) = result {
-            self.thumbs.insert(key, pic);
+            for gone in self.thumbs.insert(key, pic) {
+                self.tried.remove(&gone);
+            }
         }
     }
 
@@ -135,50 +207,119 @@ impl Library {
         }
         out
     }
+}
 
-    /// Copies `from` into the library as `name.ext` (never over a file with that name; a number
-    /// is added instead), making the folder if need be. Returns the sticker's name. Refuses what
-    /// is not a PNG, JPEG, WebP or GIF picture.
-    pub fn add(&mut self, from: &Path) -> Result<String, String> {
-        let Some(dir) = self.dir.clone() else {
-            return Err("STICKER FOLDER UNKNOWN - no settings folder to keep stickers in".into());
-        };
-        let file = from.file_name().map(|n| n.to_string_lossy().into_owned());
-        let (Some(file), true) = (file, is_picture_ending(from)) else {
-            return Err("STICKER REFUSED - not a PNG, JPEG, WebP or GIF picture".into());
-        };
-        if chatcli_core::media::kind_for_path(from) != chatcli_core::model::MediaKind::Image {
-            return Err("STICKER REFUSED - not a PNG, JPEG, WebP or GIF picture".into());
+/// What an import did, worked out off the window's thread.
+pub struct Imported {
+    /// The names of the stickers made.
+    pub added: Vec<String>,
+    /// Why each refused file was.
+    pub refused: Vec<String>,
+    /// The folder read again afterwards.
+    pub scan: Result<Scan, String>,
+}
+
+/// Copies each of `paths` into `dir` as a sticker (never over a file there: a number is added
+/// to the name instead), making the folder if need be, then reads the folder again. Blocking:
+/// the driver runs it on a worker. Refuses what is not a PNG, JPEG, WebP or GIF picture.
+pub fn import(dir: &Path, paths: &[PathBuf]) -> Imported {
+    let mut out = Imported {
+        added: Vec::new(),
+        refused: Vec::new(),
+        scan: Err(String::new()),
+    };
+    match std::fs::create_dir_all(dir) {
+        Err(e) => out.refused.push(format!("STICKER FOLDER FAILED - {e}")),
+        Ok(()) => {
+            let mut stems = stems_in(dir);
+            for p in paths {
+                match add_one(dir, p, &mut stems) {
+                    Ok(name) => out.added.push(name),
+                    Err(e) => out.refused.push(e),
+                }
+            }
         }
-        std::fs::create_dir_all(&dir).map_err(|e| format!("STICKER FOLDER FAILED - {e}"))?;
-        self.listed_at = None;
-        self.refresh();
-        let (stem, ext) = match file.rsplit_once('.') {
-            Some((s, e)) => (s.to_string(), e.to_string()),
-            None => (file.clone(), String::new()),
+    }
+    out.scan = scan(dir);
+    out
+}
+
+/// The lower-case names of every picture in `dir`, not cut at the library's size.
+fn stems_in(dir: &Path) -> HashSet<String> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return HashSet::new();
+    };
+    read.flatten()
+        .map(|e| e.path())
+        .filter(|p| is_picture_ending(p))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+        .collect()
+}
+
+/// One file into the folder. `stems` holds the names taken; the file's own is chosen not to be
+/// in it, and the destination is made with `create_new`, so a file is never written over.
+fn add_one(dir: &Path, from: &Path, stems: &mut HashSet<String>) -> Result<String, String> {
+    const NOT_A_PICTURE: &str = "STICKER REFUSED - not a PNG, JPEG, WebP or GIF picture";
+    let file = from.file_name().map(|n| n.to_string_lossy().into_owned());
+    let (Some(file), true) = (file, is_picture_ending(from)) else {
+        return Err(NOT_A_PICTURE.into());
+    };
+    if chatcli_core::media::kind_for_path(from) != chatcli_core::model::MediaKind::Image {
+        return Err(NOT_A_PICTURE.into());
+    }
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), e.to_string()),
+        None => (file.clone(), String::new()),
+    };
+    let mut source = std::fs::File::open(from).map_err(|e| format!("STICKER FAILED - {e}"))?;
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            stem.clone()
+        } else {
+            format!("{stem} {n}")
         };
-        let taken = |name: &str| self.list.iter().any(|s| s.name.eq_ignore_ascii_case(name));
-        let mut name = stem.clone();
-        let mut n = 1;
-        while taken(&name) {
-            n += 1;
-            name = format!("{stem} {n}");
+        n += 1;
+        if stems.contains(&name.to_lowercase()) {
+            continue;
         }
         let target = dir.join(format!("{name}.{ext}"));
-        std::fs::copy(from, &target).map_err(|e| format!("STICKER FAILED - {e}"))?;
-        self.listed_at = None;
-        self.refresh();
-        Ok(name)
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target);
+        let mut dest = match made {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("STICKER FAILED - {e}")),
+        };
+        if let Err(e) = std::io::copy(&mut source, &mut dest) {
+            drop(dest);
+            let _ = std::fs::remove_file(&target);
+            return Err(format!("STICKER FAILED - {e}"));
+        }
+        stems.insert(name.to_lowercase());
+        return Ok(name);
     }
 }
 
 /// The pictures in `dir`, by name, once each (a `.png` and a `.jpg` of one name list the first).
-fn list_folder(dir: &Path) -> Vec<Sticker> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
+/// A folder that is not there is an empty listing; one that cannot be read is an error.
+pub fn scan(dir: &Path) -> Result<Scan, String> {
+    let stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let read = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Scan {
+                list: Vec::new(),
+                stamp: None,
+            })
+        }
+        Err(e) => return Err(format!("STICKER FOLDER FAILED - {e}")),
     };
     let mut out: Vec<Sticker> = Vec::new();
-    for entry in read.flatten() {
+    for entry in read {
+        let entry = entry.map_err(|e| format!("STICKER FOLDER FAILED - {e}"))?;
         let path = entry.path();
         if !is_picture_ending(&path) {
             continue;
@@ -191,18 +332,20 @@ fn list_folder(dir: &Path) -> Vec<Sticker> {
         let Some(name) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
             continue;
         };
-        let key = format!(
-            "{}|{}|{}",
-            path.display(),
-            meta.len(),
-            meta.modified().map_or(0, millis)
-        );
-        out.push(Sticker { name, path, key });
+        let (len, modified) = (meta.len(), meta.modified().map_or(0, millis));
+        let key = key_of(&path, len, modified);
+        out.push(Sticker {
+            name,
+            path,
+            key,
+            len,
+            modified,
+        });
     }
     out.sort_by(|a, b| (a.name.to_lowercase(), &a.path).cmp(&(b.name.to_lowercase(), &b.path)));
     out.dedup_by(|b, a| a.name.eq_ignore_ascii_case(&b.name));
     out.truncate(LIBRARY_MAX);
-    out
+    Ok(Scan { list: out, stamp })
 }
 
 #[cfg(test)]
@@ -249,10 +392,6 @@ mod tests {
         let mut none = Library::new(None);
         none.refresh();
         assert!(none.all().is_empty() && none.dir().is_none());
-        assert!(none
-            .add(Path::new("x.png"))
-            .unwrap_err()
-            .contains("UNKNOWN"));
     }
 
     #[test]
@@ -275,31 +414,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn pic() -> Picture {
+        Picture {
+            w: 8,
+            h: 8,
+            px: slint::SharedPixelBuffer::new(8, 8),
+        }
+    }
+
     #[test]
-    fn adding_copies_the_file_in_and_never_over_another() {
-        let dir = temp("add");
+    fn importing_copies_the_files_in_and_never_over_another() {
+        let dir = temp("add").join("stickers");
         let from = temp("add-from");
         let a = png(&from, "smile.png");
-        let mut lib = Library::new(Some(dir.join("stickers")));
-        assert_eq!(lib.add(&a).unwrap(), "smile");
-        assert_eq!(
-            lib.add(&a).unwrap(),
-            "smile 2",
-            "a second copy gets a number"
-        );
-        assert_eq!(lib.all().len(), 2);
-        assert!(dir.join("stickers").join("smile.png").is_file());
-        assert!(a.is_file(), "the original stays");
-        // Not a picture: by its ending, and by its first bytes.
         let text = from.join("a.txt");
         std::fs::write(&text, "hi").unwrap();
-        assert!(lib.add(&text).unwrap_err().starts_with("STICKER REFUSED"));
         let fake = from.join("fake.png");
         std::fs::write(&fake, "not a png").unwrap();
-        assert!(lib.add(&fake).unwrap_err().starts_with("STICKER REFUSED"));
+        let got = import(&dir, &[a.clone(), a.clone(), text, fake]);
+        assert_eq!(
+            got.added,
+            ["smile", "smile 2"],
+            "a second copy gets a number"
+        );
+        assert_eq!(got.refused.len(), 2);
+        assert!(got.refused.iter().all(|e| e.starts_with("STICKER REFUSED")));
+        assert!(dir.join("smile.png").is_file() && a.is_file());
+        let mut lib = Library::new(Some(dir.clone()));
+        lib.install(got.scan.unwrap());
         assert_eq!(lib.all().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&from);
+    }
+
+    #[test]
+    fn a_file_the_list_does_not_show_is_never_written_over() {
+        // A library over its cap lists only part of the folder: the guard is the file system's,
+        // so a name the list never saw is still safe.
+        let dir = temp("nooverwrite");
+        let from = temp("nooverwrite-from");
+        let new = png(&from, "x.png");
+        std::fs::write(dir.join("x.png"), b"precious").unwrap();
+        let mut unseen = HashSet::new();
+        let name = add_one(&dir, &new, &mut unseen).unwrap();
+        assert_eq!(name, "x 2");
+        assert_eq!(std::fs::read(dir.join("x.png")).unwrap(), b"precious");
+        assert!(dir.join("x 2.png").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&from);
+    }
+
+    #[test]
+    fn an_edited_file_gets_a_new_key_and_its_picture_is_made_again() {
+        let dir = temp("edited");
+        let path = png(&dir, "a.png");
+        png(&dir, "b.png");
+        let mut lib = Library::new(Some(dir.clone()));
+        assert!(lib.refresh().is_none());
+        let all: Vec<Sticker> = lib.all().to_vec();
+        assert_eq!(lib.wanted(all.iter()).len(), 2);
+        // The same file name, other contents: the folder's own time may not move.
+        RgbaImage::from_pixel(40, 30, Rgba([200, 9, 9, 255]))
+            .save_with_format(&path, ImageFormat::Png)
+            .unwrap();
+        lib.refresh();
+        let now: Vec<Sticker> = lib.all().to_vec();
+        assert_ne!(now[0].key, all[0].key, "a.png changed");
+        assert_eq!(now[1].key, all[1].key, "b.png did not");
+        let again = lib.wanted(now.iter());
+        assert_eq!(again.len(), 1, "only the changed one is read again");
+        assert_eq!(again[0].name, "a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_says_so_once_and_is_tried_again() {
+        let root = temp("unreadable");
+        let dir = root.join("stickers");
+        // A file where the folder should be: it can be looked at but not listed.
+        std::fs::write(&dir, b"x").unwrap();
+        let mut lib = Library::new(Some(dir.clone()));
+        let e = lib.refresh().expect("the error is given");
+        assert!(e.starts_with("STICKER FOLDER FAILED - "), "{e}");
+        assert!(lib.refresh().is_none(), "said once");
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        png(&dir, "late.png");
+        assert!(lib.refresh().is_none());
+        assert_eq!(lib.all().len(), 1, "the retry found the folder");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_picture_pushed_out_of_the_cache_is_asked_for_again() {
+        let dir = temp("evict");
+        for n in ["a.png", "b.png", "c.png"] {
+            png(&dir, n);
+        }
+        let mut lib = Library::with_cache(Some(dir.clone()), 2);
+        lib.refresh();
+        let all: Vec<Sticker> = lib.all().to_vec();
+        assert_eq!(lib.wanted(all.iter()).len(), 3);
+        for s in &all {
+            lib.thumb_ready(s.key.clone(), Ok(pic()));
+        }
+        assert!(
+            lib.thumb(&all[0].key).is_none(),
+            "the oldest was pushed out"
+        );
+        let again = lib.wanted(all.iter());
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].name, "a");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

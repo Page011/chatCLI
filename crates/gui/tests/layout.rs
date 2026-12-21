@@ -119,6 +119,11 @@ fn chat(id: &str, title: &str, preview: &str, unread: i32) -> ChatRow {
         unread,
         mention: unread > 3,
         muted: unread == 0,
+        muted_note: s(if unread == 0 {
+            "Muted until Tue 14:00"
+        } else {
+            ""
+        }),
         group: true,
         ..Default::default()
     }
@@ -966,6 +971,26 @@ fn scenes() -> Vec<Scene> {
                     .collect(),
             ));
         }),
+        ("the mute choice", |w| {
+            base(w);
+            w.set_menu_open(true);
+            w.set_menu_label(s("Mute for"));
+            w.set_menu_x(100000.0);
+            w.set_menu_y(100000.0);
+            w.set_menu_rows(model(
+                [
+                    ("mute8h", "8 hours"),
+                    ("mute1w", "1 week"),
+                    ("mutealways", "Always"),
+                ]
+                .iter()
+                .map(|(id, label)| MenuRow {
+                    id: s(id),
+                    label: s(label),
+                })
+                .collect(),
+            ));
+        }),
         ("a menu at the top left corner", |w| {
             base(w);
             w.set_menu_open(true);
@@ -1125,7 +1150,7 @@ fn scenes() -> Vec<Scene> {
             w.set_popup_open(true);
             w.set_popup_title(s("Stickers and emoji"));
             w.set_popup_rows(model(
-                (0..8)
+                (0..14)
                     .map(|i| PopupRow {
                         label: s(if i < 6 { LONG_SENDER } else { FAMILY }),
                         detail: s(if i < 6 { "sticker" } else { ":family:" }),
@@ -1252,7 +1277,7 @@ fn settings(w: &MainWindow, page: &str) {
 
 // ---- measuring ----
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct El {
     /// Who it is, from its words and its place before any clipping.
     id: String,
@@ -1375,6 +1400,7 @@ fn front_of(scene: &str) -> Option<&'static str> {
         "a chat menu near the bottom right corner" | "a menu at the top left corner" => {
             Some("Chat actions")
         }
+        "the mute choice" => Some("Mute for"),
         "a question" => Some("Live Teams stops"),
         "a question for mark all read" => Some("Mark 12345 chats read?"),
         "the quick switcher" => Some("Quick switcher"),
@@ -2609,4 +2635,149 @@ fn the_conversation_keeps_its_width_beside_the_side_panel() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A full `:` list (six stickers, eight emoji) at the smallest window: it is cut to the room
+/// above the message box, its title shows, and the chosen line is in view whichever it is.
+fn colon_list_in_view(zoom: f32, chosen: i32) {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let (w, h) = (SIZES[0].0 * zoom, SIZES[0].1 * zoom);
+    for bubbles in [false, true] {
+        let win = MainWindow::new().expect("a window");
+        win.global::<Theme>().set_bubbles(bubbles);
+        win.global::<Theme>().set_zoom(zoom);
+        base(&win);
+        win.set_popup_open(true);
+        win.set_popup_title(s("Stickers and emoji"));
+        win.set_popup_rows(model(
+            (0..14)
+                .map(|i| PopupRow {
+                    label: s(&format!("row {i}")),
+                    detail: s(if i < 6 { "sticker" } else { ":smile:" }),
+                    index: i,
+                    selected: i == chosen,
+                    sticker: i < 6,
+                    ..Default::default()
+                })
+                .collect(),
+        ));
+        win.window().set_size(LogicalSize::new(w, h));
+        win.show().expect("shown");
+        win.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+            slint::platform::update_timers_and_animations();
+            win.window().take_snapshot().expect("a headless frame");
+        }
+        let list = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::List)
+            .find_all()
+            .iter()
+            .map(El::of)
+            .find(|e| e.label == "Stickers and emoji")
+            .expect("the list");
+        let title = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all()
+            .iter()
+            .map(El::of)
+            .find(|e| e.label.starts_with("Stickers and emoji   Up"))
+            .expect("the title");
+        let row = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+            .iter()
+            .find(|e| e.accessible_checked() == Some(true))
+            .map(El::of)
+            .expect("the chosen row");
+        let ctx = format!("zoom {zoom} chosen {chosen} bubbles {bubbles}");
+        assert!(
+            list.y >= 0.0 && list.y + list.h <= h,
+            "{ctx}: list {list:?}"
+        );
+        assert!(
+            title.y >= list.y && title.y + title.h <= list.y + list.h,
+            "{ctx}: title {title:?} list {list:?}"
+        );
+        assert!(
+            row.y >= title.y + title.h - 1.0 && row.y + row.h <= list.y + list.h + 0.5,
+            "{ctx}: row {row:?} list {list:?}"
+        );
+    }
+}
+
+#[test]
+fn a_full_colon_list_keeps_its_title_and_first_row_at_the_smallest_window() {
+    colon_list_in_view(1.0, 0);
+}
+
+#[test]
+fn a_full_colon_list_scrolls_its_last_row_into_view_at_the_smallest_window() {
+    colon_list_in_view(1.0, 13);
+}
+
+#[test]
+fn a_full_colon_list_fits_the_smallest_window_at_zoom_200() {
+    colon_list_in_view(2.0, 13);
+}
+
+/// The Stickers tab's chosen cell is scrolled into view when the arrow keys take it past the
+/// edge of the grid.
+#[test]
+fn the_chosen_sticker_cell_is_scrolled_into_view() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    for chosen in [0, 33, 59] {
+        let win = MainWindow::new().expect("a window");
+        base(&win);
+        win.set_picker_open(true);
+        win.set_picker_tabs(true);
+        win.set_picker_tab(s("stickers"));
+        win.set_picker_stickers(model(
+            (0..60)
+                .map(|i| StickerRow {
+                    name: s(&format!("sticker {i}")),
+                    index: i,
+                    selected: i == chosen,
+                    ..Default::default()
+                })
+                .collect(),
+        ));
+        win.window()
+            .set_size(LogicalSize::new(SIZES[0].0, SIZES[0].1));
+        win.show().expect("shown");
+        win.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+            slint::platform::update_timers_and_animations();
+            win.window().take_snapshot().expect("a headless frame");
+        }
+        let cell = ElementQuery::from_root(&win)
+            .match_accessible_role(AccessibleRole::Button)
+            .find_all()
+            .iter()
+            .map(El::of)
+            .find(|e| e.label == format!("Sticker sticker {chosen}"))
+            .expect("the cell");
+        let area = area_of(&win, &cell).expect("the grid scrolls");
+        assert!(
+            cell.y >= area.y - 0.5 && cell.y + cell.h <= area.y + area.h + 0.5,
+            "chosen {chosen}: cell {cell:?} grid {area:?}"
+        );
+    }
 }

@@ -817,7 +817,7 @@ pub(crate) fn footer_hit_at(
 /// keys (`y/n`) except for the file and link-pick questions, which answer no click.
 fn yes_no_hit(prompt: &Prompt, app: &App, room: usize, col: usize) -> Option<FooterHit> {
     let ctx = app.context();
-    if matches!(prompt, Prompt::Pick(_)) {
+    if matches!(prompt, Prompt::Pick(_) | Prompt::MuteFor { .. }) {
         return None;
     }
     let line = link_line(prompt, app.keys(), ctx);
@@ -924,6 +924,17 @@ fn link_line(prompt: &Prompt, keys: &Keymap, ctx: Context) -> String {
                 (true, false) => format!("Send EXECUTABLE {name}? {yn}"),
                 _ => format!("Upload {name} to your OneDrive? The chat may not have access. {yn}"),
             }
+        }
+        Prompt::MuteFor { lengths, .. } => {
+            let list: Vec<String> = lengths
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("{} {}", i + 1, l.label()))
+                .collect();
+            let no = keys
+                .hint(ctx, &[Action::ConfirmNo])
+                .unwrap_or_else(|| "Esc".to_string());
+            format!("Mute for? {}  {no} cancel", list.join("  "))
         }
         Prompt::Pick(urls) => {
             let list: Vec<String> = urls
@@ -3318,6 +3329,20 @@ fn draw_search(f: &mut Frame, app: &App, body: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mute_question_lists_its_lengths() {
+        let p = Prompt::MuteFor {
+            network: chatcli_core::model::Network::WhatsApp,
+            chat_id: "a".into(),
+            lengths: chatcli_core::model::MuteLength::ALL.to_vec(),
+        };
+        let line = link_line(&p, &Keymap::default(), Context::List);
+        assert!(
+            line.starts_with("Mute for? 1 8 hours  2 1 week  3 Always"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn a_sticker_chip_is_just_the_word() {

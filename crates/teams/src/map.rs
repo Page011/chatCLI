@@ -452,6 +452,8 @@ pub fn capabilities(granted: &[String], settings: &TeamsSettings) -> Capabilitie
         voice_note: false,
         pin: true,
         mute: true,
+        // Mute is local only in Teams and has no end time.
+        mute_until: false,
         hide: true,
         about: false,
     }

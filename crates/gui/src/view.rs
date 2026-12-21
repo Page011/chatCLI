@@ -161,6 +161,8 @@ pub struct ChatItem {
     pub unread: u32,
     pub mention: bool,
     pub muted: bool,
+    /// What the mute icon says: "Muted until Tue 14:00", or "Muted"; empty when not muted.
+    pub muted_note: String,
     pub pinned: bool,
     pub group: bool,
     /// Hidden from the list unless "show hidden chats" is on.
@@ -236,6 +238,10 @@ fn chat_item(
         unread: c.unread,
         mention: c.mentions > 0,
         muted: chats::is_muted(c, clock.now_ms),
+        muted_note: match c.flags.muted_until {
+            Some(until) if chats::is_muted(c, clock.now_ms) => clock.mute_note(until, fmt),
+            _ => String::new(),
+        },
         pinned: c.flags.pinned,
         group: c.kind == ChatKind::Group,
         hidden: c.flags.hidden,
@@ -779,7 +785,7 @@ fn file_view(a: &Attachment, chat: &str, msg: &str, idx: usize, look: &Look) -> 
         .media
         .thumbs
         .get(&key)
-        .filter(|_| item.is_some_and(|i| i.view == View::Shown))
+        .filter(|_| look.inline && item.is_some_and(|i| i.view == View::Shown))
         .map(|p| (key.clone(), p.w, p.h));
     let (state, note, browser) = match item {
         Some(i) => match (&i.fetch, &i.view) {
@@ -1962,6 +1968,10 @@ mod tests {
         let v = card(&sticker, &media, true);
         assert_eq!((v.state, v.sticker), ("thumb", true));
         assert_eq!(v.thumb.map(|t| (t.1, t.2)), Some((280, 280)));
+        // Pictures off: a picture that is held is not drawn; the card opens it in its app.
+        let v = card(&sticker, &media, false);
+        assert_eq!(v.state, "ready");
+        assert!(v.thumb.is_none());
         // A photo is not a sticker.
         let photo = att(MediaKind::Image, "p.png", "r");
         assert!(!card(&photo, &NetMedia::default(), true).sticker);

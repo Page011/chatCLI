@@ -207,6 +207,7 @@ export component MainWindow inherits Window {
     in property <length> menu-x;
     in property <length> menu-y;
     in property <string> menu-label: "Chat actions";
+    in property <string> menu-note;
 
     in property <bool> prompt-open;
     in property <string> prompt-title;
@@ -709,6 +710,7 @@ export component MainWindow inherits Window {
     }
     if root.menu-open: ChatMenu {
         label: root.menu-label;
+        note: root.menu-note;
         rows: root.menu-rows;
         at-x: root.menu-x;
         at-y: root.menu-y;
