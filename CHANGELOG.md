@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Window app: the mouse wheel did not scroll a conversation whose messages differ in height: the list jumped straight back to the newest message. Rows coming into view change the list's height in the same frame as the wheel, and that was taken for a layout change rather than the reader scrolling. Whether the list follows the newest message is now decided only when the reader moves it.
 - Window app: a second click on the same reply quote, after scrolling away, goes to the quoted message again; a quote of a deleted message says "That message was deleted." instead of "not loaded". A long list of keys on the Keys page wraps inside its box instead of squeezing out the words beside it.
 - Nix: `nix build` failed on the window app's layout tests, which need a font the build sandbox does not have. The build no longer runs the tests (`nix flake check` does, with a font), and it builds the terminal app alone, in about a quarter of the time; `nix build .#gui` adds the window app.
+- Nix: the window app built with `nix build .#gui` stopped at once with "The wayland library could not be loaded". Its display libraries (Wayland, X11 and xkbcommon) are opened at run time, so the build left them out; they are now on its library path, and it opens on Wayland and on X11.
 
 ## [0.2.0] - 2026-12-07
 
