@@ -178,6 +178,15 @@ impl GuiApp {
         }
     }
 
+    /// The system's launcher gave up after `open_done` said "Opened.": no app for the file. The
+    /// opened mark is taken back and the notice (it names the saved file) is shown.
+    pub fn open_failed_late(&mut self, job: &OpenJob, notice: &str) {
+        let n = job.network;
+        self.ns_mut(n).media.entry(job.key.clone()).opened = false;
+        self.ns_mut(n).msgs_rev += 1;
+        self.push_notice(n, notice, true);
+    }
+
     /// A worker finished a picture. A failure is on the picture and in a notice.
     pub fn thumb_ready(&mut self, n: Network, key: MediaKey, result: Result<Picture, String>) {
         match result {
@@ -1590,6 +1599,9 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         a.open_done(&jobs[0], Ok(()));
         assert_eq!(a.ns(WA).media.get(&key("d")).map(|i| i.opened), Some(true));
+        a.open_failed_late(&jobs[0], "NO APP FOR THIS FILE - saved at x");
+        assert_eq!(a.ns(WA).media.get(&key("d")).map(|i| i.opened), Some(false));
+        a.open_done(&jobs[0], Ok(()));
         // Once it is in the cache, a click opens it with no new download.
         let out = a.file_clicked(WA, "d", 0);
         assert!(out.is_empty());

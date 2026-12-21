@@ -637,7 +637,7 @@ The note is encoded as it is recorded and written to the `tmp\` folder in the da
 
 ### Media
 
-Nothing downloads until you press `o` or `v` on a message, except WhatsApp pictures: those from others in the 20 newest messages of the open chat download by themselves (`[whatsapp] download_images`, see WhatsApp above). `o` fetches the attachment into the media cache and opens it in the default app. `v` shows a thumbnail under the message.
+Nothing downloads until you press `o` or `v` on a message, except WhatsApp pictures: those from others in the 20 newest messages of the open chat download by themselves (`[whatsapp] download_images`, see WhatsApp above). `o` fetches the attachment into the media cache and opens it in the default app. On Linux and the BSDs, when the system has no program for that kind of file, chatcli says so a moment later (`NO APP FOR THIS FILE - ...`) with the full path of the saved file, so you can open it by hand or install a player. `v` shows a thumbnail under the message.
 
 - The cache is `media\<network>\` in the data folder, files named by a hash, never by the sender's file name. It is capped by `cache_max_mb` and `retention_days` (oldest files go first, checked at start and after each download). A file over `max_file_mb` is not downloaded: you get a notice that names the setting. `chatcli media clear` empties it.
 - **Cached files are not encrypted on disk.** Use full-disk encryption.
