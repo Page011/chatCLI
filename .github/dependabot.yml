@@ -9,6 +9,11 @@ updates:
         update-types: [minor, patch]
         exclude-patterns:
           - whatsapp-rust*
+    ignore:
+      # ureq 3.6 turns on aws-lc-rs in rustls, a second crypto provider with a C build, and
+      # tokio-tungstenite then panics on the Teams relay socket. Held at 3.5 until that is decided.
+      - dependency-name: ureq
+        versions: [">=3.6.0"]
 
   - package-ecosystem: bun
     directory: /relay
