@@ -402,8 +402,9 @@ component MessageItem inherits VerticalLayout {
     // The words for the send state: the bubbles show a check, a screen reader hears these.
     property <string> state-word: m.state == "pending" ? "Sending" : m.state == "sent" ? "Sent"
         : m.state == "delivered" ? "Delivered" : m.state == "read" ? "Read" : "";
-    // The text colours of this message: its bubble's, or its row's.
-    property <Look> ink: m.mine ? Theme.own-ink : Theme.other-ink;
+    // The text colours of this message: its bubble's, or its row's. A sticker has no bubble in
+    // the bubble layout: everything on it sits on the pane.
+    property <Look> ink: m.sticker && Theme.bubbles ? Theme.back : m.mine ? Theme.own-ink : Theme.other-ink;
     // The time and the send marks: a sticker has no bubble, so they sit on the pane.
     property <color> tfaint: m.sticker ? Theme.back.faint : root.ink.faint;
     property <color> tmark: m.sticker ? Theme.back.mark : root.ink.mark;
@@ -1707,7 +1708,10 @@ export component Conversation inherits Rectangle {
         x: Theme.s4 + 8px * Theme.zoom;
         y: cbox.absolute-position.y - root.absolute-position.y - self.height - 4px * Theme.zoom + (pop.shown ? 0px : 6px * Theme.zoom);
         width: min(360px * Theme.zoom, root.width - 2 * Theme.s4);
-        height: pl.preferred-height;
+        // As tall as its lines, but never taller than the room above the message box (at the
+        // smallest window a full list would run off the top): the lines then scroll under the
+        // title, and the chosen one is kept in view.
+        height: min(8px * Theme.zoom + 22px * Theme.zoom + rl.preferred-height, max(cbox.absolute-position.y - root.absolute-position.y - 12px * Theme.zoom, 72px * Theme.zoom));
         border-radius: Theme.radius;
         background: Theme.raised;
         border-width: 1px;
@@ -1718,40 +1722,61 @@ export component Conversation inherits Rectangle {
         accessible-role: AccessibleRole.list;
         accessible-label: root.popup-title;
         TouchArea {}
-        pl := VerticalLayout {
-            padding: 4px * Theme.zoom;
-            spacing: 1px;
-            Text {
-                height: 22px * Theme.zoom;
-                text: root.popup-title + "   Up/Down move, Tab or Enter picks, Esc closes";
-                font-size: Theme.fs-xs;
-                color: Theme.text-faint;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            for r in root.popup-rows: Rectangle {
-                height: (r.sticker ? 40px : 28px) * Theme.zoom;
-                border-radius: Theme.radius;
-                background: r.selected ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
-                border-width: 1px;
-                border-color: r.selected ? Theme.border-strong : transparent;
-                animate background, border-color { duration: Theme.fast; easing: ease-out; }
-                accessible-role: list-item;
-                accessible-label: r.sticker ? "Sticker " + r.label : r.label + (r.detail != "" ? ", " + r.detail : "");
-                accessible-checked: r.selected;
-                HorizontalLayout {
-                    padding-left: Theme.s2;
-                    padding-right: Theme.s2;
-                    spacing: Theme.s2;
-                    if r.sticker: Rectangle {
-                        width: 32px * Theme.zoom;
-                        if r.has-thumb: Image { x: 0px; y: 4px * Theme.zoom; width: parent.width; height: parent.height - 8px * Theme.zoom; source: r.thumb; image-fit: contain; }
-                        if !r.has-thumb: Icon { kind: "image"; tint: Theme.text-faint; }
+        Text {
+            x: 4px * Theme.zoom;
+            y: 4px * Theme.zoom;
+            width: parent.width - 8px * Theme.zoom;
+            height: 22px * Theme.zoom;
+            text: root.popup-title + "   Up/Down move, Tab or Enter picks, Esc closes";
+            font-size: Theme.fs-xs;
+            color: Theme.text-faint;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        pfl := Flickable {
+            x: 0px;
+            y: 26px * Theme.zoom;
+            width: parent.width;
+            height: parent.height - 30px * Theme.zoom;
+            rl := VerticalLayout {
+                padding-left: 4px * Theme.zoom;
+                padding-right: 4px * Theme.zoom;
+                spacing: 1px;
+                for r in root.popup-rows: Rectangle {
+                    property <bool> chosen: r.selected;
+                    // The chosen line stays inside the visible part of the list.
+                    function show() {
+                        if (self.y + pfl.content-y < 0px) {
+                            pfl.content-y = -self.y;
+                        } else if (self.y + self.height + pfl.content-y > pfl.height) {
+                            pfl.content-y = pfl.height - self.y - self.height;
+                        }
                     }
-                    Text { text: r.label; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; min-width: 0px; }
-                    Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
+                    init => { if (self.chosen) { self.show(); } }
+                    changed chosen => { if (self.chosen) { self.show(); } }
+                    height: (r.sticker ? 40px : 28px) * Theme.zoom;
+                    border-radius: Theme.radius;
+                    background: r.selected ? Theme.selected : pt.has-hover ? Theme.hover : transparent;
+                    border-width: 1px;
+                    border-color: r.selected ? Theme.border-strong : transparent;
+                    animate background, border-color { duration: Theme.fast; easing: ease-out; }
+                    accessible-role: list-item;
+                    accessible-label: r.sticker ? "Sticker " + r.label : r.label + (r.detail != "" ? ", " + r.detail : "");
+                    accessible-checked: r.selected;
+                    HorizontalLayout {
+                        padding-left: Theme.s2;
+                        padding-right: Theme.s2;
+                        spacing: Theme.s2;
+                        if r.sticker: Rectangle {
+                            width: 32px * Theme.zoom;
+                            if r.has-thumb: Image { x: 0px; y: 4px * Theme.zoom; width: parent.width; height: parent.height - 8px * Theme.zoom; source: r.thumb; image-fit: contain; }
+                            if !r.has-thumb: Icon { kind: "image"; tint: Theme.text-faint; }
+                        }
+                        Text { text: r.label; font-size: Theme.fs-md; color: Theme.text; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                        Text { text: r.detail; font-size: Theme.fs-sm; color: Theme.text-faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0px; }
+                    }
+                    pt := TouchArea { clicked => { root.popup-pick(r.index); } }
                 }
-                pt := TouchArea { clicked => { root.popup-pick(r.index); } }
             }
         }
     }

@@ -44,6 +44,7 @@ enum Call {
     MarkRead(Jid),
     Receipts(Jid, Option<Jid>, Vec<String>),
     Flag(Jid, ChatFlag, bool),
+    MuteUntil(Jid, i64),
     Photo(Jid),
 }
 
@@ -224,6 +225,10 @@ impl Wa for FakeWa {
 
     async fn set_flag(&self, chat: Jid, flag: ChatFlag, on: bool) -> Result<(), String> {
         self.record(Call::Flag(chat, flag, on))
+    }
+
+    async fn mute_until(&self, chat: Jid, end_ms: i64) -> Result<(), String> {
+        self.record(Call::MuteUntil(chat, end_ms))
     }
 
     async fn profile_picture(&self, jid: Jid) -> Result<Option<Vec<u8>>, String> {
@@ -2961,6 +2966,50 @@ async fn reading_offline_just_clears_the_local_count() {
 }
 
 #[tokio::test]
+async fn a_timed_mute_stores_the_end_and_sends_it_to_the_phone() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    seed_chat(&b.store, 1000, "x", 0);
+    let end = now_ms() + 8 * 3_600_000;
+    b.on_command(Command::MuteChat {
+        chat_id: ALEX.into(),
+        until: end,
+    })
+    .await;
+    assert!(matches!(&drain(&mut erx)[0], Out::ChatUpdated(c) if c.flags.muted_until == Some(end)));
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(&fake.calls()[0], Call::MuteUntil(j, e) if j == &jid(ALEX) && *e == end));
+    assert_eq!(
+        b.store.chat_flags(NET, ALEX).unwrap().muted_until,
+        Some(end)
+    );
+
+    // Unmute is the plain flag again; a mute with no end is the old mute for good.
+    b.on_command(Command::SetChatFlag {
+        chat_id: ALEX.into(),
+        flag: ChatFlag::Muted,
+        on: false,
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(
+        &fake.calls()[1],
+        Call::Flag(_, ChatFlag::Muted, false)
+    ));
+    assert_eq!(b.store.chat_flags(NET, ALEX).unwrap().muted_until, None);
+    b.on_command(Command::MuteChat {
+        chat_id: ALEX.into(),
+        until: MUTE_FOREVER,
+    })
+    .await;
+    pump(&mut b, &mut rx).await;
+    assert!(matches!(
+        &fake.calls()[2],
+        Call::Flag(_, ChatFlag::Muted, true)
+    ));
+}
+
+#[tokio::test]
 async fn pinning_updates_the_row_at_once_then_tells_the_phone_and_reverts_if_refused() {
     let (mut b, mut erx, mut rx) = backend();
     let fake = linked(&mut b);
@@ -3845,4 +3894,67 @@ async fn a_member_list_from_a_stopped_session_is_dropped() {
         !b.read_members_asked.contains(TEAM),
         "asked again next time"
     );
+}
+
+#[tokio::test]
+async fn a_send_that_finishes_after_the_session_stopped_is_reported_but_not_stored() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("late-send");
+    let path = dir.join("late.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 99, 199, 255]))
+        .save(&path)
+        .unwrap();
+    // A text send (the queue), a sticker and a picture (their own tasks) are all in flight.
+    b.on_command(send_cmd(ALEX, "late", "t1", None, vec![]))
+        .await;
+    b.on_command(Command::SendSticker {
+        chat_id: ALEX.into(),
+        client_id: "s1".into(),
+        path: path.clone(),
+    })
+    .await;
+    b.on_command(Command::SendMedia {
+        chat_id: ALEX.into(),
+        client_id: "p1".into(),
+        path: path.clone(),
+        kind: MediaKind::Image,
+        caption: String::new(),
+    })
+    .await;
+    drain(&mut erx);
+    // The session stops (sign-out, another account) before the answers come back.
+    b.gen += 1;
+    for _ in 0..3 {
+        pump(&mut b, &mut rx).await;
+    }
+    // The window still hears how each went, so nothing waits for ever...
+    let evs = drain(&mut erx);
+    for id in ["t1", "s1", "p1"] {
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == id)),
+            "{id}: {evs:?}"
+        );
+    }
+    // ...but nothing of the old session is stored.
+    assert!(
+        b.store
+            .messages(NET, ALEX, 10)
+            .unwrap()
+            .iter()
+            .all(|m| !m.id.starts_with("WA")),
+        "no message of the old session under a new id"
+    );
+    assert!(!fake.calls().is_empty(), "the sends did go out");
+    // One that starts and ends in the new session (its queue is made when the session starts) is
+    // stored.
+    linked(&mut b);
+    b.on_command(send_cmd(ALEX, "now", "t2", None, vec![]))
+        .await;
+    pump(&mut b, &mut rx).await;
+    assert!(drain(&mut erx)
+        .iter()
+        .any(|e| matches!(e, Out::MessageConfirmed { client_id, .. } if client_id == "t2")));
+    let _ = std::fs::remove_dir_all(dir);
 }

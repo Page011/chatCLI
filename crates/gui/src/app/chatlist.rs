@@ -3,7 +3,9 @@
 //! (`crates/tui/src/app/everyday.rs`) in plain state.
 
 use chatcli_client::chats;
-use chatcli_core::model::{ChatFlag, ChatSummary, Command, Network, Status};
+use chatcli_core::model::{
+    ChatFlag, ChatSummary, Command, MuteLength, Network, Status, MUTE_FOREVER,
+};
 use chatcli_core::settings::GuiTheme;
 
 use super::{GuiApp, Out, Prompt};
@@ -18,7 +20,11 @@ pub type MenuRows = Vec<(&'static str, &'static str)>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatAction {
     Pin,
+    /// The mute row: Unmute when muted, else the choice of lengths (or Always at once where
+    /// the network offers nothing else).
     Mute,
+    /// One of the lengths of that choice.
+    MuteFor(MuteLength),
     Hide,
     MarkRead,
 }
@@ -30,7 +36,7 @@ impl ChatAction {
             "mute" => Some(ChatAction::Mute),
             "hide" => Some(ChatAction::Hide),
             "read" => Some(ChatAction::MarkRead),
-            _ => None,
+            w => MuteLength::from_word(w).map(ChatAction::MuteFor),
         }
     }
 }
@@ -44,6 +50,8 @@ pub(super) struct ChatMenu {
     pub message: Option<String>,
     /// The chat list's own menu (the header's), not a chat's.
     pub list: bool,
+    /// The chat's mute row was chosen: the rows are the lengths to mute for.
+    pub mute_choice: bool,
     pub x: f32,
     pub y: f32,
 }
@@ -74,6 +82,7 @@ impl GuiApp {
                 chat_id: chat_id.to_string(),
                 message: None,
                 list: false,
+                mute_choice: false,
                 x,
                 y,
             });
@@ -93,6 +102,7 @@ impl GuiApp {
             chat_id: String::new(),
             message: None,
             list: true,
+            mute_choice: false,
             x,
             y,
         });
@@ -211,6 +221,13 @@ impl GuiApp {
         }
         let c = self.chat(m.network, &m.chat_id)?;
         let caps = self.ns(m.network).data.caps;
+        if m.mute_choice {
+            let rows = MuteLength::offered(&caps)
+                .into_iter()
+                .map(|l| (l.word(), l.label()))
+                .collect();
+            return Some((m.x, m.y, rows));
+        }
         let muted = chats::is_muted(c, self.now_ms);
         let mut rows = Vec::new();
         if c.unread > 0 {
@@ -228,11 +245,37 @@ impl GuiApp {
         Some((m.x, m.y, rows))
     }
 
+    /// The line above a chat's menu rows: when its mute ends ("Muted until Tue 14:00"), so the
+    /// end can be read before choosing Unmute. Empty for other menus and for a mute for good.
+    pub fn menu_note(&self) -> String {
+        let Some(m) = self
+            .menu
+            .as_ref()
+            .filter(|m| !m.list && m.message.is_none())
+        else {
+            return String::new();
+        };
+        if m.mute_choice {
+            return String::new();
+        }
+        let now = self.now_ms;
+        match self.chat(m.network, &m.chat_id) {
+            Some(c) if chatcli_client::chats::is_muted(c, now) => match c.flags.muted_until {
+                Some(until) if until != chatcli_core::model::MUTE_FOREVER => {
+                    self.clock().mute_note(until, self.fmt())
+                }
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
     /// A menu row. Pin, mute and hide ask the backend to flip the flag: the list changes when
     /// the backend answers with the chat, so what is shown is what was stored. Mark as read is
     /// an explicit ask, so it does not wait for the chat to be on screen.
     pub fn chat_action(&mut self, n: Network, chat_id: &str, action: ChatAction) -> Out {
-        self.menu = None;
+        // A mute choice opens where the menu was (or near the list, from a key).
+        let (x, y) = self.menu.take().map_or((24.0, 96.0), |m| (m.x, m.y));
         let now = self.now_ms;
         let Some(c) = self.chat(n, chat_id).cloned() else {
             return Vec::new();
@@ -250,7 +293,34 @@ impl GuiApp {
         };
         match action {
             ChatAction::Pin if caps.pin => flag(ChatFlag::Pinned, !c.flags.pinned),
-            ChatAction::Mute if caps.mute => flag(ChatFlag::Muted, !chats::is_muted(&c, now)),
+            ChatAction::Mute if caps.mute && chats::is_muted(&c, now) => {
+                flag(ChatFlag::Muted, false)
+            }
+            ChatAction::Mute if caps.mute && caps.mute_until => {
+                self.menu = Some(ChatMenu {
+                    network: n,
+                    chat_id: c.id.clone(),
+                    message: None,
+                    list: false,
+                    mute_choice: true,
+                    x,
+                    y,
+                });
+                Vec::new()
+            }
+            ChatAction::Mute if caps.mute => flag(ChatFlag::Muted, true),
+            ChatAction::MuteFor(len) if caps.mute && MuteLength::offered(&caps).contains(&len) => {
+                match len.until(now) {
+                    MUTE_FOREVER => flag(ChatFlag::Muted, true),
+                    until => vec![(
+                        n,
+                        Command::MuteChat {
+                            chat_id: c.id.clone(),
+                            until,
+                        },
+                    )],
+                }
+            }
             ChatAction::Hide if caps.hide => {
                 if !c.flags.hidden {
                     self.push_notice(
@@ -617,7 +687,11 @@ mod tests {
         ));
         a.handle_event(Event::Capabilities {
             network: n,
-            caps: Capabilities::all(),
+            // Teams cannot end a mute by itself, WhatsApp can.
+            caps: Capabilities {
+                mute_until: n == Network::WhatsApp,
+                ..Capabilities::all()
+            },
         });
         a.handle_event(Event::Chats(n, chats));
     }
@@ -691,6 +765,126 @@ mod tests {
             Some((ChatFlag::Hidden, false))
         );
         assert!(a.chat_action(t, "nope", ChatAction::Pin).is_empty());
+    }
+
+    fn menu_words(a: &GuiApp) -> Vec<(&'static str, &'static str)> {
+        a.menu_view().expect("a menu").2
+    }
+
+    #[test]
+    fn mute_asks_for_a_length_and_each_length_sets_its_end() {
+        let mut a = app();
+        let w = Network::WhatsApp;
+        a.menu_open(w, "w1", 10.0, 20.0);
+        assert!(menu_words(&a).contains(&("mute", "Mute")));
+        assert!(
+            a.menu_pick("mute").is_empty(),
+            "the choice is not a command"
+        );
+        let (x, y, rows) = a.menu_view().expect("the choice stays open");
+        assert_eq!((x, y), (10.0, 20.0), "where the menu was");
+        assert_eq!(
+            rows,
+            vec![
+                ("mute8h", "8 hours"),
+                ("mute1w", "1 week"),
+                ("mutealways", "Always")
+            ]
+        );
+        assert_eq!(a.menu_label(), "Mute for");
+        let until = |out: Out| match out.as_slice() {
+            [(_, Command::MuteChat { chat_id, until })] if chat_id == "w1" => Some(*until),
+            _ => None,
+        };
+        assert_eq!(until(a.menu_pick("mute8h")), Some(T0 + 8 * 3_600_000));
+        assert!(a.menu_view().is_none(), "a choice closes the menu");
+        a.menu_open(w, "w1", 0.0, 0.0);
+        a.menu_pick("mute");
+        assert_eq!(until(a.menu_pick("mute1w")), Some(T0 + 7 * 86_400_000));
+        a.menu_open(w, "w1", 0.0, 0.0);
+        a.menu_pick("mute");
+        assert_eq!(
+            flag_cmd(&a.menu_pick("mutealways")),
+            Some((ChatFlag::Muted, true))
+        );
+        // A key (no menu open) opens the same choice.
+        assert!(a.chat_action(w, "w1", ChatAction::Mute).is_empty());
+        assert_eq!(menu_words(&a).len(), 3);
+    }
+
+    #[test]
+    fn unmute_is_one_click_and_clears_a_timed_mute() {
+        let mut a = app();
+        let w = Network::WhatsApp;
+        let mut c = chat(w, "w1", "Max Mustermann", 0, T0);
+        c.flags.muted_until = Some(T0 + 1_000);
+        a.handle_event(Event::ChatUpdated(c));
+        a.menu_open(w, "w1", 0.0, 0.0);
+        assert!(menu_words(&a).contains(&("mute", "Unmute")));
+        assert!(
+            a.menu_note().starts_with("Muted until "),
+            "the menu says when it ends: {:?}",
+            a.menu_note()
+        );
+        assert_eq!(
+            flag_cmd(&a.menu_pick("mute")),
+            Some((ChatFlag::Muted, false))
+        );
+        // Muted for good: no end to show.
+        let mut c = chat(w, "w1", "Max Mustermann", 0, T0);
+        c.flags.muted_until = Some(MUTE_FOREVER);
+        a.handle_event(Event::ChatUpdated(c));
+        a.menu_open(w, "w1", 0.0, 0.0);
+        assert_eq!(a.menu_note(), "");
+    }
+
+    #[test]
+    fn teams_offers_only_always_and_it_is_one_click() {
+        let mut a = app();
+        let t = Network::Teams;
+        assert_eq!(
+            MuteLength::offered(&a.ns(t).data.caps),
+            [MuteLength::Always]
+        );
+        a.menu_open(t, "t2", 0.0, 0.0);
+        assert!(menu_words(&a).contains(&("mute", "Mute")));
+        assert_eq!(
+            flag_cmd(&a.menu_pick("mute")),
+            Some((ChatFlag::Muted, true)),
+            "no choice to make"
+        );
+        assert!(
+            a.chat_action(t, "t2", ChatAction::MuteFor(MuteLength::Hours8))
+                .is_empty(),
+            "a length the network cannot do is not sent"
+        );
+    }
+
+    #[test]
+    fn a_muted_row_says_until_when() {
+        let mut a = app();
+        let w = Network::WhatsApp;
+        let mut c = chat(w, "w1", "Max Mustermann", 0, T0);
+        c.flags.muted_until = Some(MUTE_FOREVER);
+        a.handle_event(Event::ChatUpdated(c.clone()));
+        let note = |a: &GuiApp| {
+            view::chat_items(
+                &a.ns(w).data,
+                &a.clock(),
+                a.fmt(),
+                false,
+                &crate::pics::NetMedia::default(),
+            )
+            .into_iter()
+            .find(|i| i.id == "w1")
+            .map(|i| i.muted_note)
+        };
+        assert_eq!(note(&a).as_deref(), Some("Muted"));
+        c.flags.muted_until = Some(T0 + 3_600_000);
+        a.handle_event(Event::ChatUpdated(c));
+        assert!(note(&a).is_some_and(|n| n.starts_with("Muted until ")));
+        a.tick(T0 + 3_600_000);
+        assert_eq!(note(&a).as_deref(), Some(""), "ended: no icon, no note");
     }
 
     #[test]

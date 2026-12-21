@@ -1578,7 +1578,11 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         return fail("the recording strip is not shown".into());
                     }
                     if win.get_rec_clock() == "0:00" {
-                        return fail("the recording time does not run".into());
+                        // A slow runner may take a while to tick the clock over.
+                        if timed_out(6) {
+                            fail("the recording time does not run".into());
+                        }
+                        return;
                     }
                     // Enter on the strip sends the note.
                     key(&win, Key::Return);
@@ -1700,6 +1704,7 @@ fn the_demo_signs_in_reads_only_when_focused_sends_acts_on_messages_and_switches
                         .iter()
                         .find(|r| r.kind == "msg" && r.sticker && r.mine);
                     match sticker {
+                        Some(r) if r.state == "failed" => fail("the sticker send failed".into()),
                         Some(r)
                             if r.state != "pending"
                                 && r.files.iter().all(|f| f.state == "thumb") =>

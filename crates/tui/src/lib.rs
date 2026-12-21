@@ -260,11 +260,15 @@ fn deliver(app: &mut App, commands: &HashMap<Network, CommandTx>, out: Out) {
 }
 
 /// Opens a file in its app. The demo never does: it only says so.
-fn open_file_or_demo(demo: bool, path: &std::path::Path) -> chatcli_core::Result<()> {
+fn open_file_or_demo(
+    demo: bool,
+    path: &std::path::Path,
+    late: impl FnOnce(String) + Send + 'static,
+) -> chatcli_core::Result<()> {
     if demo {
         Ok(())
     } else {
-        chatcli_core::open::open_file(path)
+        chatcli_core::open::open_file(path, late)
     }
 }
 
@@ -311,6 +315,8 @@ enum Internal {
     ),
     /// A search query ran: its box, its number, and the hits or why it failed.
     Search(u64, u64, std::result::Result<search::Found, String>),
+    /// The system's launcher found no app for a file after it was reported opened.
+    OpenLate(FileJob, String),
 }
 
 /// What the user reads when a worker thread dies before it answers: the chip or the clipboard
@@ -630,6 +636,7 @@ pub async fn run(
                     Internal::Thumb(job, r) => app.thumb_ready(&job, r),
                     Internal::Clipboard(net, chat, r) => app.clipboard_done(net, &chat, r),
                     Internal::Search(id, seq, r) => app.search_done(id, seq, r),
+                    Internal::OpenLate(job, notice) => app.open_failed_late(&job, &notice),
                     Internal::Encoded(key, r) => {
                         if let Some(g) = graphics.as_mut() {
                             g.store(key, r);
@@ -676,7 +683,10 @@ pub async fn run(
         }
         // Files to open with the OS, pictures to decode, the clipboard, finished temp files.
         for job in app.take_open_files() {
-            let r = open_file_or_demo(ctx.demo, &job.path);
+            let (tx, late_job) = (internal_tx.clone(), job.clone());
+            let r = open_file_or_demo(ctx.demo, &job.path, move |notice| {
+                let _ = tx.send(Internal::OpenLate(late_job, notice));
+            });
             app.open_done(&job, r);
             if ctx.demo {
                 app.push_global_notice("demo: a real run opens that file in its app.", false);
@@ -791,8 +801,8 @@ mod tests {
     #[test]
     fn the_demo_never_opens_a_file_in_an_app() {
         let missing = PathBuf::from("Z:/no/such/file.txt");
-        assert!(open_file_or_demo(true, &missing).is_ok());
-        assert!(open_file_or_demo(false, &missing).is_err());
+        assert!(open_file_or_demo(true, &missing, |_| {}).is_ok());
+        assert!(open_file_or_demo(false, &missing, |_| {}).is_err());
     }
 
     /// An app with one queued edit: density set to compact on the Layout page.

@@ -47,10 +47,33 @@ fn scaled(w: u32, h: u32, side: u32) -> (u32, u32) {
     (part(w), part(h))
 }
 
+/// `img` resized with its colours weighted by their alpha, so the black of fully transparent
+/// pixels never leaks into the visible edge.
+fn resize_alpha(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let mut pre = img.clone();
+    for p in pre.pixels_mut() {
+        let a = u32::from(p[3]);
+        for c in &mut p.0[..3] {
+            *c = ((u32::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+    let mut out = imageops::resize(&pre, w, h, FilterType::Lanczos3);
+    for p in out.pixels_mut() {
+        let a = u32::from(p[3]);
+        if a == 0 {
+            continue;
+        }
+        for c in &mut p.0[..3] {
+            *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    out
+}
+
 /// The picture at `inner` pixels on its long side, centred on a transparent square canvas.
 fn on_canvas(img: &RgbaImage, inner: u32) -> RgbaImage {
     let (w, h) = scaled(img.width(), img.height(), inner);
-    let small = imageops::resize(img, w, h, FilterType::Lanczos3);
+    let small = resize_alpha(img, w, h);
     let mut canvas = RgbaImage::new(STICKER_PX, STICKER_PX);
     imageops::replace(
         &mut canvas,
@@ -108,7 +131,7 @@ pub fn prepare_inline(path: &Path) -> Result<PreparedImage> {
     } else {
         (img.width(), img.height())
     };
-    let small = imageops::resize(&img, w, h, FilterType::Lanczos3);
+    let small = resize_alpha(&img, w, h);
     let mut bytes = Vec::new();
     DynamicImage::ImageRgba8(small)
         .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
@@ -277,6 +300,36 @@ mod tests {
             .unwrap();
         let got = prepare_whatsapp(&path).unwrap();
         assert_eq!((got.width, got.height), (512, 512));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edge_beside_transparency_keeps_its_colour_when_resized() {
+        // Left half opaque red, right half fully transparent black.
+        let img = RgbaImage::from_fn(200, 200, |x, _| {
+            if x < 100 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let small = resize_alpha(&img, 50, 50);
+        for (_, _, p) in small.enumerate_pixels() {
+            if p[3] > 0 {
+                assert!(p[0] >= 250 && p[1] <= 5 && p[2] <= 5, "{p:?}");
+            }
+        }
+        let dir = temp("edge");
+        let path = save(&dir, "edge.png", &img);
+        let got = prepare_inline(&path).unwrap();
+        let back = image::load_from_memory(&got.bytes).unwrap().to_rgba8();
+        assert!(back.pixels().all(|p| p[3] == 0 || p[0] >= 250));
+        let got = prepare_whatsapp(&path).unwrap();
+        let back = image::load_from_memory(&got.bytes).unwrap().to_rgba8();
+        assert!(
+            back.pixels().all(|p| p[3] < 8 || p[0] >= 240),
+            "whatsapp edge"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

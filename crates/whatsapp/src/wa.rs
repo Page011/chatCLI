@@ -83,6 +83,8 @@ pub(crate) trait Wa: Send + Sync {
     ) -> Result<(), String>;
     /// Pin, mute (for good) or archive a chat, or undo it.
     async fn set_flag(&self, chat: Jid, flag: ChatFlag, on: bool) -> Result<(), String>;
+    /// Mute a chat until `end_ms` (Unix ms, in the future).
+    async fn mute_until(&self, chat: Jid, end_ms: i64) -> Result<(), String>;
     /// The small profile picture of a phone-number or LID address. Ok(None) = no photo or not
     /// shared. Err(AVATAR_TOO_BIG) = the download was over 1 MB.
     async fn profile_picture(&self, jid: Jid) -> Result<Option<Vec<u8>>, String>;
@@ -375,6 +377,15 @@ impl Wa for RealWa {
             (ChatFlag::Hidden, false) => actions.unarchive_chat(&chat, None).await,
         }
         .map_err(|e| chain(&e))
+    }
+
+    async fn mute_until(&self, chat: Jid, end_ms: i64) -> Result<(), String> {
+        let chat = self.wid(&chat).await;
+        self.client
+            .chat_actions()
+            .mute_chat_until(&chat, end_ms)
+            .await
+            .map_err(|e| chain(&e))
     }
 
     async fn profile_picture(&self, jid: Jid) -> Result<Option<Vec<u8>>, String> {

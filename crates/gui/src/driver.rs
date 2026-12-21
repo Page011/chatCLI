@@ -468,6 +468,13 @@ impl Shell {
                 app.take_open_dirs(),
             )
         };
+        let imports = match self.app.try_borrow_mut() {
+            Ok(mut app) => app.take_sticker_imports(),
+            Err(_) => Vec::new(),
+        };
+        if !imports.is_empty() {
+            spawn_sticker_imports(imports);
+        }
         // The sticker folder opens in the file manager (the demo says it would).
         if !dirs.is_empty() {
             spawn_open_dirs(dirs, demo);
@@ -1793,6 +1800,7 @@ impl Shell {
                 win.set_menu_x(x);
                 win.set_menu_y(y);
                 win.set_menu_label(app.menu_label().into());
+                win.set_menu_note(app.menu_note().into());
                 win.set_menu_open(true);
             }
             None => win.set_menu_open(false),
@@ -1850,7 +1858,19 @@ fn spawn_opens(jobs: Vec<OpenJob>, demo: bool) {
             let result = if demo {
                 Ok(())
             } else {
-                chatcli_core::open::open_file(&job.path)
+                let late_job = job.clone();
+                chatcli_core::open::open_file(&job.path, move |notice| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        SHELL.with(|s| {
+                            if let Some(shell) = s.borrow().clone() {
+                                shell.run(|app| {
+                                    app.open_failed_late(&late_job, &notice);
+                                    Vec::new()
+                                });
+                            }
+                        });
+                    });
+                })
             };
             let _ = slint::invoke_from_event_loop(move || {
                 SHELL.with(|s| {
@@ -1864,6 +1884,34 @@ fn spawn_opens(jobs: Vec<OpenJob>, demo: bool) {
                                     false,
                                 );
                             }
+                            Vec::new()
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Copies chosen pictures into the sticker folder on a thread of its own (the files can be on a
+/// slow drive, and the folder is read again afterwards) and hands the result to the window thread.
+fn spawn_sticker_imports(jobs: Vec<crate::app::ImportJob>) {
+    std::thread::spawn(move || {
+        for job in jobs {
+            let got = std::panic::catch_unwind(|| crate::stickers::import(&job.dir, &job.paths))
+                .unwrap_or_else(|_| {
+                    log::error("gui", "the sticker import panicked");
+                    crate::stickers::Imported {
+                        added: Vec::new(),
+                        refused: vec!["STICKER FAILED - the import stopped".to_string()],
+                        scan: Err(String::new()),
+                    }
+                });
+            let _ = slint::invoke_from_event_loop(move || {
+                SHELL.with(|s| {
+                    if let Some(shell) = s.borrow().clone() {
+                        shell.run(|app| {
+                            app.stickers_imported(&job, got);
                             Vec::new()
                         });
                     }

@@ -35,8 +35,11 @@ pub fn ws_connector() -> Result<Connector> {
         "whatsapp",
         &format!("tls roots: webpki + {os_roots} OS roots"),
     );
-    // An explicit provider: other crates in the workspace link rustls with aws-lc-rs too, and
-    // `ClientConfig::builder()` panics when two providers are present and none is installed.
+    // An explicit provider, so a second one arriving through a dependency (aws-lc-rs) can never
+    // make `ClientConfig::builder()` panic here. rustls marks ring's provider deprecated because
+    // ring has no post-quantum key exchange; the WhatsApp payload has its own Noise layer inside
+    // this socket, so ring stays.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
