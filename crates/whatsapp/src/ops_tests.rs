@@ -149,6 +149,7 @@ impl Wa for FakeWa {
             file_sha256: [7; 32],
             file_length: 1234,
             media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: None,
         })
     }
 
@@ -2179,6 +2180,199 @@ async fn a_document_streams_from_disk_and_goes_out_as_a_document() {
     let evs = drain(&mut erx);
     assert!(evs.iter().any(|e| matches!(e, Out::MessageConfirmed { message, .. }
         if message.text == "[document: plan.pdf]" && message.attachments[0].name.as_deref() == Some("plan.pdf"))));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A minimal MP4: an `ftyp` box, then a `moov` holding a 7 s `mvhd` and a 640 x 360 `tkhd`.
+fn tiny_mp4() -> Vec<u8> {
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(kind);
+        v.extend_from_slice(body);
+        v
+    }
+    let mut mvhd = vec![0u8; 12];
+    mvhd.extend_from_slice(&1000u32.to_be_bytes());
+    mvhd.extend_from_slice(&7000u32.to_be_bytes());
+    mvhd.extend_from_slice(&[0u8; 80]);
+    let mut tkhd = vec![0u8; 40];
+    tkhd.extend_from_slice(&0x10000u32.to_be_bytes());
+    tkhd.extend_from_slice(&[0u8; 32]);
+    tkhd.extend_from_slice(&(640u32 << 16).to_be_bytes());
+    tkhd.extend_from_slice(&(360u32 << 16).to_be_bytes());
+    let mut moov = boxed(b"mvhd", &mvhd);
+    moov.extend(boxed(b"trak", &boxed(b"tkhd", &tkhd)));
+    let mut v = boxed(b"ftyp", b"isom\0\0\x02\0isomiso2");
+    v.extend(boxed(b"mdat", &[1u8; 64]));
+    v.extend(boxed(b"moov", &moov));
+    v
+}
+
+#[tokio::test]
+async fn an_mp4_streams_from_disk_and_goes_out_as_a_video() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video");
+    let path = dir.join("clip.mp4");
+    std::fs::write(&path, tiny_mp4()).unwrap();
+    // The window app and the TUI both call it a document: the backend picks the kind.
+    b.on_command(media_cmd(&path, MediaKind::Document, "look"))
+        .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(
+        matches!(&calls[0], Call::Upload { kind: MediaKind::Video, bytes: None, path: Some(p) } if p == &path),
+        "a video goes up as video, from disk: {calls:?}"
+    );
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.document_message.is_unset());
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    assert_eq!(
+        (v.seconds, v.width, v.height),
+        (Some(7), Some(640), Some(360))
+    );
+    assert_eq!(v.caption.as_deref(), Some("look"));
+    assert_eq!(v.file_length, Some(1234));
+    let evs = drain(&mut erx);
+    let Some(Out::MessageConfirmed { message, .. }) = evs
+        .iter()
+        .find(|e| matches!(e, Out::MessageConfirmed { .. }))
+    else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(message.text, "[video] look");
+    assert_eq!(message.attachments[0].kind, MediaKind::Video);
+    assert!(!message.attachments[0].fetch_ref.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_mp4_that_does_not_parse_still_goes_as_a_video() {
+    let (mut b, _erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video-bare");
+    let path = dir.join("odd.mov");
+    std::fs::write(&path, b"\0\0\0\x10ftypqt  \0\0\0\0").unwrap();
+    b.on_command(media_cmd(&path, MediaKind::Document, ""))
+        .await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Video,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    assert_eq!((v.seconds, v.width, v.height), (None, None, None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_kind_and_the_mime_are_chosen_together() {
+    let dir = temp_dir("video-kind");
+    for (name, want) in [
+        ("a.mp4", Some("video/mp4")),
+        ("a.mov", Some("video/mp4")),
+        ("a.3gp", Some("video/3gpp")),
+        ("a.mkv", None),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, tiny_mp4()).unwrap();
+        let (kind, mime) = ops::send_kind(&path);
+        assert_eq!(mime, want, "{name}");
+        assert_eq!(kind == MediaKind::Video, want.is_some(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_file_that_changes_after_the_kind_is_chosen_still_goes_as_a_video() {
+    let fake = FakeWa::new();
+    let dir = temp_dir("video-swap");
+    let path = dir.join("clip.mp4");
+    std::fs::write(&path, tiny_mp4()).unwrap();
+    let (kind, mime) = ops::send_kind(&path);
+    assert_eq!((kind, mime), (MediaKind::Video, Some("video/mp4")));
+    // The file is replaced between the choice and the send: the choice stands.
+    std::fs::write(&path, b"no box header here").unwrap();
+    let (etx, _erx) = mpsc::unbounded_channel();
+    let wa: Arc<dyn Wa> = fake.clone();
+    let draft = ChatMessage::blank(NET);
+    let (_, result) = ops::media_job(
+        wa,
+        etx,
+        jid(ALEX),
+        path.clone(),
+        kind,
+        mime,
+        "clip.mp4".into(),
+        String::new(),
+        draft,
+        u64::MAX,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Video,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.document_message.is_unset());
+    let v = msg.video_message.as_option().unwrap();
+    assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn other_video_types_and_oversize_files_do_not_go_as_a_video() {
+    let (mut b, mut erx, mut rx) = backend();
+    let fake = linked(&mut b);
+    let dir = temp_dir("video-doc");
+    let mkv = dir.join("clip.mkv");
+    std::fs::write(&mkv, tiny_mp4()).unwrap();
+    b.on_command(media_cmd(&mkv, MediaKind::Document, "")).await;
+    pump(&mut b, &mut rx).await;
+    let calls = fake.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Upload {
+            kind: MediaKind::Document,
+            ..
+        }
+    ));
+    let Call::Send(_, msg) = &calls[1] else {
+        panic!("{calls:?}")
+    };
+    assert!(msg.video_message.is_unset() && msg.document_message.is_set());
+    // Over the send limit: not a video, and the file check refuses it before any upload.
+    let big = dir.join("big.mp4");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(101 * 1024 * 1024).unwrap();
+    std::io::Write::write_all(&mut &file, &tiny_mp4()).unwrap();
+    drain(&mut erx);
+    b.on_command(media_cmd(&big, MediaKind::Document, "")).await;
+    let evs = drain(&mut erx);
+    assert!(
+        evs.iter().any(|e| matches!(e, Out::MessageFailed { error, .. } if error.starts_with("FILE OVER 100 MB"))),
+        "{evs:?}"
+    );
+    assert_eq!(fake.calls().len(), 2, "nothing more was uploaded");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -505,6 +505,8 @@ pub struct Uploaded {
     pub file_sha256: [u8; 32],
     pub file_length: u64,
     pub media_key_timestamp: i64,
+    /// The playback table the library makes for audio and video; None for other kinds.
+    pub streaming_sidecar: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Uploaded {
@@ -537,6 +539,35 @@ pub fn image_message(
             file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
             direct_path: Some(up.direct_path.clone()),
             media_key_timestamp: Some(up.media_key_timestamp),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// A video message: the MP4 family WhatsApp plays. No thumbnail is sent: the official apps draw
+/// their own when it is missing.
+pub fn video_message(
+    up: &Uploaded,
+    mime: &str,
+    info: crate::video::VideoInfo,
+    caption: &str,
+) -> wa::Message {
+    wa::Message {
+        video_message: MessageField::some(wa::message::VideoMessage {
+            url: Some(up.url.clone()),
+            mimetype: Some(mime.to_string()),
+            caption: caption_of(caption),
+            file_sha256: Some(up.file_sha256.to_vec()),
+            file_length: Some(up.file_length),
+            seconds: info.seconds,
+            height: info.height,
+            width: info.width,
+            media_key: Some(up.media_key.to_vec()),
+            file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
+            direct_path: Some(up.direct_path.clone()),
+            media_key_timestamp: Some(up.media_key_timestamp),
+            streaming_sidecar: up.streaming_sidecar.clone(),
             ..Default::default()
         }),
         ..Default::default()
@@ -638,6 +669,7 @@ pub fn media_marker(kind: MediaKind, name: &str, caption: &str) -> String {
     let marker = match kind {
         MediaKind::Image => "[image]".to_string(),
         MediaKind::Sticker => "[sticker]".to_string(),
+        MediaKind::Video => "[video]".to_string(),
         _ if name.is_empty() => "[document]".to_string(),
         _ => format!("[document: {name}]"),
     };
@@ -1124,6 +1156,7 @@ mod tests {
             file_sha256: [7; 32],
             file_length: 1234,
             media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: Some(vec![8; 10]),
         }
     }
 
@@ -1148,6 +1181,45 @@ mod tests {
         let back = attachments(&m);
         assert_eq!(back[0].kind, MediaKind::Image);
         let own = sent_attachment(MediaKind::Image, None, "image/png", &uploaded());
+        assert_eq!(
+            parse_fetch_ref(&back[0].fetch_ref),
+            parse_fetch_ref(&own.fetch_ref)
+        );
+    }
+
+    #[test]
+    fn the_video_message_carries_every_upload_field_and_reads_back_as_a_video() {
+        let info = crate::video::VideoInfo {
+            seconds: Some(12),
+            width: Some(1920),
+            height: Some(1080),
+        };
+        let m = video_message(&uploaded(), "video/mp4", info, "clip");
+        assert!(m.document_message.is_unset());
+        let v = m.video_message.as_option().unwrap();
+        assert_eq!(v.url.as_deref(), Some("https://example.invalid/m"));
+        assert_eq!(v.direct_path.as_deref(), Some("/v/up"));
+        assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+        assert_eq!(v.caption.as_deref(), Some("clip"));
+        assert_eq!(
+            (v.seconds, v.width, v.height),
+            (Some(12), Some(1920), Some(1080))
+        );
+        assert_eq!(v.file_length, Some(1234));
+        assert_eq!(v.media_key.as_deref(), Some(&[5u8; 32][..]));
+        assert_eq!(v.file_enc_sha256.as_deref(), Some(&[6u8; 32][..]));
+        assert_eq!(v.file_sha256.as_deref(), Some(&[7u8; 32][..]));
+        assert_eq!(v.media_key_timestamp, Some(1_700_000_000));
+        assert_eq!(v.streaming_sidecar.as_deref(), Some(&[8u8; 10][..]));
+        assert_eq!(content(&m), Content::Text("[video] clip".into()));
+        // A header that did not parse still sends, without the numbers.
+        let bare = video_message(&uploaded(), "video/mp4", Default::default(), "");
+        let b = bare.video_message.as_option().unwrap();
+        assert_eq!((b.seconds, b.width, b.height), (None, None, None));
+        assert_eq!(b.caption, None);
+        let back = attachments(&m);
+        assert_eq!(back[0].kind, MediaKind::Video);
+        let own = sent_attachment(MediaKind::Video, None, "video/mp4", &uploaded());
         assert_eq!(
             parse_fetch_ref(&back[0].fetch_ref),
             parse_fetch_ref(&own.fetch_ref)
@@ -1181,6 +1253,7 @@ mod tests {
             "[document: plan.pdf]"
         );
         assert_eq!(media_marker(MediaKind::Document, "", "c"), "[document] c");
+        assert_eq!(media_marker(MediaKind::Video, "a.mp4", "c"), "[video] c");
     }
 
     #[test]
