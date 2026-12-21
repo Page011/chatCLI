@@ -5,6 +5,12 @@
   sqlite,
   alsa-lib,
   fontconfig,
+  wayland,
+  libxkbcommon,
+  libx11,
+  libxcursor,
+  libxi,
+  libxrandr,
   # true builds the window app (`chatcli-gui`) too. Off by default: the terminal app (`chatcli`)
   # alone skips Slint, winit and the audio crates, about 500 crates instead of 800.
   withGui ? false,
@@ -50,6 +56,23 @@ rustPlatform.buildRustPackage {
     alsa-lib
     fontconfig
   ];
+
+  # winit opens its display libraries with dlopen at run time (Wayland, or X11 when there is no
+  # Wayland session, and xkbcommon for the keyboard), so they are not among the libraries the
+  # binary links and Nix leaves them off its rpath: without them the window app stops with "The
+  # wayland library could not be loaded". The software renderer needs no GL.
+  postFixup = lib.optionalString withGui ''
+    patchelf --add-rpath ${
+      lib.makeLibraryPath [
+        wayland
+        libxkbcommon
+        libx11
+        libxcursor
+        libxi
+        libxrandr
+      ]
+    } $out/bin/chatcli-gui
+  '';
 
   # Tests run in CI and in the dev shell (`cargo test`), not on every install. `nix flake check`
   # turns them back on (see `checks` in flake.nix).
