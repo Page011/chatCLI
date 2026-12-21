@@ -2865,3 +2865,152 @@ fn the_chosen_sticker_cell_is_scrolled_into_view() {
         );
     }
 }
+
+// ---- a long word stays inside the message column ----
+
+/// Rows that each hold the 136-letter word and something that sits under or beside the text: a
+/// send state, reactions, a reply quote, an edit mark.
+fn long_word_rows() -> Vec<MsgRow> {
+    let word = long_word();
+    let hearts = || {
+        model(vec![
+            Reaction {
+                emoji: s("\u{1F389}"),
+                count: 3,
+                mine: true,
+            },
+            Reaction {
+                emoji: s(FAMILY),
+                count: 12,
+                mine: false,
+            },
+        ])
+    };
+    vec![
+        MsgRow {
+            kind: s("day"),
+            label: s("Today"),
+            ..Default::default()
+        },
+        MsgRow {
+            mine: true,
+            state: s("read"),
+            reactions: hearts(),
+            ..msg("w1", true, "Me", &word)
+        },
+        MsgRow {
+            reactions: hearts(),
+            edited: true,
+            ..msg("w2", true, LONG_SENDER, &format!("Look at this {word}"))
+        },
+        MsgRow {
+            mine: true,
+            state: s("sent"),
+            reply_id: s("w2"),
+            reply_sender: s(LONG_SENDER),
+            reply_text: s(&word),
+            ..msg(
+                "w3",
+                true,
+                "Me",
+                &format!("{word} and then some words after it"),
+            )
+        },
+        MsgRow {
+            state: s("pending"),
+            mine: true,
+            ..msg("w4", false, "Me", LONG_URL)
+        },
+    ]
+}
+
+/// What inside the conversation pane is drawn past its left or right edge: any element, with a
+/// role or not, except inside a strip that scrolls sideways on purpose.
+fn outside_the_pane(win: &MainWindow) -> Vec<String> {
+    let handles = ElementQuery::from_root(win)
+        .match_type_name("Conversation")
+        .find_all();
+    let Some(pane_handle) = handles.first() else {
+        return vec!["no conversation".into()];
+    };
+    let pane = El::of(pane_handle);
+    let inside = pane_handle.query_descendants().find_all();
+    let mut strips: HashSet<String> = HashSet::new();
+    for e in &inside {
+        if e.accessible_orientation() == Some(Orientation::Horizontal) {
+            strips.extend(
+                e.query_descendants()
+                    .find_all()
+                    .iter()
+                    .map(|d| El::of(d).key()),
+            );
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = 0;
+    for e in &inside {
+        let el = El::of(e);
+        if el.w < 0.5 || el.h < 0.5 || strips.contains(&el.key()) {
+            continue;
+        }
+        seen += 1;
+        if el.x < pane.x - SLACK || el.right() > pane.right() + SLACK {
+            out.push(format!(
+                "{} {:?} spans {:.0} to {:.0}, the pane spans {:.0} to {:.0}",
+                e.type_name().unwrap_or_default(),
+                shorten(&el.label),
+                el.x,
+                el.right(),
+                pane.x,
+                pane.right()
+            ));
+        }
+    }
+    assert!(seen > 20, "only {seen} elements were measured");
+    out
+}
+
+#[test]
+fn a_long_word_stays_inside_its_pane_in_both_layouts_beside_the_members_panel() {
+    let backend = i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        },
+    );
+    slint::platform::set_platform(Box::new(backend)).expect("one platform per test thread");
+    let mut problems = Vec::new();
+    for ((w, h), zoom, panel_width) in [
+        (SIZES[0], 1.0f32, 320.0f32),
+        (SIZES[0], 1.0, 560.0),
+        (SIZES[1], 1.0, 320.0),
+        ((SIZES[0].0 * 2.0, SIZES[0].1 * 2.0), 2.0, 320.0),
+    ] {
+        for bubbles in [false, true] {
+            let win = MainWindow::new().expect("a window");
+            win.global::<Theme>().set_bubbles(bubbles);
+            win.global::<Theme>().set_zoom(zoom);
+            win.set_list_width(280.0);
+            panel(&win, "members");
+            win.set_panel_width(panel_width);
+            win.set_panel_summary(s("40 people"));
+            win.set_members(model(members(40)));
+            win.set_messages(model(long_word_rows()));
+            win.window().set_size(LogicalSize::new(w, h));
+            win.show().expect("shown");
+            for _ in 0..2 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+                slint::platform::update_timers_and_animations();
+            }
+            win.window().take_snapshot().expect("a headless frame");
+            for p in outside_the_pane(&win) {
+                problems.push(format!(
+                    "[{} @ {w:.0}x{h:.0} zoom {zoom} panel {panel_width}] {p}",
+                    layout_name(bubbles)
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

@@ -564,6 +564,8 @@ component MessageItem inherits VerticalLayout {
                             font-weight: 600;
                             font-size: Theme.fs-body;
                             color: root.ink.text;
+                            overflow: elide;
+                            min-width: 0px;
                         }
                         if !m.sticker: Text { text: m.time; font-size: Theme.fs-xs; color: root.ink.faint; vertical-alignment: center; }
                     }
@@ -591,6 +593,9 @@ component MessageItem inherits VerticalLayout {
                         default-font-size: Theme.fs-body;
                         link-color: root.ink.link;
                         selectable: true;
+                        // The text breaks a word wider than the column; without this the column
+                        // would stay as wide as the longest word.
+                        min-width: 0px;
                         link-clicked(u) => { root.link(u); }
                     }
                     for f[fi] in m.files: FileItem {
